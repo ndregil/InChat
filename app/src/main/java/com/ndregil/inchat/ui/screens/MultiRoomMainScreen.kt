@@ -224,6 +224,7 @@ import com.ndregil.inchat.ui.components.OccupantRosterSheet
 import com.ndregil.inchat.ui.components.RoomConfigurationDialog
 import com.ndregil.inchat.ui.components.RoomItemCard
 import com.ndregil.inchat.ui.components.StanzaConsoleSheet
+import com.ndregil.inchat.ui.components.ModernAnimatedEmojiButton
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
@@ -4672,25 +4673,20 @@ fun ChatInputBar(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 1. Emoji button
-                            IconButton(
+                            // 1. Emoji button (modern animated emoji)
+                            ModernAnimatedEmojiButton(
+                                isEmojiActive = showEmojiKeyboard,
                                 onClick = {
                                     if (!showEmojiKeyboard) {
                                         keyboardController?.hide()
                                     }
                                     showEmojiKeyboard = !showEmojiKeyboard
                                 },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("btn_toggle_emoji")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.SentimentSatisfied,
-                                    contentDescription = stringResource(R.string.cd_emoji),
-                                    tint = if (showEmojiKeyboard) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                                modifier = Modifier.size(44.dp),
+                                iconSize = 24.dp,
+                                testTag = "btn_toggle_emoji",
+                                contentDescription = stringResource(R.string.cd_emoji)
+                            )
 
                             // 2. Text Input
                             val inputFontSizeSp = LocalThemePreferences.current.messageFontSizeSp
