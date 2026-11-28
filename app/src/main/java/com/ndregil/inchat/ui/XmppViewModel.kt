@@ -1808,18 +1808,46 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val statusMsg = withContext(Dispatchers.IO) {
                 try {
                     val app = getApplication<Application>()
+                    val orientation = try {
+                        app.contentResolver.openInputStream(uri)?.use { exifStream ->
+                            android.media.ExifInterface(exifStream).getAttributeInt(
+                                android.media.ExifInterface.TAG_ORIENTATION,
+                                android.media.ExifInterface.ORIENTATION_NORMAL
+                            )
+                        } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+                    } catch (_: Exception) {
+                        android.media.ExifInterface.ORIENTATION_NORMAL
+                    }
+
                     val inputStream = app.contentResolver.openInputStream(uri)
-                    val originalBitmap = BitmapFactory.decodeStream(inputStream)
+                    val rawBitmap = BitmapFactory.decodeStream(inputStream)
                     inputStream?.close()
 
-                    if (originalBitmap == null) {
+                    if (rawBitmap == null) {
                         return@withContext "Gagal membaca gambar dari galeri."
+                    }
+
+                    val matrix = android.graphics.Matrix()
+                    when (orientation) {
+                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                    }
+
+                    val decodedBitmap = if (!matrix.isIdentity) {
+                        Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true).also {
+                            if (it !== rawBitmap) rawBitmap.recycle()
+                        }
+                    } else {
+                        rawBitmap
                     }
 
                     // Scaled dimensions (max 256x256 px to comply with XMPP PubSub stanza limits)
                     val maxDim = 256
-                    val width = originalBitmap.width
-                    val height = originalBitmap.height
+                    val width = decodedBitmap.width
+                    val height = decodedBitmap.height
                     val (newWidth, newHeight) = if (width > height) {
                         val ratio = height.toFloat() / width.toFloat()
                         maxDim to (maxDim * ratio).toInt()
@@ -1829,7 +1857,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val scaledBitmap = Bitmap.createScaledBitmap(
-                        originalBitmap,
+                        decodedBitmap,
                         newWidth.coerceAtLeast(1),
                         newHeight.coerceAtLeast(1),
                         true
@@ -1839,10 +1867,10 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     scaledBitmap.compress(Bitmap.CompressFormat.PNG, 90, byteArrayOutputStream)
                     val bytes = byteArrayOutputStream.toByteArray()
 
-                    if (scaledBitmap != originalBitmap) {
+                    if (scaledBitmap != decodedBitmap) {
                         scaledBitmap.recycle()
                     }
-                    originalBitmap.recycle()
+                    decodedBitmap.recycle()
 
                     Log.i("XmppViewModel", "Compressed avatar size: ${bytes.size} bytes for PEP/vCard")
 

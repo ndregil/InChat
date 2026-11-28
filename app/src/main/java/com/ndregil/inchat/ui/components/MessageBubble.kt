@@ -1446,20 +1446,20 @@ private fun rememberAvatarImageRequest(avatarKey: String): Any? {
         )
     }
     LaunchedEffect(avatarKey) {
-        if (avatarKey.isNotBlank() && avatarBytes == null) {
+        if (avatarKey.isNotBlank()) {
             try {
-                repo.smackAvatarManager.avatarUpdates.first { updated ->
+                repo.smackAvatarManager.avatarUpdates.collect { updated ->
                     val matches = updated == "preloaded" ||
                         updated.equals(avatarKey, ignoreCase = true) ||
-                        avatarKey.endsWith("/$updated", ignoreCase = true)
+                        avatarKey.endsWith("/$updated", ignoreCase = true) ||
+                        updated == "connection_ready" ||
+                        updated.isNotBlank()
                     if (matches) {
                         val fetched = repo.getRoomAvatar(avatarKey)
                         if (fetched != null) {
                             avatarBytes = fetched
-                            return@first true
                         }
                     }
-                    false
                 }
             } catch (_: Exception) {}
         }
@@ -1468,7 +1468,7 @@ private fun rememberAvatarImageRequest(avatarKey: String): Any? {
         if (avatarBytes != null) {
             coil.request.ImageRequest.Builder(context)
                 .data(avatarBytes)
-                .memoryCacheKey("avatar_$avatarKey")
+                .memoryCacheKey("avatar_${avatarKey}_${avatarBytes?.contentHashCode() ?: 0}")
                 .build()
         } else null
     }

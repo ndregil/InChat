@@ -394,6 +394,26 @@ class XmppAvatarManager(
             if (myJid.isNotBlank()) {
                 storeAvatarBytes(myJid, bytes)
             }
+            try {
+                val hash = sha1Hash(bytes)
+                val userBare = connection.user?.asBareJid()?.toString()?.lowercase() ?: ""
+                if (userBare.isNotBlank()) {
+                    photoHashCache[userBare] = hash
+                }
+                val presence = org.jivesoftware.smack.packet.PresenceBuilder.buildPresence()
+                    .ofType(Presence.Type.available)
+                    .overrideExtension(
+                        org.jivesoftware.smack.packet.StandardExtensionElement
+                            .builder("x", "vcard-temp:x:update")
+                            .addElement("photo", hash)
+                            .build()
+                    )
+                    .build()
+                connection.sendStanza(presence)
+                Log.i(TAG, "Broadcasted presence with XEP-0153 photo hash: $hash")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to broadcast presence photo hash: ${e.message}")
+            }
             Result.success(Unit)
         } else {
             Log.e(TAG, "Failed to publish avatar via both PEP and VCard: ${lastError?.message}", lastError)
