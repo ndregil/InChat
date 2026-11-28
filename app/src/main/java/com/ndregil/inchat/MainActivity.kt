@@ -1,0 +1,338 @@
+package com.ndregil.inchat
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ndregil.inchat.data.network.ClientRegistryManager
+import com.ndregil.inchat.data.network.fcm.FcmPushManager
+import com.ndregil.inchat.data.network.fcm.XmppForegroundService
+import com.ndregil.inchat.data.network.fcm.XmppKeepAliveWorker
+import com.ndregil.inchat.data.network.update.UpdateCheckWorker
+import com.ndregil.inchat.ui.XmppViewModel
+import com.ndregil.inchat.ui.components.AppUpdateDialog
+import com.ndregil.inchat.ui.screens.MultiRoomMainScreen
+import com.ndregil.inchat.ui.screens.WelcomeScreen
+import com.ndregil.inchat.ui.theme.MyApplicationTheme
+import com.ndregil.inchat.util.DebugCrashReporter
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: XmppViewModel by viewModels()
+
+    private var showNotificationSettingsDialog by mutableStateOf(false)
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (!isGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                showNotificationSettingsDialog = true
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        DebugCrashReporter.install(this)
+
+        // Prevent sudden app crashes / unexpected exits
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            Log.e("MainActivity", "Uncaught exception on thread ${thread.name}: ${throwable.message}", throwable)
+            try {
+                defaultHandler?.uncaughtException(thread, throwable)
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Error in default uncaught exception handler", e)
+            }
+        }
+
+        // Initialize client registry and FCM push channels
+        ClientRegistryManager.init(this)
+        FcmPushManager.init(this)
+
+        // Start foreground service and keep-alive worker unconditionally across recreations,
+        // while respecting explicit user-closed-app preference.
+        if (!FcmPushManager.isUserClosedApp(this)) {
+            XmppForegroundService.startService(this)
+            XmppKeepAliveWorker.enqueue(this)
+        }
+
+        handleNotificationIntent(intent)
+        viewModel.checkUpdatesOnAppStart()
+        checkAndRequestNotificationPermission()
+
+        setContent {
+            val isDarkModeOverride by viewModel.isDarkMode.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val useDarkMode = isDarkModeOverride ?: systemDark
+
+            val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
+            val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
+            val updateUiState by viewModel.updateUiState.collectAsStateWithLifecycle()
+            var onboardingTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+            var lastCrashReport by remember {
+                mutableStateOf(
+                    if (BuildConfig.DEBUG) DebugCrashReporter.readLastCrash(this@MainActivity) else null
+                )
+            }
+
+            val customAccent = if (themePrefs.isCustomThemeEnabled) {
+                try {
+                    Color(android.graphics.Color.parseColor(themePrefs.accentColorHex))
+                } catch (_: Exception) {
+                    null
+                }
+            } else null
+
+            MyApplicationTheme(
+                darkTheme = useDarkMode,
+                dynamicColor = !themePrefs.isCustomThemeEnabled,
+                customAccentColor = customAccent,
+                themePreferences = themePrefs
+            ) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    if (currentAccount.jid.isBlank() && onboardingTarget == null) {
+                        WelcomeScreen(
+                            onLoginClick = { onboardingTarget = Pair(4, 1) },
+                            onRegisterClick = { onboardingTarget = Pair(4, 2) },
+                            themePreferences = themePrefs,
+                            onUpdateThemePreferences = { viewModel.updateThemePreferences(it) }
+                        )
+                    } else {
+                        val initialNav = onboardingTarget?.first ?: 0
+                        val initialTab = onboardingTarget?.second ?: 1
+
+                        MultiRoomMainScreen(
+                            viewModel = viewModel,
+                            initialNavIndex = initialNav,
+                            initialAccountTab = initialTab
+                        )
+
+                        // Clear onboarding state once successfully logged in
+                        LaunchedEffect(currentAccount.jid) {
+                            if (currentAccount.jid.isNotBlank()) {
+                                onboardingTarget = null
+                            }
+                        }
+                    }
+
+                    AppUpdateDialog(
+                        updateState = updateUiState,
+                        onUpdateClick = { viewModel.downloadAndInstallUpdate() },
+                        onDismiss = { viewModel.dismissUpdateDialog() },
+                        buildUnknownAppsIntent = { viewModel.buildUnknownAppsSettingsIntent() },
+                        onUnknownAppsSettingsReturned = { viewModel.onUnknownAppsSettingsReturned() }
+                    )
+
+                    if (showNotificationSettingsDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showNotificationSettingsDialog = false },
+                            modifier = Modifier.testTag("dialog_notification_permission"),
+                            title = {
+                                Text(text = stringResource(R.string.notif_perm_dialog_title))
+                            },
+                            text = {
+                                Text(text = stringResource(R.string.notif_perm_dialog_message))
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showNotificationSettingsDialog = false
+                                        openAppNotificationSettings()
+                                    },
+                                    modifier = Modifier.testTag("btn_notif_perm_open_settings")
+                                ) {
+                                    Text(text = stringResource(R.string.notif_perm_dialog_open_settings))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { showNotificationSettingsDialog = false },
+                                    modifier = Modifier.testTag("btn_notif_perm_later")
+                                ) {
+                                    Text(text = stringResource(R.string.notif_perm_dialog_later))
+                                }
+                            }
+                        )
+                    }
+
+                    val crashReportText = lastCrashReport
+                    if (BuildConfig.DEBUG && crashReportText != null) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                DebugCrashReporter.clearLastCrash(this@MainActivity)
+                                lastCrashReport = null
+                            },
+                            modifier = Modifier.testTag("dialog_last_crash"),
+                            title = {
+                                Text(text = stringResource(R.string.debug_last_crash_title))
+                            },
+                            text = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 360.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = crashReportText,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(
+                                            ClipData.newPlainText(
+                                                getString(R.string.debug_last_crash_title),
+                                                crashReportText
+                                            )
+                                        )
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            R.string.debug_last_crash_copied,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    modifier = Modifier.testTag("btn_last_crash_copy")
+                                ) {
+                                    Text(text = stringResource(R.string.debug_last_crash_copy))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = {
+                                        DebugCrashReporter.clearLastCrash(this@MainActivity)
+                                        lastCrashReport = null
+                                    },
+                                    modifier = Modifier.testTag("btn_last_crash_close")
+                                ) {
+                                    Text(text = stringResource(R.string.debug_last_crash_close))
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkAndRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val status = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+        if (status == PackageManager.PERMISSION_GRANTED) return
+
+        val alreadyRequested = FcmPushManager.hasRequestedNotificationPermission(this)
+        val shouldShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+
+        if (!alreadyRequested || shouldShowRationale) {
+            FcmPushManager.markNotificationPermissionRequested(this)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            // Permanently denied: avoid spamming the system prompt and show a concise settings dialog.
+            showNotificationSettingsDialog = true
+        }
+    }
+
+    private fun openAppNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+            }
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", packageName, null)
+                    }
+                )
+            } catch (e: Exception) {
+                Log.w("MainActivity", "Unable to open notification settings: ${e.message}")
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.probeConnectionOnForeground()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val targetRoomJid = intent?.getStringExtra(FcmPushManager.EXTRA_ROOM_JID)
+        if (!targetRoomJid.isNullOrBlank()) {
+            intent.removeExtra(FcmPushManager.EXTRA_ROOM_JID)
+            FcmPushManager.clearRoomNotificationHistory(this, targetRoomJid)
+            viewModel.selectRoom(targetRoomJid)
+        }
+        val openUpdate = intent?.getBooleanExtra(
+            UpdateCheckWorker.EXTRA_OPEN_UPDATE_DIALOG,
+            false
+        ) == true
+        if (openUpdate) {
+            intent?.removeExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATE_DIALOG)
+            viewModel.openUpdateDialogFromNotification()
+        }
+    }
+}

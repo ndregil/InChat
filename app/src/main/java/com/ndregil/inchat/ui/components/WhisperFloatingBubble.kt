@@ -1,0 +1,1603 @@
+package com.ndregil.inchat.ui.components
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.BubbleChart
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ndregil.inchat.R
+import com.ndregil.inchat.data.local.TranslationPreferencesManager
+import com.ndregil.inchat.data.model.MessageType
+import com.ndregil.inchat.data.model.RoomOccupant
+import com.ndregil.inchat.data.model.TranslationPreferences
+import com.ndregil.inchat.data.model.XmppMessage
+import com.ndregil.inchat.data.network.TranslationService
+import com.ndregil.inchat.util.VoiceRecorderManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * Floating translucent air-bubble ("Gelembung Udara") overlay for Room private whispers.
+ * Collapses into a draggable iridescent air bubble so users can keep chatting in the main room,
+ * and expands into a floating glass mini-chat card when tapped.
+ */
+@Composable
+fun WhisperFloatingBubbleOverlay(
+    targetOccupant: RoomOccupant?,
+    allWhisperMessages: List<XmppMessage>,
+    availableOccupants: List<RoomOccupant>,
+    unreadCount: Int,
+    isExpanded: Boolean,
+    onExpand: () -> Unit,
+    onMinimize: () -> Unit,
+    onClose: () -> Unit,
+    onSelectPartner: (RoomOccupant) -> Unit,
+    onSendWhisper: (targetNickname: String, text: String) -> Unit,
+    onTranslateClick: ((XmppMessage) -> Unit)? = null,
+    onAttachClick: (() -> Unit)? = null,
+    onAttachPhoto: ((android.net.Uri, String, Long) -> Unit)? = null,
+    onShareLocation: ((Double, Double, String, String) -> Unit)? = null,
+    onSendVoice: ((java.io.File, Int) -> Unit)? = null,
+    isDark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+    modifier: Modifier = Modifier
+) {
+    if (targetOccupant == null) return
+
+    BackHandler(enabled = isExpanded) {
+        onMinimize()
+    }
+
+    val density = LocalDensity.current
+
+    // Gather all whisper partners present in this room + active target (case-insensitive deduplication)
+    val whisperPartners = remember(allWhisperMessages, targetOccupant, availableOccupants) {
+        val partnerNames = linkedSetOf<String>()
+        partnerNames.add(targetOccupant.nickname)
+        allWhisperMessages.forEach { msg ->
+            if (msg.messageType == MessageType.WHISPER) {
+                val peer = if (msg.isMine) msg.recipientNickname else msg.senderNickname
+                if (!peer.isNullOrBlank()) {
+                    if (!partnerNames.any { it.equals(peer, ignoreCase = true) }) {
+                        partnerNames.add(peer)
+                    }
+                }
+            }
+        }
+        partnerNames.map { nick ->
+            if (nick.equals(targetOccupant.nickname, ignoreCase = true)) targetOccupant
+            else availableOccupants.find { it.nickname.equals(nick, ignoreCase = true) } ?: RoomOccupant(nickname = nick)
+        }
+    }
+
+    // Case-insensitive partner message filtering
+    val partnerMessages = remember(allWhisperMessages, targetOccupant.nickname) {
+        allWhisperMessages.filter { msg ->
+            msg.messageType == MessageType.WHISPER && (
+                (!msg.isMine && msg.senderNickname.equals(targetOccupant.nickname, ignoreCase = true)) ||
+                    (msg.isMine && msg.recipientNickname.equals(targetOccupant.nickname, ignoreCase = true))
+                )
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+        val containerHeightPx = with(density) { maxHeight.toPx() }
+        val bubbleSizeDp = 64.dp
+        val bubbleSizePx = with(density) { bubbleSizeDp.toPx() }
+        val edgeMarginPx = with(density) { 12.dp.toPx() }
+
+        val maxX = (containerWidthPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+        val maxY = (containerHeightPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+        val defaultX = maxX
+        val defaultY = with(density) { 84.dp.toPx() }.coerceIn(edgeMarginPx, maxY)
+
+        var dragOffsetX by remember { mutableFloatStateOf(-1f) }
+        var dragOffsetY by remember { mutableFloatStateOf(-1f) }
+
+        val currentX = if (dragOffsetX < 0f) defaultX else dragOffsetX.coerceIn(edgeMarginPx, maxX)
+        val currentY = if (dragOffsetY < 0f) defaultY else dragOffsetY.coerceIn(edgeMarginPx, maxY)
+
+        // Expanded Full-Size Whisper Overlay
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(200)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(160)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            WhisperExpandedCard(
+                activePartner = targetOccupant,
+                partners = whisperPartners,
+                messages = partnerMessages,
+                isDark = isDark,
+                onSelectPartner = onSelectPartner,
+                onMinimize = onMinimize,
+                onClose = onClose,
+                onSendWhisper = { text -> onSendWhisper(targetOccupant.nickname, text) },
+                onTranslateClick = onTranslateClick,
+                onAttachClick = onAttachClick,
+                onAttachPhoto = onAttachPhoto,
+                onShareLocation = onShareLocation,
+                onSendVoice = onSendVoice
+            )
+        }
+
+        // Collapsed Draggable Air Bubble ("Gelembung Udara")
+        AnimatedVisibility(
+            visible = !isExpanded,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.7f),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.7f),
+            modifier = Modifier
+                .offset { IntOffset(currentX.roundToInt(), currentY.roundToInt()) }
+                .pointerInput(containerWidthPx, containerHeightPx) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val boundMaxX = (containerWidthPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                        val boundMaxY = (containerHeightPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                        dragOffsetX = (currentX + dragAmount.x).coerceIn(edgeMarginPx, boundMaxX)
+                        dragOffsetY = (currentY + dragAmount.y).coerceIn(edgeMarginPx, boundMaxY)
+                    }
+                }
+        ) {
+            AirBubbleChatHead(
+                nickname = targetOccupant.nickname,
+                unreadCount = unreadCount,
+                onClick = onExpand,
+                onClose = onClose
+            )
+        }
+    }
+}
+
+@Composable
+private fun AirBubbleChatHead(
+    nickname: String,
+    unreadCount: Int,
+    onClick: () -> Unit,
+    onClose: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val infiniteTransition = rememberInfiniteTransition(label = "air_bubble_float")
+    val floatOffsetDp by infiniteTransition.animateFloat(
+        initialValue = -3f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "float_y"
+    )
+    val glowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "halo_alpha"
+    )
+
+    Box(
+        modifier = Modifier
+            .offset(y = floatOffsetDp.dp)
+            .size(72.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Iridescent spherical air bubble body
+        Box(
+            modifier = Modifier
+                .size(62.dp)
+                .shadow(
+                    elevation = 10.dp,
+                    shape = CircleShape,
+                    ambientColor = Color(0xFF38BDF8),
+                    spotColor = Color(0xFFA855F7)
+                )
+                .clip(CircleShape)
+                .clickable(onClick = onClick)
+                .testTag("whisper_floating_bubble"),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val radius = size.minDimension / 2f
+                val center = Offset(size.width / 2f, size.height / 2f)
+
+                // Translucent iridescent air-bubble sphere
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFECFEFF).copy(alpha = 0.42f),
+                            Color(0xFF38BDF8).copy(alpha = 0.48f),
+                            Color(0xFF8B5CF6).copy(alpha = 0.72f),
+                            Color(0xFF6D28D9).copy(alpha = 0.88f)
+                        ),
+                        center = Offset(size.width * 0.32f, size.height * 0.28f),
+                        radius = radius * 1.35f
+                    ),
+                    radius = radius,
+                    center = center
+                )
+
+                // Outer soap/air bubble shimmer rim
+                drawCircle(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.92f),
+                            Color(0xFF67E8F9).copy(alpha = if (unreadCount > 0) glowAlpha else 0.7f),
+                            Color(0xFFC084FC).copy(alpha = 0.85f)
+                        )
+                    ),
+                    radius = radius - 1.5.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+
+                // Glossy top-left specular air-bubble highlight
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.72f),
+                    radius = radius * 0.19f,
+                    center = Offset(size.width * 0.30f, size.height * 0.26f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.45f),
+                    radius = radius * 0.08f,
+                    center = Offset(size.width * 0.22f, size.height * 0.42f)
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = nickname.take(2).uppercase(Locale.getDefault()),
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = strings.whisper,
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(9.dp)
+                    )
+                    Text(
+                        text = strings.whisper,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Dismiss "x" mini pill at top-left
+        Surface(
+            shape = CircleShape,
+            color = Color(0xFF1E293B).copy(alpha = 0.88f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .size(22.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClose)
+                .testTag("whisper_bubble_dismiss_mini")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = strings.closeWhisperBubbleDesc,
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+
+        // Unread count badge at top-right
+        if (unreadCount > 0) {
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFFEC4899),
+                border = BorderStroke(1.5.dp, Color.White),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(24.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (unreadCount > 9) "9+" else unreadCount.toString(),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhisperExpandedCard(
+    activePartner: RoomOccupant,
+    partners: List<RoomOccupant>,
+    messages: List<XmppMessage>,
+    isDark: Boolean,
+    onSelectPartner: (RoomOccupant) -> Unit,
+    onMinimize: () -> Unit,
+    onClose: () -> Unit,
+    onSendWhisper: (String) -> Unit,
+    onTranslateClick: ((XmppMessage) -> Unit)? = null,
+    onAttachClick: (() -> Unit)? = null,
+    onAttachPhoto: ((android.net.Uri, String, Long) -> Unit)? = null,
+    onShareLocation: ((Double, Double, String, String) -> Unit)? = null,
+    onSendVoice: ((java.io.File, Int) -> Unit)? = null
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var draft by remember(activePartner.nickname) { mutableStateOf("") }
+    var showEmojiKeyboard by remember(activePartner.nickname) { mutableStateOf(false) }
+    var showAttachMenu by remember(activePartner.nickname) { mutableStateOf(false) }
+    var showTranslationMenu by remember(activePartner.nickname) { mutableStateOf(false) }
+    var showLocationDialog by remember(activePartner.nickname) { mutableStateOf(false) }
+    var pendingAttachment by remember { mutableStateOf<PendingAttachment?>(null) }
+
+    // Voice recording states
+    var isRecording by remember(activePartner.nickname) { mutableStateOf(false) }
+    var recordingSeconds by remember(activePartner.nickname) { mutableIntStateOf(0) }
+    var currentAmpRatio by remember(activePartner.nickname) { mutableFloatStateOf(0f) }
+
+    // Translation preferences sync
+    val translationPrefsManager = remember { TranslationPreferencesManager(context) }
+    val translationPreferences by translationPrefsManager.translationPreferences.collectAsState(
+        initial = TranslationPreferences()
+    )
+
+    // Voice recording loop
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            recordingSeconds = 0
+            while (isRecording) {
+                delay(100)
+                recordingSeconds = VoiceRecorderManager.getElapsedSeconds()
+                currentAmpRatio = VoiceRecorderManager.getAmplitudeRatio()
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isRecording) {
+                VoiceRecorderManager.cancelRecording()
+            }
+        }
+    }
+
+    // Camera photo & video capture handling
+    var pendingCameraUri by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingVideoUri by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var pendingVideoFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraMode by rememberSaveable { mutableStateOf("PHOTO") }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        if (success) {
+            val uri = pendingCameraUri
+            if (uri != null) {
+                val file = pendingCameraFilePath?.let { File(it) }
+                val fileName = file?.name ?: "camera_photo_${System.currentTimeMillis()}.jpg"
+                val fileSize = file?.length() ?: 0L
+                if (onAttachPhoto != null) {
+                    onAttachPhoto(uri, fileName, fileSize)
+                } else {
+                    pendingAttachment = resolvePendingAttachment(
+                        context = context,
+                        uri = uri,
+                        fallbackName = fileName,
+                        fallbackSize = fileSize,
+                        fallbackMime = "image/jpeg"
+                    )
+                }
+                Toast.makeText(context, strings.photoCapturedToast, Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            pendingCameraFilePath?.let { path ->
+                try { File(path).delete() } catch (_: Exception) {}
+            }
+        }
+        pendingCameraUri = null
+        pendingCameraFilePath = null
+    }
+
+    val captureVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val uri = pendingVideoUri
+        val file = pendingVideoFilePath?.let { File(it) }
+        if (success && uri != null && file != null && file.exists() && file.length() > 0L) {
+            pendingAttachment = resolvePendingAttachment(
+                context = context,
+                uri = uri,
+                fallbackName = file.name,
+                fallbackSize = file.length(),
+                fallbackMime = "video/mp4"
+            )
+            Toast.makeText(context, context.getString(R.string.video_recorded_toast), Toast.LENGTH_SHORT).show()
+        } else {
+            pendingVideoFilePath?.let { path ->
+                try { File(path).delete() } catch (_: Exception) {}
+            }
+        }
+        pendingVideoUri = null
+        pendingVideoFilePath = null
+    }
+
+    val videoGalleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        uri?.let {
+            pendingAttachment = resolvePendingAttachment(context = context, uri = it)
+        }
+    }
+
+    val launchPhotoCapture: () -> Unit = {
+        try {
+            val photoFile = File(context.cacheDir, "whisper_photo_${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photoFile
+            )
+            pendingCameraUri = uri
+            pendingCameraFilePath = photoFile.absolutePath
+            takePictureLauncher.launch(uri)
+        } catch (e: Exception) {
+            pendingCameraUri = null
+            pendingCameraFilePath = null
+            Toast.makeText(context, "${strings.photoSaveFailedPrefix} ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val launchVideoCapture: () -> Unit = {
+        try {
+            val videoFile = File(context.cacheDir, "whisper_video_${System.currentTimeMillis()}.mp4")
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                videoFile
+            )
+            pendingVideoUri = uri
+            pendingVideoFilePath = videoFile.absolutePath
+            captureVideoLauncher.launch(uri)
+        } catch (e: Exception) {
+            pendingVideoUri = null
+            pendingVideoFilePath = null
+            Toast.makeText(context, "${context.getString(R.string.video_save_failed_prefix)} ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            if (pendingCameraMode == "VIDEO") {
+                launchVideoCapture()
+            } else {
+                launchPhotoCapture()
+            }
+        } else {
+            Toast.makeText(context, strings.cameraPermissionRequiredToast, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Audio recording permission launcher
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            val result = VoiceRecorderManager.startRecording(context)
+            if (result.isSuccess) {
+                isRecording = true
+                showEmojiKeyboard = false
+            } else {
+                Toast.makeText(context, "${strings.audioRecordFailedPrefix} ${result.exceptionOrNull()?.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, strings.micPermissionRequiredToast, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Document / file picker launcher
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let {
+            pendingAttachment = resolvePendingAttachment(context = context, uri = it)
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val lastWhisperId = messages.lastOrNull()?.id
+
+    LaunchedEffect(activePartner.nickname, lastWhisperId, messages.size) {
+        if (messages.isNotEmpty()) {
+            val target = messages.size - 1
+            try {
+                listState.animateScrollToItem(target)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                listState.scrollToItem(target)
+            }
+        }
+    }
+
+    val cardBg = if (isDark) {
+        Color(0xFF13152A)
+    } else {
+        Color(0xFFF8FAFF)
+    }
+    val cardTextColor = if (isDark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
+    val cardSubTextColor = if (isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
+    val dividerColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFCBD5E1).copy(alpha = 0.65f)
+    val closeAccentColor = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
+    val closeBgColor = Color(0xFFEF4444).copy(alpha = if (isDark) 0.22f else 0.12f)
+    val closeBorderColor = Color(0xFFEF4444).copy(alpha = if (isDark) 0.55f else 0.40f)
+    val unselectedChipBg = if (isDark) Color(0xFF1E2240) else Color(0xFFE2E8F0)
+    val inputBgColor = if (isDark) Color(0xFF1E2240) else Color(0xFFEEF2FF)
+    val inputBorderColor = if (isDark) Color(0xFFA78BFA).copy(alpha = 0.45f) else Color(0xFF8B5CF6).copy(alpha = 0.35f)
+    val inputCursorColor = if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+
+    val headerBgBrush = remember(isDark) {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color(0xFF0EA5E9).copy(alpha = if (isDark) 0.26f else 0.14f),
+                Color(0xFF8B5CF6).copy(alpha = if (isDark) 0.32f else 0.16f)
+            )
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(0.dp),
+        color = cardBg,
+        contentColor = cardTextColor,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .testTag("whisper_expanded_card")
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Compact Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerBgBrush)
+                    .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0xFF38BDF8), Color(0xFF7C3AED))
+                                )
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.75f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = activePartner.nickname.take(1).uppercase(Locale.getDefault()),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = if (isDark) Color(0xFFC4B5FD) else Color(0xFF6D28D9),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "@${activePartner.nickname}",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = cardTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = strings.whisperCardTitle,
+                            fontSize = 11.sp,
+                            color = cardSubTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Minimize to Floating Air Bubble
+                        IconButton(
+                            onClick = onMinimize,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("btn_minimize_whisper_bubble")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Remove,
+                                contentDescription = strings.minimizeToAirBubbleDesc,
+                                tint = cardTextColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        // Explicit 'Akhiri' Button Pill
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = closeBgColor,
+                            border = BorderStroke(0.8.dp, closeBorderColor),
+                            modifier = Modifier
+                                .heightIn(min = 30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onClose)
+                                .testTag("btn_close_whisper_bubble")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = strings.endWhisper,
+                                    tint = closeAccentColor,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = strings.endWhisper,
+                                    color = closeAccentColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Partner Switcher Pills (when multiple peers whispered in the room)
+            if (partners.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    partners.forEach { partner ->
+                        val selected = partner.nickname.equals(activePartner.nickname, ignoreCase = true)
+                        Surface(
+                            onClick = { onSelectPartner(partner) },
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) Color(0xFF7C3AED) else unselectedChipBg,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) Color(0xFF38BDF8) else dividerColor
+                            )
+                        ) {
+                            Text(
+                                text = "@${partner.nickname}",
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else cardSubTextColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = dividerColor)
+
+            // Whisper Messages Stream
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (messages.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BubbleChart,
+                            contentDescription = null,
+                            tint = if (isDark) Color(0xFFA78BFA).copy(alpha = 0.75f) else Color(0xFF7C3AED).copy(alpha = 0.65f),
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${strings.whisperHint} @${activePartner.nickname}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = cardSubTextColor,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = strings.whisperOnlyTwoOfYou,
+                            fontSize = 11.sp,
+                            color = cardSubTextColor.copy(alpha = 0.8f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(messages, key = { it.id }) { msg ->
+                            WhisperMiniAirBubble(
+                                msg = msg,
+                                isDark = isDark,
+                                onTranslateClick = onTranslateClick
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Outgoing translation active banner (matches room behavior)
+            AnimatedVisibility(visible = translationPreferences.translateOutgoing) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val activeLangName = TranslationService.getLanguageName(translationPreferences.targetLanguageCode)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Translate,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${strings.translateOutgoingLabel}: $activeLangName (${translationPreferences.targetLanguageCode.uppercase(Locale.getDefault())})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    translationPrefsManager.updatePreferences(
+                                        translationPreferences.copy(translateOutgoing = false)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = dividerColor)
+
+            // Emoji Keyboard panel if visible
+            AnimatedVisibility(visible = showEmojiKeyboard) {
+                EmojiKeyboard(
+                    onEmojiSelected = { emoji ->
+                        draft += emoji
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp)
+                )
+            }
+
+            // Room-like Comprehensive Whisper Input & Action Row
+            if (isRecording) {
+                // Real-time Voice Recording Bar inside Whisper
+                VoiceRecordingActiveBar(
+                    recordingSeconds = recordingSeconds,
+                    amplitudeRatio = currentAmpRatio,
+                    onCancel = {
+                        VoiceRecorderManager.cancelRecording()
+                        isRecording = false
+                    },
+                    onSend = {
+                        val (file, duration) = VoiceRecorderManager.stopRecording()
+                        isRecording = false
+                        if (file != null && file.exists() && file.length() > 0) {
+                            if (onSendVoice != null) {
+                                onSendVoice(file, duration)
+                            } else {
+                                onSendWhisper("🎤 ${strings.voiceMessage} (${duration}s)")
+                            }
+                        } else {
+                            Toast.makeText(context, strings.voiceRecordingTooShort, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+            } else {
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        // Emoji Button
+                        IconButton(
+                            onClick = { showEmojiKeyboard = !showEmojiKeyboard },
+                            modifier = Modifier
+                                .size(width = 32.dp, height = 40.dp)
+                                .testTag("btn_emoji_whisper")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EmojiEmotions,
+                                contentDescription = stringResource(R.string.cd_emoji),
+                                tint = if (showEmojiKeyboard) MaterialTheme.colorScheme.primary else cardSubTextColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        // Text Input Box
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(inputBgColor)
+                                .border(
+                                    1.dp,
+                                    inputBorderColor,
+                                    RoundedCornerShape(20.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = "${strings.whisperTargetTo} @${activePartner.nickname}...",
+                                    color = cardSubTextColor.copy(alpha = 0.78f),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                textStyle = TextStyle(
+                                    color = cardTextColor,
+                                    fontSize = 14.sp
+                                ),
+                                cursorBrush = SolidColor(inputCursorColor),
+                                maxLines = 3,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        val trimmed = draft.trim()
+                                        if (trimmed.isNotEmpty()) {
+                                            onSendWhisper(trimmed)
+                                            draft = ""
+                                            showEmojiKeyboard = false
+                                        }
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("whisper_bubble_input")
+                            )
+                        }
+
+                        // Right Action Row (Translate, Attach/Location, Voice/Send)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
+                            // Translate Button & Dropdown Menu
+                            Box {
+                                IconButton(
+                                    onClick = { showTranslationMenu = true },
+                                    modifier = Modifier
+                                        .size(width = 30.dp, height = 40.dp)
+                                        .testTag("btn_translate_input_whisper")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = strings.translationLanguageOptionsDesc,
+                                        tint = if (translationPreferences.translateOutgoing) MaterialTheme.colorScheme.primary else cardSubTextColor,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+
+                            DropdownMenu(
+                                expanded = showTranslationMenu,
+                                onDismissRequest = { showTranslationMenu = false },
+                                modifier = Modifier
+                                    .width(260.dp)
+                                    .heightIn(max = 380.dp)
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = strings.translateOutgoingTitleShort,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp
+                                            )
+                                            Switch(
+                                                checked = translationPreferences.translateOutgoing,
+                                                onCheckedChange = { isChecked: Boolean ->
+                                                    coroutineScope.launch {
+                                                        translationPrefsManager.updatePreferences(
+                                                            translationPreferences.copy(translateOutgoing = isChecked)
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.scale(0.85f)
+                                            )
+                                        }
+                                    },
+                                    onClick = { }
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                                Text(
+                                    text = strings.chooseOutgoingTranslationLang,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+
+                                TranslationService.SUPPORTED_LANGUAGES.forEach { lang ->
+                                    val isSelected = lang.code.equals(translationPreferences.targetLanguageCode, ignoreCase = true)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "${lang.displayName} (${lang.nativeName})",
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            coroutineScope.launch {
+                                                translationPrefsManager.updatePreferences(
+                                                    translationPreferences.copy(
+                                                        translateOutgoing = true,
+                                                        targetLanguageCode = lang.code
+                                                    )
+                                                )
+                                            }
+                                            showTranslationMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (draft.isBlank()) {
+                            // Attachment Menu Button (Pick File, Camera, Send Location)
+                            Box {
+                                IconButton(
+                                    onClick = { showAttachMenu = true },
+                                    modifier = Modifier
+                                        .size(width = 30.dp, height = 40.dp)
+                                        .testTag("btn_attach_whisper")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AttachFile,
+                                        contentDescription = strings.attachment,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = showAttachMenu,
+                                    onDismissRequest = { showAttachMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.menu_pick_file_or_image)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.AttachFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            if (onAttachClick != null) {
+                                                onAttachClick.invoke()
+                                            } else {
+                                                filePickerLauncher.launch(arrayOf("*/*"))
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.choose_video_gallery)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        modifier = Modifier.testTag("menu_attach_video_gallery_whisper"),
+                                        onClick = {
+                                            showAttachMenu = false
+                                            videoGalleryPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                            )
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.takePhotoCamera) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            pendingCameraMode = "PHOTO"
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                launchPhotoCapture()
+                                            } else {
+                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.record_video_camera)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        modifier = Modifier.testTag("menu_attach_video_camera_whisper"),
+                                        onClick = {
+                                            showAttachMenu = false
+                                            pendingCameraMode = "VIDEO"
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                launchVideoCapture()
+                                            } else {
+                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.sendLocationTitle) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFFEF4444))
+                                        },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            showEmojiKeyboard = false
+                                            showLocationDialog = true
+                                        }
+                                    )
+                                }
+                            }
+
+                            // Voice Recording Button
+                            IconButton(
+                                onClick = {
+                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                modifier = Modifier
+                                    .size(width = 30.dp, height = 40.dp)
+                                    .testTag("btn_voice_whisper")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = stringResource(R.string.cd_record_voice),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        } else {
+                            // Send Button
+                            IconButton(
+                                onClick = {
+                                    val trimmed = draft.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        onSendWhisper(trimmed)
+                                        draft = ""
+                                        showEmojiKeyboard = false
+                                    }
+                                },
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(listOf(Color(0xFF0EA5E9), Color(0xFF7C3AED)))
+                                    )
+                                    .testTag("btn_send_whisper_bubble")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = strings.sendWhisperDesc,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+                    }
+                }
+            }
+
+            // Interactive Location Picker Dialog
+            if (showLocationDialog) {
+                InteractiveMapPickerDialog(
+                    onDismiss = { showLocationDialog = false },
+                    onShareLocation = { lat, lng, label, desc ->
+                        if (onShareLocation != null) {
+                            onShareLocation(lat, lng, label, desc)
+                        } else {
+                            val cleanLabel = label.trim().ifBlank { "Lokasi Terkini" }
+                            val cleanDesc = desc.trim()
+                            val header = if (cleanDesc.isNotBlank()) "📍 $cleanLabel\n$cleanDesc" else "📍 $cleanLabel"
+                            val coordsFormatted = String.format(Locale.US, "%.6f,%.6f", lat, lng)
+                            val locationText = "$header\nhttps://maps.google.com/?q=$coordsFormatted\ngeo:$coordsFormatted?z=16"
+                            onSendWhisper(locationText)
+                        }
+                        showLocationDialog = false
+                    }
+                )
+            }
+
+            // Attachment Confirmation Dialog for photo/file
+            pendingAttachment?.let { pending ->
+                AttachmentSendDialog(
+                    attachment = pending,
+                    initialDescription = draft,
+                    onDismiss = { pendingAttachment = null },
+                    onConfirm = { desc ->
+                        val textToSend = if (desc.isNotBlank()) "[${strings.attachment}] ${pending.fileName}: $desc" else "[${strings.attachment}] ${pending.fileName}"
+                        onSendWhisper(textToSend)
+                        pendingAttachment = null
+                        draft = ""
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceRecordingActiveBar(
+    recordingSeconds: Int,
+    amplitudeRatio: Float,
+    onCancel: () -> Unit,
+    onSend: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val infiniteTransition = rememberInfiniteTransition(label = "pulse_rec_whisper")
+    val alphaAnim by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(600),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "rec_dot_alpha_whisper"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Cancel / Delete Trash Button
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f))
+                .clickable(onClick = onCancel)
+                .testTag("btn_cancel_voice_whisper"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Delete,
+                contentDescription = strings.cancelRecordingDesc,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        // Recording Visualizer Capsule
+        Surface(
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444).copy(alpha = alphaAnim))
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%02d:%02d", recordingSeconds / 60, recordingSeconds % 60),
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // Audio Equalizer Waveform Bars
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val baseBars = listOf(0.4f, 0.7f, 0.5f, 0.9f, 0.6f, 0.8f, 0.4f, 0.7f)
+                    baseBars.forEach { base ->
+                        val barHeight = (base * 14.dp.value * (0.35f + amplitudeRatio * 0.65f)).coerceIn(3f, 16f)
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .height(barHeight.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+                        )
+                    }
+                }
+            }
+        }
+
+        // Send Voice Recording Button
+        IconButton(
+            onClick = onSend,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .testTag("btn_send_voice_whisper")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Send,
+                contentDescription = strings.sendVoiceMessageDesc,
+                tint = Color.White,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WhisperMiniAirBubble(
+    msg: XmppMessage,
+    isDark: Boolean,
+    onTranslateClick: ((XmppMessage) -> Unit)? = null
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var showOriginal by remember(msg.id) { mutableStateOf(false) }
+    val isTranslated = !msg.translatedBody.isNullOrBlank()
+
+    val timeText = remember(msg.timestamp) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
+    }
+    val isMine = msg.isMine
+    val bubbleBrush = remember(isMine, isDark) {
+        if (isMine) {
+            Brush.linearGradient(
+                listOf(
+                    if (isDark) Color(0xFF6D28D9).copy(alpha = 0.90f) else Color(0xFF7C3AED).copy(alpha = 0.92f),
+                    if (isDark) Color(0xFF0369A1).copy(alpha = 0.85f) else Color(0xFF0284C7).copy(alpha = 0.86f)
+                )
+            )
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    if (isDark) Color(0xFF252850).copy(alpha = 0.94f) else Color(0xFFE0F2FE).copy(alpha = 0.96f),
+                    if (isDark) Color(0xFF3B1D6A).copy(alpha = 0.92f) else Color(0xFFEDE9FE).copy(alpha = 0.96f)
+                )
+            )
+        }
+    }
+    val textColor = when {
+        isMine -> Color.White
+        isDark -> Color(0xFFF5F3FF)
+        else -> Color(0xFF1E1B4B)
+    }
+    val linkColor = when {
+        isMine -> Color(0xFFBAE6FD)
+        isDark -> Color(0xFF7DD3FC)
+        else -> Color(0xFF1D4ED8)
+    }
+    val borderColor = when {
+        isMine -> Color.White.copy(alpha = if (isDark) 0.25f else 0.40f)
+        isDark -> Color(0xFF38BDF8).copy(alpha = 0.48f)
+        else -> Color(0xFF38BDF8).copy(alpha = 0.55f)
+    }
+    val shape = RoundedCornerShape(
+        topStart = if (isMine) 18.dp else 6.dp,
+        topEnd = if (isMine) 6.dp else 18.dp,
+        bottomStart = 18.dp,
+        bottomEnd = 18.dp
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 290.dp)
+                .clip(shape)
+                .background(bubbleBrush)
+                .border(
+                    width = 1.dp,
+                    color = borderColor,
+                    shape = shape
+                )
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Column {
+                if (isTranslated) {
+                    val langName = TranslationService.getLanguageName(
+                        msg.translationLanguage ?: "id"
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "${strings.translatedToPrefix} $langName",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textColor.copy(alpha = 0.88f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (showOriginal) strings.showTranslationLabel else strings.viewOriginalLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = linkColor,
+                            modifier = Modifier.clickable { showOriginal = !showOriginal }
+                        )
+                    }
+                }
+                LinkifiedText(
+                    text = if (isTranslated && !showOriginal) (msg.translatedBody ?: msg.body) else msg.body,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    ),
+                    color = textColor,
+                    linkColor = linkColor
+                )
+                InlineUrlImagePreviews(
+                    text = msg.body,
+                    extraUrls = listOfNotNull(msg.fileUrl),
+                    mimeTypeHint = msg.fileMimeType,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    if (onTranslateClick != null && msg.body.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Default.Translate,
+                            contentDescription = strings.translateMessageAction,
+                            tint = textColor.copy(alpha = 0.82f),
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clickable { onTranslateClick(msg) }
+                                .testTag("btn_translate_whisper_${msg.id}")
+                        )
+                    }
+                    Text(
+                        text = timeText,
+                        color = textColor.copy(alpha = 0.78f),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+    }
+}

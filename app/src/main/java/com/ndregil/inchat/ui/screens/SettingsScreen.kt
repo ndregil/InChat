@@ -1,0 +1,3567 @@
+package com.ndregil.inchat.ui.screens
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ndregil.inchat.data.model.ConnectionStatus
+import com.ndregil.inchat.data.model.XmppAccount
+import com.ndregil.inchat.data.network.fcm.FcmPushManager
+import com.ndregil.inchat.data.network.fcm.PushMessagePayload
+import com.ndregil.inchat.data.network.fcm.XmppForegroundService
+import com.ndregil.inchat.ui.RegistrationState
+import com.ndregil.inchat.ui.theme.AwayAmber
+import com.ndregil.inchat.ui.theme.DndRed
+import com.ndregil.inchat.ui.theme.OnlineGreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.os.Build
+import com.ndregil.inchat.BuildConfig
+import com.ndregil.inchat.R
+import androidx.compose.ui.res.painterResource
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import com.ndregil.inchat.ui.theme.APP_FONT_OPTIONS
+import com.ndregil.inchat.ui.theme.resolveAppFontFamily
+import kotlin.math.roundToInt
+
+private fun Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
+enum class SubSettingCategory(val title: String, val subtitle: String, val icon: ImageVector) {
+    ACCOUNT("Pengaturan Akun", "Profil avatar, nama pengguna, status & akun XMPP", Icons.Default.AccountCircle),
+    DISPLAY("Pengaturan Tampilan", "Mode gelap, tema chat bubble, wallpaper & favorit", Icons.Default.Palette),
+    LANGUAGE("Bahasa Aplikasi", "Pilih bahasa tampilan aplikasi (App Language)", Icons.Default.Language),
+    TRANSLATION("Penerjemah Pesan", "Terjemahkan otomatis pesan masuk di kontak & room", Icons.Default.Translate),
+    FONT("Pengaturan Font", "Ukuran font pesan, aplikasi & kontak", Icons.Default.TextFields),
+    CONNECTION("Pengaturan Koneksi", "Server host, port, TLS, status koneksi & protokol XEP", Icons.Default.Router),
+    NOTIFICATION("Pengaturan Notifikasi", "Push notification, stabilitas background & anti-kill", Icons.Default.Notifications),
+    SECURITY("Enkripsi & Keamanan (OMEMO)", "Enkripsi OMEMO (XEP-0384), sidik jari kunci, verifikasi perangkat & OpenPGP", Icons.Default.Lock),
+    UPDATE("Pengaturan Pembaruan", "Periksa pembaruan APK, cek harian & izin instalasi", Icons.Default.SystemUpdate),
+    MISC("Pengaturan Lainnya", "Konfigurasi tingkat lanjut, stanza stream debug", Icons.Default.Build),
+    ABOUT("Tentang Aplikasi", "Informasi versi, lisensi & pengembang", Icons.Default.Info);
+
+    @Composable
+    fun localizedTitle(): String {
+        val s = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+        return when (this) {
+            ACCOUNT -> s.settingsAccountTitle
+            DISPLAY -> s.settingsDisplayTitle
+            LANGUAGE -> s.settingsLanguageTitle
+            TRANSLATION -> s.settingsTranslationTitle
+            FONT -> s.settingsFontTitle
+            CONNECTION -> s.settingsConnectionTitle
+            NOTIFICATION -> s.settingsNotificationTitle
+            SECURITY -> "Enkripsi & Keamanan (OMEMO)"
+            UPDATE -> s.settingsUpdateTitle
+            MISC -> s.settingsMiscTitle
+            ABOUT -> s.settingsAboutTitle
+        }
+    }
+
+    @Composable
+    fun localizedSubtitle(): String {
+        val s = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+        return when (this) {
+            ACCOUNT -> s.settingsAccountSubtitle
+            DISPLAY -> s.settingsDisplaySubtitle
+            LANGUAGE -> s.settingsLanguageSubtitle
+            TRANSLATION -> s.settingsTranslationSubtitle
+            FONT -> s.settingsFontSubtitle
+            CONNECTION -> s.settingsConnectionSubtitle
+            NOTIFICATION -> s.settingsNotificationSubtitle
+            SECURITY -> "Enkripsi OMEMO (XEP-0384), sidik jari perangkat, verifikasi & OpenPGP"
+            UPDATE -> s.settingsUpdateSubtitle
+            MISC -> s.settingsMiscSubtitle
+            ABOUT -> s.settingsAboutSubtitle
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    currentAccount: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    registrationState: RegistrationState,
+    onConnect: (XmppAccount, String) -> Unit,
+    onDisconnect: () -> Unit,
+    onRegisterAccount: (String, String, String, String, Int, String, String, Boolean) -> Unit,
+    onResetRegistrationState: () -> Unit,
+    backupStatus: String?,
+    isBackupLoading: Boolean,
+    onExportBackup: (Uri?, String) -> Unit,
+    onImportBackup: (Uri, String) -> Unit,
+    onClearBackupStatus: () -> Unit,
+    onUpdateAvatar: (Uri) -> Unit,
+    myAvatar: ByteArray?,
+    isDarkMode: Boolean,
+    onToggleDarkMode: () -> Unit,
+    onNavigateToBookmarks: () -> Unit,
+    onNavigateToCustomTheme: () -> Unit,
+    onSwitchToAccountTab: () -> Unit,
+    autoApproveSubscription: Boolean,
+    onToggleAutoApproveSubscription: (Boolean) -> Unit,
+    translationPreferences: com.ndregil.inchat.data.model.TranslationPreferences = com.ndregil.inchat.data.model.TranslationPreferences(),
+    onUpdateTranslationPreferences: (com.ndregil.inchat.data.model.TranslationPreferences) -> Unit = {},
+    themePreferences: com.ndregil.inchat.data.model.ThemePreferences = com.ndregil.inchat.data.model.ThemePreferences(),
+    onUpdateThemePreferences: (com.ndregil.inchat.data.model.ThemePreferences) -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onExitApp: () -> Unit = {},
+    updateUiState: com.ndregil.inchat.data.network.update.UpdateUiState = com.ndregil.inchat.data.network.update.UpdateUiState(),
+    onCheckForUpdates: () -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
+    buildUnknownAppsSettingsIntent: () -> Intent = { Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) },
+    onUnknownAppsSettingsReturned: () -> Unit = {},
+    onOpenDrawer: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    autoTrustOmemo: Boolean = true,
+    ownOmemoFingerprint: String? = null,
+    ownOmemoDeviceId: Int? = null,
+    onToggleAutoTrustOmemo: (Boolean) -> Unit = {},
+    onOpenStanzaDebug: () -> Unit = {}
+) {
+    var selectedCategory by remember { mutableStateOf<SubSettingCategory?>(null) }
+
+    // Intercept back button when inside a sub-setting category
+    if (selectedCategory != null) {
+        BackHandler {
+            selectedCategory = null
+        }
+    }
+
+    AnimatedContent(
+        targetState = selectedCategory,
+        transitionSpec = { fadeIn() togetherWith fadeOut() },
+        label = "SettingsSubNavigation"
+    ) { category ->
+        if (category == null) {
+            MainSubSettingsMenu(
+                currentAccount = currentAccount,
+                connectionStatus = connectionStatus,
+                myAvatar = myAvatar,
+                onSelectCategory = { selectedCategory = it },
+                onUpdateAvatar = onUpdateAvatar,
+                onSwitchToAccountTab = onSwitchToAccountTab,
+                onSignOut = onSignOut,
+                onExitApp = onExitApp,
+                onOpenDrawer = onOpenDrawer,
+                modifier = modifier
+            )
+        } else {
+            SubSettingDetailScreen(
+                category = category,
+                currentAccount = currentAccount,
+                connectionStatus = connectionStatus,
+                myAvatar = myAvatar,
+                isDarkMode = isDarkMode,
+                onToggleDarkMode = onToggleDarkMode,
+                onNavigateToBookmarks = onNavigateToBookmarks,
+                onNavigateToCustomTheme = onNavigateToCustomTheme,
+                onSwitchToAccountTab = onSwitchToAccountTab,
+                onUpdateAvatar = onUpdateAvatar,
+                onConnect = onConnect,
+                onDisconnect = onDisconnect,
+                autoApproveSubscription = autoApproveSubscription,
+                onToggleAutoApproveSubscription = onToggleAutoApproveSubscription,
+                translationPreferences = translationPreferences,
+                onUpdateTranslationPreferences = onUpdateTranslationPreferences,
+                themePreferences = themePreferences,
+                onUpdateThemePreferences = onUpdateThemePreferences,
+                onSignOut = onSignOut,
+                onExitApp = onExitApp,
+                updateUiState = updateUiState,
+                onCheckForUpdates = onCheckForUpdates,
+                onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+                onOpenUpdateDialog = onOpenUpdateDialog,
+                buildUnknownAppsSettingsIntent = buildUnknownAppsSettingsIntent,
+                onUnknownAppsSettingsReturned = onUnknownAppsSettingsReturned,
+                onBack = { selectedCategory = null },
+                modifier = modifier,
+                autoTrustOmemo = autoTrustOmemo,
+                ownOmemoFingerprint = ownOmemoFingerprint,
+                ownOmemoDeviceId = ownOmemoDeviceId,
+                onToggleAutoTrustOmemo = onToggleAutoTrustOmemo,
+                onOpenStanzaDebug = onOpenStanzaDebug
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainSubSettingsMenu(
+    currentAccount: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    myAvatar: ByteArray?,
+    onSelectCategory: (SubSettingCategory) -> Unit,
+    onUpdateAvatar: (Uri) -> Unit,
+    onSwitchToAccountTab: () -> Unit,
+    onSignOut: () -> Unit = {},
+    onExitApp: () -> Unit = {},
+    onOpenDrawer: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var showSignOutDialog by remember { mutableStateOf(false) }
+    var showExitDialog by remember { mutableStateOf(false) }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        uri?.let { onUpdateAvatar(it) }
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth().statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (onOpenDrawer != null) 48.dp else 34.dp)
+                        .padding(horizontal = if (onOpenDrawer != null) 4.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onOpenDrawer != null) {
+                        IconButton(
+                            onClick = onOpenDrawer,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("btn_open_drawer_settings")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Menu,
+                                contentDescription = strings.menuDesc
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = strings.settingsTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    ) { paddingValues ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 4.dp)
+        ) {
+            // Profile & Connection Quick Header
+            item {
+                AccountConnectionCard(
+                    currentAccount = currentAccount,
+                    connectionStatus = connectionStatus,
+                    myAvatar = myAvatar,
+                    onManageAccountClick = { onSelectCategory(SubSettingCategory.ACCOUNT) },
+                    onUpdateAvatarClick = { avatarPicker.launch("image/*") }
+                )
+            }
+
+            item {
+                Text(
+                    text = strings.subSettingsSection,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+                )
+            }
+
+            // Sub Settings List Tiles
+            items(SubSettingCategory.entries, key = { it.name }) { category ->
+                SubSettingTileCard(
+                    category = category,
+                    onClick = { onSelectCategory(category) }
+                )
+            }
+
+            // Session & Application Management
+            item {
+                Text(
+                    text = strings.sessionAndAppSection,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                )
+            }
+
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Sign Out Card
+                        Surface(
+                            onClick = { showSignOutDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)),
+                            modifier = Modifier.testTag("setting_action_signout")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(34.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = AwayAmber.copy(alpha = 0.15f)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                                            contentDescription = strings.logout,
+                                            tint = AwayAmber,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = strings.signOutTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = strings.signOutSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        // Exit App Card
+                        Surface(
+                            onClick = { showExitDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = DndRed.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, DndRed.copy(alpha = 0.25f)),
+                            modifier = Modifier.testTag("setting_action_exit")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(34.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = DndRed.copy(alpha = 0.2f)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.PowerSettingsNew,
+                                            contentDescription = strings.exitAppTitle,
+                                            tint = DndRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = strings.exitAppTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DndRed
+                                    )
+                                    Text(
+                                        text = strings.exitAppSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = DndRed, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSignOutDialog) {
+        SignOutConfirmDialog(
+            message = "${strings.signOutSubtitle} (${currentAccount.jid.ifBlank { strings.appName }})",
+            onConfirm = {
+                showSignOutDialog = false
+                onSignOut()
+                activity?.finishAffinity()
+            },
+            onDismiss = { showSignOutDialog = false }
+        )
+    }
+
+    if (showExitDialog) {
+        ExitAppConfirmDialog(
+            message = strings.exitAppSubtitle,
+            onConfirm = {
+                showExitDialog = false
+                onExitApp()
+                activity?.finishAffinity()
+            },
+            onDismiss = { showExitDialog = false }
+        )
+    }
+}
+
+@Composable
+fun SubSettingTileCard(
+    category: SubSettingCategory,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .testTag("setting_tile_${category.name.lowercase()}"),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier.size(32.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = category.icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = category.localizedTitle(),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = category.localizedSubtitle(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SubSettingDetailScreen(
+    category: SubSettingCategory,
+    currentAccount: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    myAvatar: ByteArray?,
+    isDarkMode: Boolean,
+    onToggleDarkMode: () -> Unit,
+    onNavigateToBookmarks: () -> Unit,
+    onNavigateToCustomTheme: () -> Unit,
+    onSwitchToAccountTab: () -> Unit,
+    onUpdateAvatar: (Uri) -> Unit,
+    onConnect: (XmppAccount, String) -> Unit,
+    onDisconnect: () -> Unit,
+    autoApproveSubscription: Boolean,
+    onToggleAutoApproveSubscription: (Boolean) -> Unit,
+    translationPreferences: com.ndregil.inchat.data.model.TranslationPreferences = com.ndregil.inchat.data.model.TranslationPreferences(),
+    onUpdateTranslationPreferences: (com.ndregil.inchat.data.model.TranslationPreferences) -> Unit = {},
+    themePreferences: com.ndregil.inchat.data.model.ThemePreferences = com.ndregil.inchat.data.model.ThemePreferences(),
+    onUpdateThemePreferences: (com.ndregil.inchat.data.model.ThemePreferences) -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onExitApp: () -> Unit = {},
+    updateUiState: com.ndregil.inchat.data.network.update.UpdateUiState = com.ndregil.inchat.data.network.update.UpdateUiState(),
+    onCheckForUpdates: () -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
+    buildUnknownAppsSettingsIntent: () -> Intent = { Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) },
+    onUnknownAppsSettingsReturned: () -> Unit = {},
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    autoTrustOmemo: Boolean = true,
+    ownOmemoFingerprint: String? = null,
+    ownOmemoDeviceId: Int? = null,
+    onToggleAutoTrustOmemo: (Boolean) -> Unit = {},
+    onOpenStanzaDebug: () -> Unit = {}
+) {
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth().statusBarsPadding()
+            ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = strings.backToSettings,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text(
+                        text = category.localizedTitle(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    ) { paddingValues ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+        ) {
+            when (category) {
+                SubSettingCategory.ACCOUNT -> AccountSubSettings(
+                    currentAccount = currentAccount,
+                    connectionStatus = connectionStatus,
+                    myAvatar = myAvatar,
+                    onUpdateAvatar = onUpdateAvatar,
+                    onSwitchToAccountTab = onSwitchToAccountTab,
+                    onConnect = onConnect,
+                    onDisconnect = onDisconnect,
+                    onSignOut = onSignOut,
+                    onExitApp = onExitApp
+                )
+                SubSettingCategory.DISPLAY -> DisplaySubSettings(
+                    isDarkMode = isDarkMode,
+                    onToggleDarkMode = onToggleDarkMode,
+                    onNavigateToBookmarks = onNavigateToBookmarks,
+                    onNavigateToCustomTheme = onNavigateToCustomTheme
+                )
+                SubSettingCategory.LANGUAGE -> LanguageSubSettings(
+                    themePreferences = themePreferences,
+                    onUpdateThemePreferences = onUpdateThemePreferences
+                )
+                SubSettingCategory.TRANSLATION -> TranslationSubSettings(
+                    translationPreferences = translationPreferences,
+                    onUpdateTranslationPreferences = onUpdateTranslationPreferences
+                )
+                SubSettingCategory.FONT -> FontSettings(
+                    themePreferences = themePreferences,
+                    onUpdateThemePreferences = onUpdateThemePreferences
+                )
+                SubSettingCategory.CONNECTION -> ConnectionSubSettings(
+                    currentAccount = currentAccount,
+                    connectionStatus = connectionStatus,
+                    autoApproveSubscription = autoApproveSubscription,
+                    onToggleAutoApprove = onToggleAutoApproveSubscription,
+                    onConnect = onConnect,
+                    onDisconnect = onDisconnect
+                )
+                SubSettingCategory.NOTIFICATION -> NotificationSubSettings()
+                SubSettingCategory.SECURITY -> SecurityEncryptionSubSettings(
+                    autoTrustOmemo = autoTrustOmemo,
+                    ownOmemoFingerprint = ownOmemoFingerprint,
+                    ownOmemoDeviceId = ownOmemoDeviceId,
+                    onToggleAutoTrustOmemo = onToggleAutoTrustOmemo
+                )
+                SubSettingCategory.UPDATE -> UpdateSubSettings(
+                    updateUiState = updateUiState,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+                    onOpenUpdateDialog = onOpenUpdateDialog,
+                    buildUnknownAppsSettingsIntent = buildUnknownAppsSettingsIntent,
+                    onUnknownAppsSettingsReturned = onUnknownAppsSettingsReturned
+                )
+                SubSettingCategory.MISC -> MiscSubSettings(
+                    themePreferences = themePreferences,
+                    onUpdateThemePreferences = onUpdateThemePreferences,
+                    onOpenStanzaDebug = onOpenStanzaDebug
+                )
+                SubSettingCategory.ABOUT -> AboutSubSettings(
+                    updateUiState = updateUiState,
+                    onCheckForUpdates = onCheckForUpdates
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SecurityEncryptionSubSettings(
+    autoTrustOmemo: Boolean = true,
+    ownOmemoFingerprint: String? = null,
+    ownOmemoDeviceId: Int? = null,
+    onToggleAutoTrustOmemo: (Boolean) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val ownFingerprint = ownOmemoFingerprint
+    val ownDeviceId = ownOmemoDeviceId
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column {
+                        Text(
+                            text = "Enkripsi End-to-End OMEMO",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "XEP-0384: Protokol enkripsi mutakhir berbasis Signal Double Ratchet untuk obrolan 1-on-1 dan grup (MUC).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Identitas Perangkat & Sidik Jari Anda",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "ID Perangkat (Device ID): ${ownDeviceId ?: "Aktif & Siap"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Sidik Jari Kunci (Fingerprint):",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val fpText = ownFingerprint?.chunked(8)?.joinToString(" ") ?: "Sidik jari terpasang di sesi aktif"
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = fpText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            ),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    if (!ownFingerprint.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                val clip = android.content.ClipData.newPlainText("OMEMO Fingerprint", ownFingerprint)
+                                clipboard.setPrimaryClip(clip)
+                                Toast.makeText(context, "Sidik jari OMEMO disalin ke papan klip.", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Salin Sidik Jari Kunci")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Otomatis Percayai Perangkat Baru (BTBV)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Blind Trust Before Verification: Secara otomatis mempercayai kunci perangkat baru dari lawan bicara agar tidak terputus saat berkirim pesan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = autoTrustOmemo,
+                        onCheckedChange = onToggleAutoTrustOmemo
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Kompatibilitas OMEMO & OpenPGP",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "• OMEMO (XEP-0384): Menggunakan algoritma Signal Protocol dengan Perfect Forward Secrecy (PFS), kompatibel dengan klien XMPP seperti Conversations, Dino, Gajim, Monocles, dan Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): Pesan terenkripsi OpenPGP dari klien desktop juga dideteksi otomatis pada riwayat obrolan.\n• Cara Pakai: Di ruang obrolan mana pun atau obrolan langsung, sentuh ikon Gembok di bar atas atau di samping kolom input untuk mengaktifkan/menonaktifkan enkripsi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MiscSubSettings(
+    themePreferences: com.ndregil.inchat.data.model.ThemePreferences = com.ndregil.inchat.data.model.ThemePreferences(),
+    onUpdateThemePreferences: (com.ndregil.inchat.data.model.ThemePreferences) -> Unit = {},
+    onOpenStanzaDebug: () -> Unit = {}
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            onClick = {
+                onUpdateThemePreferences(
+                    themePreferences.copy(showRoomPresenceMessages = !themePreferences.showRoomPresenceMessages)
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("item_message_presence"),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Visibility,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.messagePresenceTitle,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = strings.messagePresenceDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = themePreferences.showRoomPresenceMessages,
+                    onCheckedChange = { isChecked ->
+                        onUpdateThemePreferences(
+                            themePreferences.copy(showRoomPresenceMessages = isChecked)
+                        )
+                    },
+                    modifier = Modifier.testTag("switch_message_presence")
+                )
+            }
+        }
+
+        Surface(
+            onClick = onOpenStanzaDebug,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("item_stanza_debug"),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        ) {
+            Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Code, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(modifier = Modifier.width(16.dp))
+                Column {
+                    Text(strings.stanzaDebugTitle, fontWeight = FontWeight.Bold)
+                    Text(strings.stanzaDebugSubtitle, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+
+// ==========================================
+// 1. PENGATURAN AKUN SUB-SETTING
+// ==========================================
+@Composable
+fun AccountSubSettings(
+    currentAccount: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    myAvatar: ByteArray?,
+    onUpdateAvatar: (Uri) -> Unit,
+    onSwitchToAccountTab: () -> Unit,
+    onConnect: (XmppAccount, String) -> Unit,
+    onDisconnect: () -> Unit,
+    onSignOut: () -> Unit = {},
+    onExitApp: () -> Unit = {}
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    var showSignOutDialog by remember { mutableStateOf(false) }
+    var showExitDialog by remember { mutableStateOf(false) }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        uri?.let { onUpdateAvatar(it) }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        item {
+            AccountConnectionCard(
+                currentAccount = currentAccount,
+                connectionStatus = connectionStatus,
+                myAvatar = myAvatar,
+                onManageAccountClick = onSwitchToAccountTab,
+                onUpdateAvatarClick = { avatarPicker.launch("image/*") }
+            )
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.accountDetailInfo, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.bareJidLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (currentAccount.jid.isNotBlank()) currentAccount.jid else "-", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.nicknameLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (currentAccount.nickname.isNotBlank()) currentAccount.nickname else "-", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.serverDomainLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (currentAccount.domain.isNotBlank()) currentAccount.domain else "-", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onSwitchToAccountTab,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.serverConfigBtn)
+                        }
+
+                        if (connectionStatus == ConnectionStatus.CONNECTED) {
+                            Button(
+                                onClick = onDisconnect,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.disconnectBtn)
+                            }
+                        } else {
+                            Button(
+                                onClick = { onConnect(currentAccount, "") },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.connectBtn)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dedicated Sign Out & Exit Section
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.sessionActionsHeader, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showSignOutDialog = true },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AwayAmber)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.logout, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+
+                        Button(
+                            onClick = { showExitDialog = true },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = DndRed)
+                        ) {
+                            Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.exitAppTitle, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSignOutDialog) {
+        SignOutConfirmDialog(
+            message = "${currentAccount.jid.ifBlank { strings.noActiveAccount }}\n\n${strings.signOutConfirmDesc}",
+            onConfirm = {
+                showSignOutDialog = false
+                onSignOut()
+            },
+            onDismiss = { showSignOutDialog = false }
+        )
+    }
+
+    if (showExitDialog) {
+        ExitAppConfirmDialog(
+            message = strings.exitAppConfirmDesc,
+            onConfirm = {
+                showExitDialog = false
+                onExitApp()
+                activity?.finishAffinity()
+            },
+            onDismiss = { showExitDialog = false }
+        )
+    }
+}
+
+// ==========================================
+// 2. PENGATURAN TAMPILAN SUB-SETTING
+// ==========================================
+@Composable
+fun DisplaySubSettings(
+    isDarkMode: Boolean,
+    onToggleDarkMode: () -> Unit,
+    onNavigateToBookmarks: () -> Unit,
+    onNavigateToCustomTheme: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = if (isDarkMode) Icons.Default.NightsStay else Icons.Default.WbSunny,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(strings.darkModeTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    if (isDarkMode) strings.darkModeOnDesc else strings.darkModeOffDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = isDarkMode,
+                            onCheckedChange = { onToggleDarkMode() },
+                            modifier = Modifier.testTag("switch_dark_mode")
+                        )
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onNavigateToBookmarks() },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(strings.manageBookmarksTitleItem, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(strings.manageBookmarksDescItem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onNavigateToCustomTheme() },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.ColorLens, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(strings.customThemeTitleItem, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(strings.customThemeDescItem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// 3. PENGATURAN KONEKSI SUB-SETTING
+// ==========================================
+@Composable
+fun ConnectionSubSettings(
+    currentAccount: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    autoApproveSubscription: Boolean,
+    onToggleAutoApprove: (Boolean) -> Unit,
+    onConnect: (XmppAccount, String) -> Unit,
+    onDisconnect: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var showXepInfoDialog by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.serverTlsConfigHeader, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.hostServerLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (currentAccount.host.isNotBlank()) currentAccount.host else currentAccount.domain, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.xmppPortLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${currentAccount.port}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.tlsEncryptionLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (currentAccount.useTls) strings.startTlsDirect else strings.disabledLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = if (currentAccount.useTls) OnlineGreen else AwayAmber)
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.connectionStatusLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = when (connectionStatus) {
+                                ConnectionStatus.CONNECTED -> strings.statusConnected
+                                ConnectionStatus.CONNECTING -> strings.statusConnecting
+                                ConnectionStatus.AUTHENTICATING -> strings.authenticating
+                                ConnectionStatus.ERROR -> strings.statusError
+                                ConnectionStatus.DISCONNECTED -> strings.statusDisconnected
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = when(connectionStatus) {
+                                ConnectionStatus.CONNECTED -> OnlineGreen
+                                ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
+                                else -> DndRed
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.autoApproveSubTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(strings.autoApproveSubDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = autoApproveSubscription,
+                        onCheckedChange = onToggleAutoApprove,
+                        modifier = Modifier.testTag("switch_auto_approve_subscription")
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showXepInfoDialog = true },
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Code, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.xepStandardsInfoTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("XEP-0048, XEP-0402, XEP-0166, XEP-0077, XEP-0153, XEP-0084, XEP-0184", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    if (showXepInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showXepInfoDialog = false },
+            title = { Text(strings.xepSpecsDialogTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.xepItemBookmarks)
+                    Text(strings.xepItemReceipts)
+                    Text(strings.xepItemJingle)
+                    Text(strings.xepItemIbr)
+                    Text(strings.xepItemAvatar)
+                    Text(strings.xepItemMuc)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showXepInfoDialog = false }) {
+                    Text(strings.close)
+                }
+            }
+        )
+    }
+}
+
+// ==========================================
+// 5. TENTANG APLIKASI (ABOUT) SUB-SETTING
+// ==========================================
+@Composable
+fun AboutSubSettings(
+    updateUiState: com.ndregil.inchat.data.network.update.UpdateUiState = com.ndregil.inchat.data.network.update.UpdateUiState(),
+    onCheckForUpdates: () -> Unit = {}
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val uriHandler = LocalUriHandler.current
+    var showGplDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        // App Logo
+        Card(
+            modifier = Modifier.size(76.dp),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_client_inchat),
+                    contentDescription = strings.appLogoDesc,
+                    modifier = Modifier.size(54.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = strings.appName,
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        Text(
+            text = strings.aboutTagline,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        ) {
+            Text(
+                text = "${strings.versionPrefix} ${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        OutlinedButton(
+            onClick = onCheckForUpdates,
+            enabled = !updateUiState.isChecking,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("btn_about_check_updates")
+        ) {
+            if (updateUiState.isChecking) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(strings.checkingForUpdatesText)
+            } else {
+                Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(strings.checkForUpdatesBtn)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        Text(
+            text = "Copyright © 2026 Ndregil",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        TextButton(
+            onClick = { showGplDialog = true },
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("btn_about_gpl_license")
+        ) {
+            Icon(
+                imageVector = Icons.Default.VerifiedUser,
+                contentDescription = strings.gplLicenseLabel,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = strings.gplLicenseLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+
+    if (showGplDialog) {
+        AlertDialog(
+            onDismissRequest = { showGplDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.VerifiedUser,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = strings.gplLicenseLabel,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = strings.gplLicenseDialogDesc,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showGplDialog = false
+                        try {
+                            uriHandler.openUri("https://www.gnu.org/licenses/gpl-3.0.html")
+                        } catch (_: Exception) {}
+                    }
+                ) {
+                    Text(strings.viewFullLicenseBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGplDialog = false }) {
+                    Text(strings.close)
+                }
+            }
+        )
+    }
+}
+
+// ==========================================
+// 6. PENGATURAN PEMBARUAN (APP UPDATES)
+// ==========================================
+@Composable
+fun UpdateSubSettings(
+    updateUiState: com.ndregil.inchat.data.network.update.UpdateUiState,
+    onCheckForUpdates: () -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    buildUnknownAppsSettingsIntent: () -> Intent,
+    onUnknownAppsSettingsReturned: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val context = LocalContext.current
+
+    var canInstallUnknownApps by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.packageManager.canRequestPackageInstalls()
+            } else {
+                true
+            }
+        )
+    }
+
+    val unknownAppsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        canInstallUnknownApps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+        onUnknownAppsSettingsReturned()
+    }
+
+    val lastCheckedText = remember(updateUiState.lastCheckedTimestampMs, strings.neverCheckedText) {
+        if (updateUiState.lastCheckedTimestampMs <= 0L) {
+            strings.neverCheckedText
+        } else {
+            java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date(updateUiState.lastCheckedTimestampMs))
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Version & Manual Update Check Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.SystemUpdate,
+                                    contentDescription = strings.settingsUpdateTitle,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.settingsUpdateTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${strings.currentVersionLabel}: v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.lastCheckedLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = lastCheckedText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    // Status Banner
+                    val availableRelease = updateUiState.availableRelease
+                    when {
+                        updateUiState.isChecking -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = strings.checkingForUpdatesText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                        availableRelease != null -> {
+                            val remoteVer = com.ndregil.inchat.data.network.update.AppVersionComparator
+                                .stripLeadingV(availableRelease.tagName)
+                            Surface(
+                                onClick = onOpenUpdateDialog,
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("card_update_available_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.NewReleases,
+                                        contentDescription = strings.updateAvailableTitle,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = strings.updateAvailableTitle,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "${strings.latestVersionLabel}: v$remoteVer",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                    Text(
+                                        text = strings.updateNowBtn,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                        updateUiState.errorMessage != null -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${strings.updateFailedPrefix} ${updateUiState.errorMessage}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
+                        updateUiState.isUpToDate && updateUiState.hasCheckedOnce -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("banner_app_up_to_date")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = OnlineGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = strings.appUpToDateText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = !updateUiState.isChecking && !updateUiState.isDownloading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_check_for_updates")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.checkForUpdatesBtn, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Daily WorkManager Auto-Check Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = strings.autoCheckUpdatesTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = strings.autoCheckUpdatesDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = updateUiState.autoCheckEnabled,
+                        onCheckedChange = onToggleAutoCheckUpdates,
+                        modifier = Modifier.testTag("switch_auto_check_updates")
+                    )
+                }
+            }
+        }
+
+        // Install Unknown Apps Permission Card (Android 8.0+)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                border = BorderStroke(
+                    1.dp,
+                    if (canInstallUnknownApps) MaterialTheme.colorScheme.outlineVariant
+                    else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = strings.installUnknownAppsTitle,
+                            tint = if (canInstallUnknownApps) OnlineGreen else MaterialTheme.colorScheme.tertiary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.installUnknownAppsTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = strings.installUnknownAppsDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (canInstallUnknownApps)
+                                MaterialTheme.colorScheme.secondaryContainer
+                            else
+                                MaterialTheme.colorScheme.tertiaryContainer
+                        ) {
+                            Text(
+                                text = if (canInstallUnknownApps) strings.installPermGrantedBadge else strings.installPermRequiredBadge,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = if (canInstallUnknownApps)
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                else
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+
+                        if (!canInstallUnknownApps) {
+                            FilledTonalButton(
+                                onClick = {
+                                    try {
+                                        unknownAppsLauncher.launch(buildUnknownAppsSettingsIntent())
+                                    } catch (_: Exception) {
+                                        context.startActivity(buildUnknownAppsSettingsIntent().apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        })
+                                    }
+                                },
+                                modifier = Modifier.testTag("btn_settings_unknown_apps")
+                            ) {
+                                Text(strings.openInstallSettingsBtn)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// 4. PENGATURAN NOTIFIKASI SUB-SETTING
+// ==========================================
+@Composable
+fun NotificationSubSettings() {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val powerManager = remember(context) {
+        context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    }
+    var isIgnoringBatteryOptimizations by remember {
+        mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
+    }
+
+    val isAllMessagesPushEnabled by FcmPushManager.isPushEnabled.collectAsStateWithLifecycle()
+
+    var hasNotificationPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else true
+        )
+    }
+
+    DisposableEffect(lifecycleOwner, powerManager, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isIgnoringBatteryOptimizations =
+                    powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    hasNotificationPermission = ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        hasNotificationPermission = isGranted
+    }
+
+    // Notification Sound & Vibration States
+    var privateSound by remember { mutableStateOf("Default") }
+    var mucSound by remember { mutableStateOf("Default") }
+    var vibrationEnabled by remember { mutableStateOf(true) }
+    var soundPreviewToast by remember { mutableStateOf<String?>(null) }
+
+    val soundOptions = listOf("Default", "Whistle", "Pop", "Ping", "Chime", "Silent")
+    val mucSoundOptions = listOf("Default", "Group Beep", "Chime", "Bubble", "Silent")
+
+    fun localizedSoundName(key: String): String = when (key) {
+        "Default" -> strings.soundDefault
+        "Whistle" -> strings.soundWhistle
+        "Pop" -> strings.soundPop
+        "Ping" -> strings.soundPing
+        "Chime" -> strings.soundChime
+        "Silent" -> strings.soundSilent
+        "Group Beep" -> strings.soundGroupBeep
+        "Bubble" -> strings.soundBubble
+        else -> key
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        // Master Notification Toggle Card (All Messages)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("card_notification_all_messages"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                modifier = Modifier.size(40.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    strings.notifAllMessagesTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    if (isAllMessagesPushEnabled) strings.notifAllMessagesOn else strings.notifAllMessagesOff,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isAllMessagesPushEnabled) OnlineGreen else MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = isAllMessagesPushEnabled,
+                            onCheckedChange = { FcmPushManager.setPushEnabled(context, it) },
+                            modifier = Modifier.testTag("switch_all_messages_notification")
+                        )
+                    }
+
+                    Text(
+                        strings.notifAllMessagesDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // MUC Mention Only Toggle
+                    val isMucMentionOnly by FcmPushManager.isMucMentionOnly.collectAsStateWithLifecycle()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.notifMucGroupTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(if (isMucMentionOnly) strings.notifMucMentionOnly else strings.notifMucAllMessages, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Switch(
+                            checked = isMucMentionOnly,
+                            onCheckedChange = { FcmPushManager.setMucNotificationMode(context, it) },
+                            modifier = Modifier.testTag("switch_muc_mention_only")
+                        )
+                    }
+
+                    // Android 13+ Permission Warning if not granted
+                    if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        strings.notifPermMissingTitle,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        strings.notifPermMissingDesc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = {
+                                        permissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                    modifier = Modifier.testTag("btn_grant_notification_permission"),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                ) {
+                                    Text(strings.allowAction, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Test Notification Quick Actions
+                    Text(
+                        strings.testNotifHeader,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val testPayload = PushMessagePayload(
+                                    roomJid = "general@conference.xmpp.today",
+                                    senderNickname = "Budi (MUC)",
+                                    body = strings.testNotifMucSampleBody,
+                                    isWhisper = false,
+                                    isDirect = false,
+                                    roomTitle = strings.testNotifMucSampleTitle
+                                )
+                                FcmPushManager.showSystemNotification(context, testPayload)
+                                soundPreviewToast = strings.testNotifMucToast
+                            },
+                            modifier = Modifier.weight(1f).testTag("btn_test_notification_muc"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(strings.testNotifMucBtn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val testPayload = PushMessagePayload(
+                                    roomJid = "alice@xmpp.today",
+                                    senderNickname = "Alice W.",
+                                    body = strings.testNotifDirectSampleBody,
+                                    isWhisper = false,
+                                    isDirect = true,
+                                    roomTitle = "Alice Wonderland"
+                                )
+                                FcmPushManager.showSystemNotification(context, testPayload)
+                                soundPreviewToast = strings.testNotifDirectToast
+                            },
+                            modifier = Modifier.weight(1f).testTag("btn_test_notification_direct"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(strings.testNotifDirectBtn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val testPayload = PushMessagePayload(
+                                    roomJid = "general@conference.xmpp.today",
+                                    senderNickname = "Charlie",
+                                    body = strings.testNotifWhisperSampleBody,
+                                    isWhisper = true,
+                                    isDirect = false,
+                                    roomTitle = strings.testNotifMucSampleTitle
+                                )
+                                FcmPushManager.showSystemNotification(context, testPayload)
+                                soundPreviewToast = strings.testNotifWhisperToast
+                            },
+                            modifier = Modifier.weight(1f).testTag("btn_test_notification_whisper"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(strings.testNotifWhisperBtn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Notification Sound Settings Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            strings.notifSoundVibrationHeader,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Text(
+                        strings.notifSoundVibrationDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
+                    )
+
+                    // Vibration Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.vibrateOnIncomingTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(strings.vibrateOnIncomingDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = vibrationEnabled,
+                            onCheckedChange = { vibrationEnabled = it },
+                            modifier = Modifier.testTag("switch_notification_vibration")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Private Message Sound Selector
+                    Text(strings.privateSoundLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("private_sound_selector")
+                    ) {
+                        items(soundOptions.size) { idx ->
+                            val sound = soundOptions[idx]
+                            val soundLabel = localizedSoundName(sound)
+                            val isSelected = privateSound == sound
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    privateSound = sound
+                                    soundPreviewToast = "${strings.privateSoundSetToastPrefix} $soundLabel"
+                                },
+                                label = { Text(soundLabel, fontSize = 11.sp) },
+                                leadingIcon = if (isSelected) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                modifier = Modifier.testTag("private_sound_${sound.lowercase().replace(" ", "_")}")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // MUC Message Sound Selector
+                    Text(strings.mucSoundLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("muc_sound_selector")
+                    ) {
+                        items(mucSoundOptions.size) { idx ->
+                            val sound = mucSoundOptions[idx]
+                            val soundLabel = localizedSoundName(sound)
+                            val isSelected = mucSound == sound
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    mucSound = sound
+                                    soundPreviewToast = "${strings.mucSoundSetToastPrefix} $soundLabel"
+                                },
+                                label = { Text(soundLabel, fontSize = 11.sp) },
+                                leadingIcon = if (isSelected) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                modifier = Modifier.testTag("muc_sound_${sound.lowercase().replace(" ", "_")}")
+                            )
+                        }
+                    }
+
+                    soundPreviewToast?.let { toast ->
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.VolumeUp, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(toast, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Battery Optimization & Anti-Kill Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                border = if (!isIgnoringBatteryOptimizations) BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)) else null
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            strings.batteryAntiKillHeader,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Text(
+                        strings.batteryAntiKillDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                    )
+
+                    // Battery Optimization Status & Action
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isIgnoringBatteryOptimizations)
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                        else
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
+                        border = if (!isIgnoringBatteryOptimizations)
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.2f))
+                        else null
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isIgnoringBatteryOptimizations) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = if (isIgnoringBatteryOptimizations) OnlineGreen else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    if (isIgnoringBatteryOptimizations) strings.batteryOptSafeTitle else strings.batteryOptRestrictedTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isIgnoringBatteryOptimizations) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    if (isIgnoringBatteryOptimizations) strings.batteryOptSafeDesc else strings.batteryOptRestrictedDesc,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (!isIgnoringBatteryOptimizations) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        try {
+                                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                                data = Uri.parse("package:${context.packageName}")
+                                            }
+                                            context.startActivity(intent)
+                                        } catch (e: Exception) {
+                                            try {
+                                                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                context.startActivity(intent)
+                                            } catch (ex: Exception) {}
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(32.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    )
+                                ) {
+                                    Text(strings.fixAction, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(strings.antiKillManualHeader, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    AntiKillMethodRow(
+                        title = strings.foregroundServiceTitle,
+                        description = strings.foregroundServiceDesc,
+                        onStart = { XmppForegroundService.startService(context) },
+                        onStop = { XmppForegroundService.stopService(context) }
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    AntiKillMethodRow(
+                        title = strings.workManagerTitle,
+                        description = strings.workManagerDesc,
+                        onStart = { com.ndregil.inchat.data.network.fcm.XmppKeepAliveWorker.enqueue(context) },
+                        onStop = { com.ndregil.inchat.data.network.fcm.XmppKeepAliveWorker.stop(context) },
+                        primaryColor = MaterialTheme.colorScheme.secondaryContainer,
+                        onPrimaryColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+
+// ==========================================
+// COMMON SHARED COMPONENTS
+// ==========================================
+@Composable
+private fun SignOutConfirmDialog(
+    message: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    SessionActionConfirmDialog(
+        icon = Icons.AutoMirrored.Filled.Logout,
+        iconTint = AwayAmber,
+        title = strings.confirmSignOutTitle,
+        message = message,
+        confirmText = strings.logout,
+        confirmContainerColor = AwayAmber,
+        confirmContentColor = Color.White,
+        cancelText = strings.cancel,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun ExitAppConfirmDialog(
+    message: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    SessionActionConfirmDialog(
+        icon = Icons.Default.PowerSettingsNew,
+        iconTint = DndRed,
+        title = strings.confirmExitTitle,
+        message = message,
+        confirmText = strings.confirmExitBtn,
+        confirmContainerColor = DndRed,
+        cancelText = strings.cancel,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun SessionActionConfirmDialog(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    message: String,
+    confirmText: String,
+    confirmContainerColor: Color,
+    confirmContentColor: Color = Color.Unspecified,
+    cancelText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(32.dp)) },
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = if (confirmContentColor != Color.Unspecified) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = confirmContainerColor,
+                        contentColor = confirmContentColor
+                    )
+                } else {
+                    ButtonDefaults.buttonColors(containerColor = confirmContainerColor)
+                },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(confirmText, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(cancelText)
+            }
+        }
+    )
+}
+@Composable
+fun AntiKillMethodRow(
+    title: String,
+    description: String,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    primaryColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primaryContainer,
+    onPrimaryColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onPrimaryContainer
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconButton(
+                    onClick = onStart,
+                    modifier = Modifier.size(36.dp).background(primaryColor, CircleShape)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = strings.startAction, tint = onPrimaryColor, modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(36.dp).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), CircleShape)
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = strings.stopAction, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AccountConnectionCard(
+    currentAccount: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    myAvatar: ByteArray?,
+    onManageAccountClick: () -> Unit,
+    onUpdateAvatarClick: () -> Unit = {}
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onManageAccountClick() },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Avatar with edit badge
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable { onUpdateAvatarClick() }
+            ) {
+                val decodedBitmap = remember(myAvatar) {
+                    if (myAvatar != null && myAvatar.isNotEmpty()) {
+                        try {
+                            BitmapFactory.decodeByteArray(myAvatar, 0, myAvatar.size)
+                        } catch (e: Exception) {
+                            null
+                        }
+                    } else null
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (decodedBitmap != null) {
+                        Image(
+                            bitmap = decodedBitmap.asImageBitmap(),
+                            contentDescription = strings.profilePhotoDesc,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(18.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = strings.changePhoto,
+                            modifier = Modifier.size(10.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (currentAccount.jid.isNotBlank()) currentAccount.jid else strings.noActiveAccount,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        modifier = Modifier.size(8.dp),
+                        shape = CircleShape,
+                        color = when (connectionStatus) {
+                            ConnectionStatus.CONNECTED -> OnlineGreen
+                            ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
+                            ConnectionStatus.ERROR -> DndRed
+                            ConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    ) {}
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when (connectionStatus) {
+                            ConnectionStatus.CONNECTED -> strings.statusConnected
+                            ConnectionStatus.CONNECTING -> strings.statusConnecting
+                            ConnectionStatus.AUTHENTICATING -> strings.authenticating
+                            ConnectionStatus.ERROR -> strings.statusError
+                            ConnectionStatus.DISCONNECTED -> strings.statusDisconnected
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+// ==========================================
+// 2.5 PENGATURAN PENERJEMAH PESAN SUB-SETTING
+// ==========================================
+@Composable
+fun TranslationSubSettings(
+    translationPreferences: com.ndregil.inchat.data.model.TranslationPreferences,
+    onUpdateTranslationPreferences: (com.ndregil.inchat.data.model.TranslationPreferences) -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var showLanguagePicker by remember { mutableStateOf(false) }
+    val supportedLangs = com.ndregil.inchat.data.network.TranslationService.SUPPORTED_LANGUAGES
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    // Main Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(strings.autoTranslateTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    if (translationPreferences.isAutoTranslateEnabled) strings.autoTranslateOnDesc else strings.autoTranslateOffDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = translationPreferences.isAutoTranslateEnabled,
+                            onCheckedChange = { enabled ->
+                                val needIncomingScope = enabled &&
+                                    !translationPreferences.translateRooms &&
+                                    !translationPreferences.translateContacts
+                                onUpdateTranslationPreferences(
+                                    translationPreferences.copy(
+                                        isAutoTranslateEnabled = enabled,
+                                        translateRooms = if (needIncomingScope) true else translationPreferences.translateRooms,
+                                        translateContacts = if (needIncomingScope) true else translationPreferences.translateContacts
+                                    )
+                                )
+                            },
+                            modifier = Modifier.testTag("switch_auto_translate")
+                        )
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+
+                    // Target Language Selector
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showLanguagePicker = true },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Translate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(strings.targetLanguageTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                val currentLangName = com.ndregil.inchat.data.network.TranslationService.getLanguageName(translationPreferences.targetLanguageCode)
+                                Text(
+                                    "${strings.translateToPrefix} $currentLangName (${translationPreferences.targetLanguageCode})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.translationScopeHeader, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.translateRoomsTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(strings.translateRoomsDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = translationPreferences.translateRooms,
+                            onCheckedChange = { enabled ->
+                                onUpdateTranslationPreferences(translationPreferences.copy(translateRooms = enabled))
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.translateContactsTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(strings.translateContactsDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = translationPreferences.translateContacts,
+                            onCheckedChange = { enabled ->
+                                onUpdateTranslationPreferences(translationPreferences.copy(translateContacts = enabled))
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.translateOutgoingTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(strings.translateOutgoingDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = translationPreferences.translateOutgoing,
+                            onCheckedChange = { enabled ->
+                                onUpdateTranslationPreferences(translationPreferences.copy(translateOutgoing = enabled))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+            ) {
+                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = strings.translationInfoNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    if (showLanguagePicker) {
+        var langQuery by remember { mutableStateOf("") }
+        val filteredLangs = remember(langQuery, supportedLangs) {
+            val q = langQuery.trim()
+            if (q.isEmpty()) supportedLangs
+            else supportedLangs.filter {
+                it.displayName.contains(q, ignoreCase = true) ||
+                    it.nativeName.contains(q, ignoreCase = true) ||
+                    it.code.contains(q, ignoreCase = true)
+            }
+        }
+        val customCodeCandidate = remember(langQuery) {
+            val trimmed = langQuery.trim().lowercase()
+            if (trimmed.matches(Regex("^[a-z]{2,5}(-[a-z]{2,4})?$")) &&
+                supportedLangs.none { it.code.equals(trimmed, ignoreCase = true) }
+            ) trimmed else null
+        }
+
+        AlertDialog(
+            onDismissRequest = { showLanguagePicker = false },
+            title = { Text(strings.pickTargetLanguageTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    OutlinedTextField(
+                        value = langQuery,
+                        onValueChange = { langQuery = it },
+                        singleLine = true,
+                        placeholder = { Text("${strings.searchAction} (id, en, ar, ja...)", fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .testTag("translation_lang_search_input")
+                    )
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredLangs.size) { idx ->
+                            val lang = filteredLangs[idx]
+                            val isSelected = lang.code.equals(translationPreferences.targetLanguageCode, ignoreCase = true)
+                            Surface(
+                                onClick = {
+                                    onUpdateTranslationPreferences(translationPreferences.copy(targetLanguageCode = lang.code))
+                                    showLanguagePicker = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(lang.displayName, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal, fontSize = 14.sp)
+                                        Text("${lang.nativeName} (${lang.code})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (isSelected) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        if (customCodeCandidate != null) {
+                            item {
+                                Surface(
+                                    onClick = {
+                                        onUpdateTranslationPreferences(translationPreferences.copy(targetLanguageCode = customCodeCandidate))
+                                        showLanguagePicker = false
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "ISO: ${customCodeCandidate.uppercase()}",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLanguagePicker = false }) {
+                    Text(strings.close)
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FontSettings(
+    themePreferences: com.ndregil.inchat.data.model.ThemePreferences,
+    onUpdateThemePreferences: (com.ndregil.inchat.data.model.ThemePreferences) -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val context = LocalContext.current
+
+    var draftMessageSize by remember(themePreferences) { mutableStateOf(themePreferences.messageFontSizeSp) }
+    var draftAppSize by remember(themePreferences) { mutableStateOf(themePreferences.appFontSizeSp) }
+    var draftContactSize by remember(themePreferences) { mutableStateOf(themePreferences.contactFontSizeSp) }
+    var draftFontFamily by remember(themePreferences) { mutableStateOf(themePreferences.fontFamily) }
+    var justSaved by remember { mutableStateOf(false) }
+
+    val hasChanges = draftMessageSize != themePreferences.messageFontSizeSp ||
+        draftAppSize != themePreferences.appFontSizeSp ||
+        draftContactSize != themePreferences.contactFontSizeSp ||
+        draftFontFamily != themePreferences.fontFamily
+
+    val previewFamily = remember(draftFontFamily) { resolveAppFontFamily(draftFontFamily) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.settingsFontTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (hasChanges) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            ) {
+                                Text(
+                                    text = strings.unsavedBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = strings.fontSettingsSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            item {
+                AnimatedVisibility(visible = justSaved && !hasChanges) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = strings.fontSettingsSavedBanner,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Live Preview Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = strings.livePreviewHeader,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        // Preview Kontak
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "IN",
+                                    fontFamily = previewFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = strings.previewContactName,
+                                    fontFamily = previewFamily,
+                                    fontSize = draftContactSize.sp,
+                                    lineHeight = (draftContactSize * 1.3f).sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.previewAppText,
+                                    fontFamily = previewFamily,
+                                    fontSize = draftAppSize.sp,
+                                    lineHeight = (draftAppSize * 1.3f).sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        // Preview Bubble Pesan
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${strings.previewMessagePrefix} ${draftMessageSize.toInt()}sp.",
+                                fontFamily = previewFamily,
+                                fontSize = draftMessageSize.sp,
+                                lineHeight = (draftMessageSize * 1.4f).sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Font Family Selection
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = strings.fontFamilyHeader,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            APP_FONT_OPTIONS.forEach { option ->
+                                val selected = draftFontFamily == option.key
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        draftFontFamily = option.key
+                                        justSaved = false
+                                    },
+                                    modifier = Modifier.testTag("chip_font_${option.key}"),
+                                    leadingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    label = {
+                                        Text(
+                                            text = option.label,
+                                            fontFamily = option.fontFamily,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Font Size Sliders
+            item {
+                FontSizeSlider(
+                    label = strings.messageFontSizeLabel,
+                    description = strings.messageFontSizeDesc,
+                    value = draftMessageSize,
+                    testTag = "slider_message_font",
+                    onValueChange = {
+                        draftMessageSize = it
+                        justSaved = false
+                    }
+                )
+            }
+            item {
+                FontSizeSlider(
+                    label = strings.appFontSizeLabel,
+                    description = strings.appFontSizeDesc,
+                    value = draftAppSize,
+                    testTag = "slider_app_font",
+                    onValueChange = {
+                        draftAppSize = it
+                        justSaved = false
+                    }
+                )
+            }
+            item {
+                FontSizeSlider(
+                    label = strings.contactFontSizeLabel,
+                    description = strings.contactFontSizeDesc,
+                    value = draftContactSize,
+                    testTag = "slider_contact_font",
+                    onValueChange = {
+                        draftContactSize = it
+                        justSaved = false
+                    }
+                )
+            }
+        }
+
+        // Bottom Pinned Save / Reset Bar
+        Surface(
+            tonalElevation = 4.dp,
+            shadowElevation = 6.dp,
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        draftMessageSize = 14f
+                        draftAppSize = 14f
+                        draftContactSize = 14f
+                        draftFontFamily = "default"
+                        onUpdateThemePreferences(
+                            themePreferences.copy(
+                                messageFontSizeSp = 14f,
+                                appFontSizeSp = 14f,
+                                contactFontSizeSp = 14f,
+                                fontFamily = "default"
+                            )
+                        )
+                        justSaved = true
+                        Toast.makeText(context, strings.fontResetToast, Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_reset_font")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(strings.resetBtn)
+                }
+
+                Button(
+                    onClick = {
+                        onUpdateThemePreferences(
+                            themePreferences.copy(
+                                messageFontSizeSp = draftMessageSize,
+                                appFontSizeSp = draftAppSize,
+                                contactFontSizeSp = draftContactSize,
+                                fontFamily = draftFontFamily
+                            )
+                        )
+                        justSaved = true
+                        Toast.makeText(context, strings.fontSavedToast, Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_save_font")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (hasChanges) strings.save else strings.saveSettingsBtn)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FontSizeSlider(
+    label: String,
+    description: String = "",
+    value: Float,
+    testTag: String = "",
+    onValueChange: (Float) -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = label, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "${value.toInt()}sp",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            if (description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Slider(
+                value = value,
+                onValueChange = { raw -> onValueChange(raw.roundToInt().toFloat().coerceIn(10f, 24f)) },
+                valueRange = 10f..24f,
+                steps = 13,
+                modifier = if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("10sp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(strings.fontSizeDefaultLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("24sp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+fun LanguageSubSettings(
+    themePreferences: com.ndregil.inchat.data.model.ThemePreferences,
+    onUpdateThemePreferences: (com.ndregil.inchat.data.model.ThemePreferences) -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val currentCode = themePreferences.appLanguage
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        modifier = Modifier.size(46.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.selectLanguage,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = strings.languageActiveHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = strings.settingsLanguageTitle,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+            )
+        }
+
+        items(com.ndregil.inchat.ui.i18n.SUPPORTED_APP_LANGUAGES.size) { index ->
+            val lang = com.ndregil.inchat.ui.i18n.SUPPORTED_APP_LANGUAGES[index]
+            val isSelected = currentCode.equals(lang.code, ignoreCase = true)
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onUpdateThemePreferences(themePreferences.copy(appLanguage = lang.code))
+                    }
+                    .testTag("language_option_${lang.code}"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected)
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    else
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ),
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 0.8.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = lang.flagEmoji,
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = lang.nativeName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            if (lang.code == "system") {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        text = strings.followSystemLanguage,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (lang.displayName != lang.nativeName) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = lang.displayName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (lang.code == "system") {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = strings.followSystemLanguageDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    RadioButton(
+                        selected = isSelected,
+                        onClick = {
+                            onUpdateThemePreferences(themePreferences.copy(appLanguage = lang.code))
+                        },
+                        colors = RadioButtonDefaults.colors(
+                            selectedColor = MaterialTheme.colorScheme.primary
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+
