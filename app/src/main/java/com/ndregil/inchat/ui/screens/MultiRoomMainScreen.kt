@@ -122,6 +122,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import com.ndregil.inchat.util.VoiceRecorderManager
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -4260,6 +4262,60 @@ fun ChatInputBar(
         }
     }
 
+    val pickContactLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickContact()
+    ) { contactUri: Uri? ->
+        contactUri?.let { uri ->
+            var name = "Kontak"
+            var phoneNumber: String? = null
+            var email: String? = null
+            try {
+                val cursor = context.contentResolver.query(uri, null, null, null, null)
+                cursor?.use {
+                    if (it.moveToFirst()) {
+                        val nameIndex = it.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
+                        if (nameIndex >= 0) {
+                            name = it.getString(nameIndex) ?: "Kontak"
+                        }
+                        val idIndex = it.getColumnIndex(ContactsContract.Contacts._ID)
+                        if (idIndex >= 0) {
+                            val contactId = it.getString(idIndex)
+                            val hasPhoneIndex = it.getColumnIndex(ContactsContract.Contacts.HAS_PHONE_NUMBER)
+                            val hasPhone = if (hasPhoneIndex >= 0) it.getInt(hasPhoneIndex) > 0 else false
+                            if (hasPhone) {
+                                val phones = context.contentResolver.query(
+                                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                                    null,
+                                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID + " = ?",
+                                    arrayOf(contactId),
+                                    null
+                                )
+                                phones?.use { pCursor ->
+                                    if (pCursor.moveToFirst()) {
+                                        val numIndex = pCursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                                        if (numIndex >= 0) {
+                                            phoneNumber = pCursor.getString(numIndex)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+
+            val sb = StringBuilder()
+            sb.append("👤 [${strings.sendContact}]\n")
+            sb.append("Nama: $name")
+            if (!phoneNumber.isNullOrBlank()) {
+                sb.append("\nTelepon: $phoneNumber")
+            }
+            onSendMessage(sb.toString())
+        }
+    }
+
     val launchCameraCapture: () -> Unit = {
         try {
             val photoFile = java.io.File(context.cacheDir, "camera_photo_${System.currentTimeMillis()}.jpg")
@@ -4787,6 +4843,17 @@ fun ChatInputBar(
                                                         } else {
                                                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                                         }
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.sendContact) },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                                    },
+                                                    modifier = Modifier.testTag("menu_attach_contact"),
+                                                    onClick = {
+                                                        showAttachMenu = false
+                                                        pickContactLauncher.launch(null)
                                                     }
                                                 )
                                                 DropdownMenuItem(

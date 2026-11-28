@@ -317,6 +317,7 @@ object JapaneseStrings : AppStrings {
     override val voiceRecordingTooShort = "録音が短すぎます"
     override val attachment = "添付ファイル"
     override val photo = "カメラ撮影"
+    override val sendContact = "連絡先を送信"
     override val translateOutgoingLabel = "送信文を翻訳"
     override val disableLabel = "無効にする"
 

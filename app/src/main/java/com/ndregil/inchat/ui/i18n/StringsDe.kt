@@ -317,6 +317,7 @@ object GermanStrings : AppStrings {
     override val voiceRecordingTooShort = "Aufnahme zu kurz"
     override val attachment = "Anhang"
     override val photo = "Kamera"
+    override val sendContact = "Telefonkontakt senden"
     override val translateOutgoingLabel = "Ausgehende übersetzen"
     override val disableLabel = "Deaktivieren"
 

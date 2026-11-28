@@ -323,6 +323,7 @@ interface AppStrings {
     val voiceRecordingTooShort: String
     val attachment: String
     val photo: String
+    val sendContact: String
     val translateOutgoingLabel: String
     val disableLabel: String
 

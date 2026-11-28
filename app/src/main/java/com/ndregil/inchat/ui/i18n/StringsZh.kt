@@ -317,6 +317,7 @@ object ChineseStrings : AppStrings {
     override val voiceRecordingTooShort = "录音时间太短"
     override val attachment = "附件"
     override val photo = "拍照"
+    override val sendContact = "发送手机联系人"
     override val translateOutgoingLabel = "翻译发出消息"
     override val disableLabel = "禁用"
 

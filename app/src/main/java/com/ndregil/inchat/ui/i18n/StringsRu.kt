@@ -317,6 +317,7 @@ object RussianStrings : AppStrings {
     override val voiceRecordingTooShort = "Запись слишком короткая"
     override val attachment = "Вложение"
     override val photo = "Камера"
+    override val sendContact = "Отправить контакт"
     override val translateOutgoingLabel = "Перевод исходящих"
     override val disableLabel = "Отключить"
 

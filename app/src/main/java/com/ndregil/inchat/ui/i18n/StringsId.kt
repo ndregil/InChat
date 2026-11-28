@@ -317,6 +317,7 @@ object IndonesianStrings : AppStrings {
     override val voiceRecordingTooShort = "Rekaman terlalu pendek"
     override val attachment = "Lampiran"
     override val photo = "Kamera Foto"
+    override val sendContact = "Kirim Kontak Ponsel"
     override val translateOutgoingLabel = "Terjemahkan Outgoing"
     override val disableLabel = "Nonaktifkan"
 

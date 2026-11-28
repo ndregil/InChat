@@ -317,6 +317,7 @@ object ArabicStrings : AppStrings {
     override val voiceRecordingTooShort = "التسجيل قصير جدًا"
     override val attachment = "مرفق"
     override val photo = "الكاميرا"
+    override val sendContact = "إرسال جهة اتصال"
     override val translateOutgoingLabel = "ترجمة الصادر"
     override val disableLabel = "تعطيل"
 
