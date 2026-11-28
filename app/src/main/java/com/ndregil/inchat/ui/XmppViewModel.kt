@@ -2027,7 +2027,9 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 Log.e("XmppViewModel", "Error stopping service on exit: ${e.message}")
             }
             repository.exitApp()
-            onComplete()
+            withContext(Dispatchers.Main) {
+                onComplete()
+            }
         }
     }
 

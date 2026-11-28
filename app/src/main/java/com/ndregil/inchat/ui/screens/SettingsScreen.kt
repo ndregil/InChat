@@ -470,7 +470,6 @@ fun MainSubSettingsMenu(
             onConfirm = {
                 showSignOutDialog = false
                 onSignOut()
-                activity?.finishAffinity()
             },
             onDismiss = { showSignOutDialog = false }
         )
@@ -483,6 +482,7 @@ fun MainSubSettingsMenu(
                 showExitDialog = false
                 onExitApp()
                 activity?.finishAffinity()
+                kotlin.system.exitProcess(0)
             },
             onDismiss = { showExitDialog = false }
         )
@@ -1125,6 +1125,7 @@ fun AccountSubSettings(
             onConfirm = {
                 showSignOutDialog = false
                 onSignOut()
+                onSwitchToAccountTab()
             },
             onDismiss = { showSignOutDialog = false }
         )
@@ -1137,6 +1138,7 @@ fun AccountSubSettings(
                 showExitDialog = false
                 onExitApp()
                 activity?.finishAffinity()
+                kotlin.system.exitProcess(0)
             },
             onDismiss = { showExitDialog = false }
         )

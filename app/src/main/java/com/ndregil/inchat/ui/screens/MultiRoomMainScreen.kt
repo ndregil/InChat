@@ -2534,7 +2534,14 @@ fun MultiRoomMainScreen(
                                     showAccountSettingsDirectly = true
                                 }
                             },
-                            onExitApp = { viewModel.exitApp() },
+                            onExitApp = {
+                                viewModel.exitApp {
+                                    try {
+                                        android.os.Process.killProcess(android.os.Process.myPid())
+                                    } catch (_: Exception) {}
+                                    kotlin.system.exitProcess(0)
+                                }
+                            },
                             updateUiState = viewModel.updateUiState.collectAsStateWithLifecycle().value,
                             onCheckForUpdates = { viewModel.checkForUpdates(isManual = true) },
                             onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
