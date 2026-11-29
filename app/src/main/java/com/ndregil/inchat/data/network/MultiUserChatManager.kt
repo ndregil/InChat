@@ -260,23 +260,17 @@ class MultiUserChatManager(
                 }
 
                 // Build enter configuration
-                val liveCapsVer = try {
-                    connectionManager.getRawConnection()?.let {
-                        org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(it)?.capsVersionAndHash
-                    }
-                } catch (_: Exception) { null }
-                val capsNodeExt = if (liveCapsVer != null) {
-                    org.jivesoftware.smackx.caps.packet.CapsExtension(
-                        "http://ndregil.inchat",
-                        liveCapsVer.version,
-                        liveCapsVer.hash
-                    )
-                } else null
+                val activePresence = connectionManager.currentUserPresence().let {
+                    if (it == UserPresence.OFFLINE) UserPresence.ONLINE else it
+                }
                 fun buildEnterConfig(targetNick: Resourcepart) = muc.getEnterConfigurationBuilder(targetNick).apply {
-                    if (capsNodeExt != null) {
-                        withPresence { pb ->
-                            pb.overrideExtension(capsNodeExt)
-                        }
+                    withPresence { pb ->
+                        connectionManager.applyPresenceExtensions(
+                            builder = pb,
+                            connection = conn,
+                            userPresence = activePresence,
+                            statusMessage = connectionManager.currentStatusMessage()
+                        )
                     }
                     if (!password.isNullOrBlank()) {
                         withPassword(password)
@@ -776,15 +770,6 @@ class MultiUserChatManager(
         }
 
         try {
-            val presenceMode = when (presence) {
-                UserPresence.ONLINE -> Presence.Mode.available
-                UserPresence.CHAT -> Presence.Mode.chat
-                UserPresence.AWAY -> Presence.Mode.away
-                UserPresence.XA -> Presence.Mode.xa
-                UserPresence.DND -> Presence.Mode.dnd
-                UserPresence.OFFLINE -> null
-            }
-
             val sentRooms = HashSet<String>()
             for ((roomJid, muc) in activeMucs) {
                 val norm = roomJid.trim().lowercase()
@@ -792,22 +777,12 @@ class MultiUserChatManager(
                 if (isMucValidForCurrentSession(roomJid, muc)) {
                     val nick = roomNicknames[norm] ?: roomNicknames[roomJid] ?: conn.user?.resourceOrEmpty?.toString() ?: connectionManager.credentials.value.username.ifBlank { "User" }
                     val roomFullJid = JidCreate.entityFullFrom("$roomJid/$nick")
-                    val pres = if (presence == UserPresence.OFFLINE) {
-                        PresenceBuilder.buildPresence()
-                            .ofType(Presence.Type.unavailable)
-                            .to(roomFullJid)
-                            .setStatus(statusMessage)
-                            .build()
-                    } else {
-                        val builder = PresenceBuilder.buildPresence()
-                            .ofType(Presence.Type.available)
-                            .to(roomFullJid)
-                            .setStatus(statusMessage)
-                        if (presenceMode != null) {
-                            builder.setMode(presenceMode)
-                        }
-                        builder.build()
-                    }
+                    val pres = connectionManager.buildUnifiedPresence(
+                        connection = conn,
+                        userPresence = presence,
+                        statusMessage = statusMessage,
+                        to = roomFullJid
+                    )
                     conn.sendStanza(pres)
                     Log.d(TAG, "Broadcasted presence to MUC room $roomJid: $presence")
                 }
@@ -1468,15 +1443,16 @@ class MultiUserChatManager(
             myNicknameProvider = { roomNicknames[roomJid] ?: roomNicknames[roomJid.trim().lowercase()] ?: "" },
             onMessageProcessed = { msg ->
                 val senderJid = msg.senderJid
-                val avatar = avatarManager.getAvatar(senderJid) ?: avatarManager.getAvatar(msg.senderNickname)
+                avatarManager.getAvatar(senderJid)
                 val cachedCaps = getOccupantCaps(roomJid, msg.senderNickname)
-                val finalCaps = if (cachedCaps != null && cachedCaps.iconResId != null) {
+                    ?: ClientRegistryManager.getCachedCaps(senderJid)
+                val finalCaps = if (cachedCaps != null && cachedCaps.hasClientInfo()) {
                     cachedCaps
-                } else if (msg.senderClientCaps.iconResId != null) {
+                } else if (msg.senderClientCaps.hasClientInfo()) {
                     msg.senderClientCaps
                 } else {
                     com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                        name = msg.senderNickname,
+                        name = "",
                         jid = senderJid
                     )
                 }
@@ -1531,13 +1507,14 @@ class MultiUserChatManager(
                 }
                 val senderJid = xmppMessage.senderJid
                 val cachedCaps = getOccupantCaps(roomJid, xmppMessage.senderNickname)
-                val finalCaps = if (cachedCaps != null && cachedCaps.iconResId != null) {
+                    ?: ClientRegistryManager.getCachedCaps(senderJid)
+                val finalCaps = if (cachedCaps != null && cachedCaps.hasClientInfo()) {
                     cachedCaps
-                } else if (xmppMessage.senderClientCaps.iconResId != null) {
+                } else if (xmppMessage.senderClientCaps.hasClientInfo()) {
                     xmppMessage.senderClientCaps
                 } else {
                     com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                        name = xmppMessage.senderNickname,
+                        name = "",
                         jid = senderJid
                     )
                 }
@@ -1857,18 +1834,22 @@ class MultiUserChatManager(
                 val nick = fromJid.resourceOrNull?.toString() ?: return@StanzaListener
 
                 // Extract XEP-0115 Entity Capabilities directly from raw incoming presence
-                val extracted = ClientRegistryManager.extractCapsFromPresence(presence)
-                
+                val extracted = ClientRegistryManager.extractCapsTripleFromPresence(presence)
+
                 // Also try to extract real JID from MUCUser extension for better caching
                 val mucUser = org.jivesoftware.smackx.muc.packet.MUCUser.from(presence)
                 val realJid = mucUser?.item?.jid?.toString() ?: fromJid.toString()
 
                 var capsChanged = false
                 if (extracted != null) {
-                    val (node, ver) = extracted
-                    val caps = resolvePresenceCaps(fromJid, realJid, node, ver)
+                    val (node, ver, hash) = extracted
+                    ClientRegistryManager.invalidateJidIfCapsChanged(realJid, node, ver)
+                    if (!realJid.equals(fromJid.toString(), ignoreCase = true)) {
+                        ClientRegistryManager.invalidateJidIfCapsChanged(fromJid.toString(), node, ver)
+                    }
+                    val caps = resolvePresenceCaps(fromJid, realJid, node, ver, hash)
                     val roomCapsMap = roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }
-                    if (caps.iconResId != null) {
+                    if (caps.hasClientInfo()) {
                         val prevCaps = roomCapsMap[nick]
                         if (prevCaps != caps) {
                             roomCapsMap[nick] = caps
@@ -1881,6 +1862,28 @@ class MultiUserChatManager(
                     } else {
                         if (roomCapsMap.remove(nick) != null) {
                             capsChanged = true
+                        }
+                        if (node.isNotBlank()) {
+                            val targetFull = if (realJid.contains("/")) realJid else fromJid.toString()
+                            scope.launch(Dispatchers.IO) {
+                                val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
+                                    connection = connectionManager.getRawConnection(),
+                                    targetFullJid = targetFull,
+                                    node = node,
+                                    ver = ver,
+                                    hash = hash
+                                )
+                                if (discoResolved != null && discoResolved.hasClientInfo()) {
+                                    roomCapsMap[nick] = discoResolved
+                                    ClientRegistryManager.putCachedCaps(realJid, discoResolved)
+                                    if (!realJid.equals(fromJid.toString(), ignoreCase = true)) {
+                                        ClientRegistryManager.putCachedCaps(fromJid.toString(), discoResolved)
+                                    }
+                                    getMultiUserChat(roomJid)?.let { activeMuc ->
+                                        updateOccupantsForRoom(roomJid, activeMuc)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2006,33 +2009,32 @@ class MultiUserChatManager(
         presenceFrom: Jid?,
         realJid: String,
         node: String,
-        ver: String
+        ver: String,
+        hash: String = "sha-1"
     ): com.ndregil.inchat.data.model.ClientCaps {
-        val nick = presenceFrom?.resourceOrNull?.toString() ?: ""
         val effectiveJid = presenceFrom?.toString() ?: realJid
         val resolved = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-            name = nick,
+            name = "",
             jid = effectiveJid,
             node = node,
-            ver = ver
+            ver = ver,
+            hash = hash
         )
-        if (resolved.iconResId != null) return resolved
+        if (resolved.hasClientInfo()) return resolved
 
         // Secondary check via Smack's local EntityCapsManager disco#info cache (pure memory lookup):
-        // recognizes peer InChat clients if they advertised identity name="InChat".
+        // recognizes peer clients (including InChat or unknown nodes) via disco#info identity.
         if (presenceFrom != null) {
             try {
                 val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presenceFrom)
-                val identityName = discoInfo?.identities?.firstOrNull { !it.name.isNullOrBlank() }?.name
-                if (!identityName.isNullOrBlank()) {
-                    val fromDisco = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                        name = identityName,
-                        jid = realJid,
-                        node = if (ClientRegistryManager.isInChatExact(identityName)) "http://ndregil.inchat" else node,
-                        ver = ver
-                    )
-                    if (fromDisco.iconResId != null) return fromDisco
-                }
+                val fromDisco = ClientRegistryManager.fromDiscoverInfo(
+                    discoInfo = discoInfo,
+                    node = node,
+                    ver = ver,
+                    hash = hash,
+                    jid = realJid.ifBlank { effectiveJid }
+                )
+                if (fromDisco != null && fromDisco.hasClientInfo()) return fromDisco
             } catch (_: Exception) {}
         }
         return resolved
@@ -2106,17 +2108,24 @@ class MultiUserChatManager(
                         mucUser?.item?.jid?.toString() ?: occupant?.jid?.toString() ?: occupantJid.toString()
                     }
 
-                    val extractedCaps = ClientRegistryManager.extractCapsFromPresence(smackPresence)
+                    val extractedCaps = ClientRegistryManager.extractCapsTripleFromPresence(smackPresence)
+                    val nodeStr = extractedCaps?.first ?: ""
                     val verHash = extractedCaps?.second
+                    val hashAlgo = extractedCaps?.third ?: "sha-1"
+
+                    if (extractedCaps != null) {
+                        ClientRegistryManager.invalidateJidIfCapsChanged(realJid, nodeStr, verHash ?: "")
+                        ClientRegistryManager.invalidateJidIfCapsChanged(occupantJid.toString(), nodeStr, verHash ?: "")
+                    }
 
                     // Check cached caps as fallback when presence doesn't carry <c>
                     val roomCached = roomOccupantCapsCache[roomJid]?.get(nickname)
-                    val globalCached = ClientRegistryManager.getCachedCaps(realJid, verHash)
-                        ?: ClientRegistryManager.getCachedCaps(occupantJid.toString(), verHash)
+                    val globalCached = ClientRegistryManager.getCachedCaps(realJid, verHash, nodeStr, hashAlgo)
+                        ?: ClientRegistryManager.getCachedCaps(occupantJid.toString(), verHash, nodeStr, hashAlgo)
 
                     val cachedCaps = when {
-                        roomCached != null && roomCached.iconResId != null -> roomCached
-                        globalCached != null && globalCached.iconResId != null -> globalCached
+                        roomCached != null && roomCached.hasClientInfo() -> roomCached
+                        globalCached != null && globalCached.hasClientInfo() -> globalCached
                         else -> null
                     }
 
@@ -2131,34 +2140,54 @@ class MultiUserChatManager(
                     val occupantCaps: com.ndregil.inchat.data.model.ClientCaps = when {
                         isMe -> {
                             com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                                name = "InChat",
+                                name = "",
                                 jid = realJid,
                                 node = "http://ndregil.inchat",
                                 ver = myCapsVer ?: "kFwX23eY765qL90mN12aBcDeFgH="
                             )
                         }
                         extractedCaps != null -> {
-                            val caps = resolvePresenceCaps(occupantJid, realJid, extractedCaps.first, extractedCaps.second)
-                            if (caps.iconResId != null) {
+                            val caps = resolvePresenceCaps(occupantJid, realJid, nodeStr, extractedCaps.second, hashAlgo)
+                            if (caps.hasClientInfo()) {
                                 roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = caps
                                 if (realJid.isNotBlank()) {
                                     ClientRegistryManager.putCachedCaps(realJid, caps)
                                 }
                                 ClientRegistryManager.putCachedCaps(occupantJid.toString(), caps)
                                 caps
-                            } else if (cachedCaps != null && cachedCaps.iconResId != null && cachedCaps.ver == extractedCaps.second) {
+                            } else if (cachedCaps != null && cachedCaps.hasClientInfo() && cachedCaps.ver == extractedCaps.second) {
                                 cachedCaps
                             } else {
+                                if (nodeStr.isNotBlank()) {
+                                    val targetFull = if (realJid.contains("/")) realJid else occupantJid.toString()
+                                    scope.launch(Dispatchers.IO) {
+                                        val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
+                                            connection = connectionManager.getRawConnection(),
+                                            targetFullJid = targetFull,
+                                            node = nodeStr,
+                                            ver = extractedCaps.second,
+                                            hash = hashAlgo
+                                        )
+                                        if (discoResolved != null && discoResolved.hasClientInfo()) {
+                                            roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = discoResolved
+                                            if (realJid.isNotBlank()) {
+                                                ClientRegistryManager.putCachedCaps(realJid, discoResolved)
+                                            }
+                                            ClientRegistryManager.putCachedCaps(occupantJid.toString(), discoResolved)
+                                            updateOccupantsForRoom(roomJid, muc)
+                                        }
+                                    }
+                                }
                                 caps
                             }
                         }
-                        cachedCaps != null && cachedCaps.iconResId != null -> {
+                        cachedCaps != null && cachedCaps.hasClientInfo() -> {
                             cachedCaps
                         }
                         else -> {
                             val targetJid = if (realJid.isNotBlank() && realJid.contains("/")) realJid else occupantJid.toString()
                             com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                                name = nickname,
+                                name = "",
                                 jid = targetJid,
                                 node = ""
                             )

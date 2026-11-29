@@ -10,6 +10,18 @@ enum class ConnectionStatus {
     ERROR
 }
 
+enum class ConnectionErrorType {
+    AUTH_FAILED,
+    AUTH_TEMPORARY,
+    TLS_CERTIFICATE,
+    TLS_REQUIRED,
+    NETWORK,
+    DNS,
+    TIMEOUT,
+    SERVER,
+    UNKNOWN
+}
+
 enum class MessageType {
     GROUPCHAT,
     CHAT,
@@ -111,10 +123,34 @@ data class ClientDefinition(
     val clientName: String,
     val canonicalNodeUri: String,
     val platform: ClientPlatform,
-    val iconResId: Int,
+    val iconResId: Int? = null,
     val defaultVersion: String = "1.0",
     val defaultOs: String = "Desktop"
 )
+
+enum class ClientCapsSource {
+    PRESENCE,
+    VERSION,
+    DISCO,
+    REGISTRY
+}
+
+enum class VersionQueryErrorReason {
+    UNSUPPORTED,
+    FORBIDDEN,
+    OFFLINE,
+    REMOTE_TIMEOUT,
+    TIMEOUT,
+    DISCONNECTED,
+    INVALID_JID,
+    UNKNOWN
+}
+
+class VersionQueryException(
+    val reason: VersionQueryErrorReason,
+    override val message: String,
+    cause: Throwable? = null
+) : Exception(message, cause)
 
 data class ClientCaps(
     val clientName: String = "",
@@ -126,9 +162,13 @@ data class ClientCaps(
     val ver: String = "",
     val iconResId: Int? = null,
     val rawNode: String = "",
-    val features: List<String> = emptyList()
+    val features: List<String> = emptyList(),
+    val source: ClientCapsSource = ClientCapsSource.PRESENCE,
+    val fallbackErrorReason: VersionQueryErrorReason? = null,
+    val fallbackErrorMessage: String? = null
 ) {
     fun isIdentified(): Boolean = iconResId != null && iconResId != 0
+    fun hasClientInfo(): Boolean = isIdentified() || clientName.isNotBlank() || platform != ClientPlatform.UNKNOWN
 
     val summaryText: String
         get() = "$clientName $version ($os)"
@@ -156,387 +196,78 @@ data class ClientCaps(
         }
 
     companion object {
-        val CLIENT_REGISTRY: List<ClientDefinition> = listOf(
-            ClientDefinition(
-                patterns = listOf("slixmpp.com", "slixmpp"),
-                clientName = "Slixmpp",
-                canonicalNodeUri = "slixmpp.com",
-                platform = ClientPlatform.BOT,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_slixmpp,
-                defaultVersion = "1.0",
-                defaultOs = "Python"
-            ),
-            ClientDefinition(
-                patterns = listOf("jtalk.ustyugov.net/caps", "jtalk", "jtalk.ustyugov.net"),
-                clientName = "jTalk",
-                canonicalNodeUri = "http://jtalk.ustyugov.net/caps",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_jtalk,
-                defaultVersion = "1.0",
-                defaultOs = "Mobile"
-            ),
-            ClientDefinition(
-                patterns = listOf("http://ndregil.inchat", "ndregil.inchat", "inchat"),
-                clientName = "InChat",
-                canonicalNodeUri = "http://ndregil.inchat",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_inchat,
-                defaultVersion = "1.0.0",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf(
-                    "https://dev.narayana.im/narayana/Conversations-Classic",
-                    "http://dev.narayana.im/narayana/Conversations-Classic",
-                    "dev.narayana.im/narayana/Conversations-Classic",
-                    "dev.narayana.im",
-                    "narayana.im",
-                    "anotherim",
-                    "another im"
-                ),
-                clientName = "Another IM",
-                canonicalNodeUri = "https://dev.narayana.im/narayana/Conversations-Classic",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_anotherim,
-                defaultVersion = "1.0",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf("ndregil.smart-ng", "smartng", "smart-ng", "Smart Next-Gen XMPP Bot", "Smart Next-Gen"),
-                clientName = "SmartNG",
-                canonicalNodeUri = "http://ndregil.smart-ng",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_smartng,
-                defaultVersion = "1.0",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf("http://conversations.im", "conversations.im", "conversations"),
-                clientName = "Conversations",
-                canonicalNodeUri = "http://conversations.im",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_conversations,
-                defaultVersion = "2.x",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf("bombusmod.net.ru", "bombusmod"),
-                clientName = "BombusMod",
-                canonicalNodeUri = "http://bombusmod.net.ru/",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_bombusmod,
-                defaultVersion = "Mod",
-                defaultOs = "Mobile"
-            ),
-            ClientDefinition(
-                patterns = listOf("bombus-im.org", "voffk.org.ru/bombus", "bombus"),
-                clientName = "Bombus",
-                canonicalNodeUri = "http://bombus-im.org/",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_bombus,
-                defaultVersion = "Original",
-                defaultOs = "Mobile"
-            ),
-            ClientDefinition(
-                patterns = listOf("bombusmod-qd", "bombus-qd"),
-                clientName = "Bombus-QD",
-                canonicalNodeUri = "http://bombusmod-qd/",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_bombus_qd,
-                defaultVersion = "QD",
-                defaultOs = "Mobile"
-            ),
-            ClientDefinition(
-                patterns = listOf("gajim.org", "gajim"),
-                clientName = "Gajim",
-                canonicalNodeUri = "http://gajim.org",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_gajim,
-                defaultVersion = "Desktop",
-                defaultOs = "Linux/Windows"
-            ),
-            ClientDefinition(
-                patterns = listOf("google.com", "gmail", "google talk"),
-                clientName = "Google",
-                canonicalNodeUri = "http://google.com/talk",
-                platform = ClientPlatform.WEB,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_google,
-                defaultVersion = "Web/App",
-                defaultOs = "Cloud"
-            ),
-            ClientDefinition(
-                patterns = listOf("http://jabbrik.ru/caps", "http://jabrvista.net.ru", "jabber-bot", "freq", "bot"),
-                clientName = "Jabber Bot",
-                canonicalNodeUri = "http://jabbrik.ru/caps",
-                platform = ClientPlatform.BOT,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_jabber_bot,
-                defaultVersion = "Service",
-                defaultOs = "Server"
-            ),
-            ClientDefinition(
-                patterns = listOf("jimm.net.ru", "jimm"),
-                clientName = "Jimm aspro",
-                canonicalNodeUri = "http://jimm.net.ru/",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_jimm,
-                defaultVersion = "Aspro",
-                defaultOs = "Mobile"
-            ),
-            ClientDefinition(
-                patterns = listOf("kopete"),
-                clientName = "Kopete",
-                canonicalNodeUri = "http://kopete.kde.org/",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_kopete,
-                defaultVersion = "Desktop",
-                defaultOs = "Linux"
-            ),
-            ClientDefinition(
-                patterns = listOf("miranda-im", "miranda"),
-                clientName = "Miranda",
-                canonicalNodeUri = "http://miranda-im.org/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_miranda,
-                defaultVersion = "Desktop",
-                defaultOs = "Windows"
-            ),
-            ClientDefinition(
-                patterns = listOf("pidgin", "gaim."),
-                clientName = "Pidgin",
-                canonicalNodeUri = "http://pidgin.im/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_pidgin,
-                defaultVersion = "Desktop",
-                defaultOs = "Linux/Windows"
-            ),
-            ClientDefinition(
-                patterns = listOf("psi-plus", "psi+", "psi-plus.com", "psi-dev.googlecode.com"),
-                clientName = "Psi+",
-                canonicalNodeUri = "http://psi-plus.com/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_psi_plus,
-                defaultVersion = "Desktop",
-                defaultOs = "All"
-            ),
-            ClientDefinition(
-                patterns = listOf("psi-im.org", "psi"),
-                clientName = "Psi",
-                canonicalNodeUri = "http://psi-im.org/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_psi,
-                defaultVersion = "Desktop",
-                defaultOs = "All"
-            ),
-            ClientDefinition(
-                patterns = listOf("pyicqt.googlecode.com", "pyicq"),
-                clientName = "PyICQ-t",
-                canonicalNodeUri = "http://pyicqt.googlecode.com/",
-                platform = ClientPlatform.BOT,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_pyicq,
-                defaultVersion = "Transport",
-                defaultOs = "Server"
-            ),
-            ClientDefinition(
-                patterns = listOf("qip"),
-                clientName = "Qip",
-                canonicalNodeUri = "http://qip.ru/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_qip,
-                defaultVersion = "Desktop",
-                defaultOs = "Windows"
-            ),
-            ClientDefinition(
-                patterns = listOf("tkabber.jabber.ru", "tkabber"),
-                clientName = "Tkabber",
-                canonicalNodeUri = "http://tkabber.jabber.ru/",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_tkabber,
-                defaultVersion = "1.1.2",
-                defaultOs = "Windows/Linux/Tcl"
-            ),
-            ClientDefinition(
-                patterns = listOf("ajabb", "yandex", "ya.online"),
-                clientName = "Ya.Online",
-                canonicalNodeUri = "http://online.yandex.ru/",
-                platform = ClientPlatform.WEB,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_ya_online,
-                defaultVersion = "Service",
-                defaultOs = "Cloud"
-            ),
-            ClientDefinition(
-                patterns = listOf("miranda-ng.org", "miranda-ng"),
-                clientName = "Miranda NG",
-                canonicalNodeUri = "http://miranda-ng.org/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_miranda_ng,
-                defaultVersion = "Desktop",
-                defaultOs = "Windows"
-            ),
-            ClientDefinition(
-                patterns = listOf("mcabber"),
-                clientName = "Mcabber",
-                canonicalNodeUri = "http://mcabber.com/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_mcabber,
-                defaultVersion = "Console",
-                defaultOs = "Linux"
-            ),
-            ClientDefinition(
-                patterns = listOf("twitter"),
-                clientName = "Twitter bot",
-                canonicalNodeUri = "http://twitter.com/bot",
-                platform = ClientPlatform.BOT,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_twitter,
-                defaultVersion = "Service",
-                defaultOs = "Cloud"
-            ),
-            ClientDefinition(
-                patterns = listOf("http://isida-bot.com", "isida"),
-                clientName = "Isida bot",
-                canonicalNodeUri = "http://isida-bot.com/",
-                platform = ClientPlatform.BOT,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_isida_bot,
-                defaultVersion = "Service",
-                defaultOs = "Server"
-            ),
-            ClientDefinition(
-                patterns = listOf("jabrss", "rss bot"),
-                clientName = "RSS Bot",
-                canonicalNodeUri = "http://jabrss.ru/caps",
-                platform = ClientPlatform.BOT,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_rss_bot,
-                defaultVersion = "Service",
-                defaultOs = "Server"
-            ),
-            ClientDefinition(
-                patterns = listOf("blabber.im", "blabber"),
-                clientName = "Blabber",
-                canonicalNodeUri = "http://blabber.im",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_blabber,
-                defaultVersion = "Android",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf("monocles"),
-                clientName = "Monocles",
-                canonicalNodeUri = "http://monocles.chat",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_monocles,
-                defaultVersion = "Android",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf("cheogram"),
-                clientName = "Cheogram",
-                canonicalNodeUri = "https://cheogram.com/caps",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_cheogram,
-                defaultVersion = "Android",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf("movim.eu", "movim"),
-                clientName = "Movim",
-                canonicalNodeUri = "http://movim.eu",
-                platform = ClientPlatform.WEB,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_movim,
-                defaultVersion = "Web",
-                defaultOs = "Cloud"
-            ),
-            ClientDefinition(
-                patterns = listOf("http://monal.im", "monal.im", "monal"),
-                clientName = "Monal IM",
-                canonicalNodeUri = "http://monal.im",
-                platform = ClientPlatform.IOS,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_monal,
-                defaultVersion = "iOS",
-                defaultOs = "iOS"
-            ),
-            ClientDefinition(
-                patterns = listOf("poezio", "http://poez.io", "poez.io"),
-                clientName = "Poezio",
-                canonicalNodeUri = "http://poez.io",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_poezio,
-                defaultVersion = "Console",
-                defaultOs = "Linux"
-            ),
-            ClientDefinition(
-                patterns = listOf("c0nnect.org", "c0nnect"),
-                clientName = "c0nnectPRO",
-                canonicalNodeUri = "http://c0nnect.org/",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_c0nnect,
-                defaultVersion = "IM",
-                defaultOs = "All"
-            ),
-            ClientDefinition(
-                patterns = listOf("yaxim.org", "http://yaxim.org", "yaxim"),
-                clientName = "Yaxim",
-                canonicalNodeUri = "http://yaxim.org",
-                platform = ClientPlatform.ANDROID,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_yaxim,
-                defaultVersion = "Android",
-                defaultOs = "Android"
-            ),
-            ClientDefinition(
-                patterns = listOf("archon-bifrost", "archon.im", "archon"),
-                clientName = "Archon",
-                canonicalNodeUri = "http://archon.im/caps",
-                platform = ClientPlatform.DESKTOP,
-                iconResId = com.ndregil.inchat.R.drawable.ic_client_archon,
-                defaultVersion = "IM",
-                defaultOs = "All"
-            )
-        )
+        val CLIENT_REGISTRY: List<ClientDefinition>
+            get() = com.ndregil.inchat.data.network.ClientRegistryManager.getRegistry()
 
         fun resolveFor(
-            name: String,
+            name: String = "",
             jid: String = "",
             node: String = "",
             ver: String = "kFwX23eY765qL90mN12aBcDeFgH=",
             hash: String = "sha-1",
             version: String = "",
-            os: String = ""
+            os: String = "",
+            identityName: String = "",
+            versionName: String = "",
+            identityCategory: String = "",
+            identityType: String = ""
         ): ClientCaps {
             val cleanNode = node.trim()
-            val cleanName = name.trim()
             val cleanVersion = version.trim()
             val cleanOs = os.trim()
+            val cleanIdentityName = identityName.trim()
+            val cleanVersionName = versionName.trim()
 
-            // 1. Resolve directly against clients.txt definitions first when node or explicit name is provided
-            var definition = com.ndregil.inchat.data.network.ClientRegistryManager.resolve(
-                name = cleanName,
+            // 1. Resolve strictly via priority: (1) node, (2) disco#info identity, (3) XEP-0092, (4) exact 1-on-1 resource.
+            // User nickname (`name`) is NEVER used for client capability inference.
+            val definition = com.ndregil.inchat.data.network.ClientRegistryManager.resolve(
+                name = "",
                 jid = jid,
-                node = cleanNode
+                node = cleanNode,
+                identityName = cleanIdentityName,
+                versionName = cleanVersionName
             )
 
-            // 2. Fallback to cache only when node wasn't provided or couldn't resolve directly
-            if (definition == null && cleanNode.isBlank()) {
-                val cached = com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps(jid, ver)
-                if (cached != null && cached.iconResId != null) {
-                    return cached
+            // 2. Fallback to cache (keyed by node#ver#hash or full JID) when definition wasn't matched directly
+            if (definition == null) {
+                val cached = com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps(
+                    jid = jid,
+                    ver = ver,
+                    node = cleanNode,
+                    hash = hash
+                )
+                if (cached != null && cached.hasClientInfo()) {
+                    return if (cleanVersion.isNotBlank() || cleanOs.isNotBlank()) {
+                        cached.copy(
+                            version = cleanVersion.ifBlank { cached.version },
+                            os = cleanOs.ifBlank { cached.os }
+                        )
+                    } else {
+                        cached
+                    }
                 }
             }
 
-            // Client software name: only use matched definition's clientName (e.g. "Another IM", "Jabber Bot").
-            // Never overwrite or populate clientName with the user's personal nickname.
-            val resolvedName = definition?.clientName ?: ""
-
-            val resolvedVersion = cleanVersion
-            val resolvedOs = cleanOs
+            val fallbackSoftwareName = cleanIdentityName.ifBlank { cleanVersionName }
+            val resolvedName = definition?.clientName ?: fallbackSoftwareName
             val resolvedIcon = definition?.iconResId
-            val resolvedPlatform = definition?.platform ?: ClientPlatform.UNKNOWN
+                ?: if (fallbackSoftwareName.isNotBlank()) {
+                    com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes(fallbackSoftwareName)
+                } else null
+            val resolvedPlatform = definition?.platform
+                ?: com.ndregil.inchat.data.network.ClientRegistryManager.inferPlatformFromIdentity(
+                    category = identityCategory,
+                    type = identityType,
+                    softwareName = fallbackSoftwareName
+                )
 
-            // Ensure nodeUri doesn't take technical session strings (nicks, resources) as node URL
             val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http")
             val resolvedNodeUri = if (isLikelyNode) cleanNode else (definition?.canonicalNodeUri ?: "")
 
             return ClientCaps(
                 clientName = resolvedName,
-                version = resolvedVersion,
-                os = resolvedOs,
+                version = cleanVersion,
+                os = cleanOs,
                 platform = resolvedPlatform,
                 nodeUri = resolvedNodeUri,
                 hash = hash,
@@ -565,7 +296,7 @@ data class XmppMessage(
     val fileName: String? = null,
     val fileSize: Long? = null,
     val avatarKey: String = "",
-    val senderClientCaps: ClientCaps = ClientCaps.resolveFor(senderNickname, senderJid),
+    val senderClientCaps: ClientCaps = ClientCaps(),
     val replyToMessageId: String? = null,
     val replyToSender: String? = null,
     val replyToText: String? = null,
@@ -588,7 +319,7 @@ data class RoomOccupant(
     val statusText: String = "",
     val isMe: Boolean = false,
     val avatarKey: String = "",
-    val clientCaps: ClientCaps = ClientCaps.resolveFor(nickname, jid)
+    val clientCaps: ClientCaps = ClientCaps()
 )
 
 data class MucAffiliate(
@@ -677,7 +408,7 @@ data class RosterContact(
     val subscriptionType: String = "both",
     val isPendingApproval: Boolean = false,
     val avatar: ByteArray? = null,
-    val clientCaps: ClientCaps = ClientCaps.resolveFor(name, jid),
+    val clientCaps: ClientCaps = ClientCaps(),
     val pepActivity: String? = null,
     val pepMood: String? = null,
     val pepTune: String? = null,

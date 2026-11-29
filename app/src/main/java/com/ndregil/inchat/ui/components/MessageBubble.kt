@@ -2,6 +2,7 @@ package com.ndregil.inchat.ui.components
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -167,6 +168,7 @@ fun MessageBubble(
     onMentionClick: (String) -> Unit = {},
     onViewProfile: ((XmppMessage) -> Unit)? = null,
     onQuerySoftwareVersion: ((targetJid: String, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
+    onQuerySoftwareVersionWithRefresh: ((targetJid: String, forceRefresh: Boolean, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
     bubbleTheme: String = "dregil-theme",
     isDark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
@@ -889,16 +891,23 @@ fun MessageBubble(
     }
 
     if (showCapsDialog) {
-        val resolvedTarget = message.senderJid.ifBlank {
-            if (message.roomJid.isNotBlank() && message.senderNickname.isNotBlank()) {
+        val resolvedTarget = when {
+            message.senderJid.contains("/") -> message.senderJid
+            (message.messageType == MessageType.GROUPCHAT || message.messageType == MessageType.WHISPER) &&
+                message.roomJid.isNotBlank() && message.senderNickname.isNotBlank() ->
                 "${message.roomJid}/${message.senderNickname}"
-            } else ""
+            else -> message.senderJid.ifBlank {
+                if (message.roomJid.isNotBlank() && message.senderNickname.isNotBlank()) {
+                    "${message.roomJid}/${message.senderNickname}"
+                } else ""
+            }
         }
         ClientCapsDialog(
             clientCaps = message.senderClientCaps,
             userName = "${message.senderNickname} (${if (message.isMine) strings.youLabel else message.senderJid.ifBlank { strings.userFallbackLabel }})",
             targetJid = resolvedTarget,
             onQuerySoftwareVersion = onQuerySoftwareVersion,
+            onQuerySoftwareVersionWithRefresh = onQuerySoftwareVersionWithRefresh,
             onDismiss = { showCapsDialog = false }
         )
     }
@@ -914,10 +923,10 @@ fun MessageBubble(
                     modifier = Modifier.size(48.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        val avatarModel = rememberAvatarImageRequest(message.avatarKey)
-                        if (avatarModel != null) {
-                            coil.compose.AsyncImage(
-                                model = avatarModel,
+                        val avatarBitmap = rememberAvatarBitmapByKey(message.avatarKey)
+                        if (avatarBitmap != null) {
+                            Image(
+                                bitmap = avatarBitmap,
                                 contentDescription = "Avatar ${message.senderNickname}",
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1372,10 +1381,10 @@ fun IncomingAvatar(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val avatarModel = rememberAvatarImageRequest(message.avatarKey)
-        if (avatarModel != null) {
-            coil.compose.AsyncImage(
-                model = avatarModel,
+        val avatarBitmap = rememberAvatarBitmapByKey(message.avatarKey)
+        if (avatarBitmap != null) {
+            Image(
+                bitmap = avatarBitmap,
                 contentDescription = "Avatar ${message.senderNickname}",
                 modifier = Modifier
                     .fillMaxSize()
@@ -1413,10 +1422,10 @@ fun OutgoingAvatar(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val avatarModel = rememberAvatarImageRequest(message.avatarKey)
-        if (avatarModel != null) {
-            coil.compose.AsyncImage(
-                model = avatarModel,
+        val avatarBitmap = rememberAvatarBitmapByKey(message.avatarKey)
+        if (avatarBitmap != null) {
+            Image(
+                bitmap = avatarBitmap,
                 contentDescription = "Avatar ${message.senderNickname}",
                 modifier = Modifier
                     .fillMaxSize()
@@ -1447,18 +1456,25 @@ private fun rememberAvatarImageRequest(avatarKey: String): Any? {
     }
     LaunchedEffect(avatarKey) {
         if (avatarKey.isNotBlank()) {
+            val keyBare = avatarKey.substringBefore("/").lowercase()
+            val isMucKey = repo.smackAvatarManager.mucDomainResolver?.invoke(keyBare) == true ||
+                keyBare.contains("@conference.") || keyBare.contains("@muc.") ||
+                keyBare.contains("@chat.") || keyBare.contains("@room.") || keyBare.contains("@group.")
             try {
                 repo.smackAvatarManager.avatarUpdates.collect { updated ->
                     val matches = updated == "preloaded" ||
-                        updated.equals(avatarKey, ignoreCase = true) ||
-                        avatarKey.endsWith("/$updated", ignoreCase = true) ||
                         updated == "connection_ready" ||
-                        updated.isNotBlank()
+                        updated == "cleared" ||
+                        updated == "own_avatar_updated" ||
+                        updated.equals(avatarKey, ignoreCase = true) ||
+                        (!isMucKey && avatarKey.contains("/") && updated.equals(keyBare, ignoreCase = true))
                     if (matches) {
-                        val fetched = repo.getRoomAvatar(avatarKey)
-                        if (fetched != null) {
-                            avatarBytes = fetched
+                        val fetched = if (updated == "cleared") {
+                            null
+                        } else {
+                            repo.smackAvatarManager.getCachedAvatarOnly(avatarKey)
                         }
+                        avatarBytes = fetched?.takeIf { it.isNotEmpty() }
                     }
                 }
             } catch (_: Exception) {}
@@ -1481,7 +1497,7 @@ fun VCardProfileDialog(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val senderColor = getSenderColor(message.senderNickname)
-    val avatarData = rememberAvatarImageRequest(message.avatarKey)
+    val avatarBitmap = rememberAvatarBitmapByKey(message.avatarKey)
     var showFullPhoto by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -1497,12 +1513,12 @@ fun VCardProfileDialog(
                         .clip(RoundedCornerShape(16.dp))
                         .background(senderColor.copy(alpha = 0.2f))
                         .border(1.5.dp, senderColor, RoundedCornerShape(16.dp))
-                        .clickable { if (avatarData != null) showFullPhoto = true },
+                        .clickable { if (avatarBitmap != null) showFullPhoto = true },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (avatarData != null) {
-                        coil.compose.AsyncImage(
-                            model = avatarData,
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap,
                             contentDescription = "${strings.vcardPhotoDesc} ${message.senderNickname}",
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1554,7 +1570,7 @@ fun VCardProfileDialog(
         shape = RoundedCornerShape(20.dp)
     )
 
-    if (showFullPhoto && avatarData != null) {
+    if (showFullPhoto && avatarBitmap != null) {
         AlertDialog(
             onDismissRequest = { showFullPhoto = false },
             title = { Text("${strings.vcardPhotoDesc} ${message.senderNickname}") },
@@ -1566,8 +1582,8 @@ fun VCardProfileDialog(
                         .clip(RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    coil.compose.AsyncImage(
-                        model = avatarData,
+                    Image(
+                        bitmap = avatarBitmap,
                         contentDescription = strings.vcardPhotoDesc,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = androidx.compose.ui.layout.ContentScale.Fit

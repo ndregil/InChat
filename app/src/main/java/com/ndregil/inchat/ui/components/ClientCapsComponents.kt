@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.model.ClientCaps
+import com.ndregil.inchat.data.model.ClientCapsSource
 import com.ndregil.inchat.data.model.ClientPlatform
 
 fun getClientPlatformIcon(platform: ClientPlatform): ImageVector {
@@ -110,7 +111,7 @@ fun ClientCapsIcon(
             contentDescription = contentDescription ?: clientCaps?.clientName,
             modifier = modifier
         )
-    } else if (effectivePlatform != ClientPlatform.UNKNOWN) {
+    } else if (effectivePlatform != ClientPlatform.UNKNOWN || (clientCaps != null && clientCaps.clientName.isNotBlank())) {
         val icon = getClientPlatformIcon(effectivePlatform)
         val color = tint ?: getClientPlatformColor(effectivePlatform)
         Icon(
@@ -190,6 +191,7 @@ fun ClientCapsDialog(
     userName: String,
     targetJid: String = "",
     onQuerySoftwareVersion: ((targetJid: String, onResult: (Result<ClientCaps>) -> Unit) -> Unit)? = null,
+    onQuerySoftwareVersionWithRefresh: ((targetJid: String, forceRefresh: Boolean, onResult: (Result<ClientCaps>) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -198,27 +200,52 @@ fun ClientCapsDialog(
     var queryStatusMessage by remember(targetJid) { mutableStateOf<String?>(null) }
     var isLiveVerified by remember(targetJid) { mutableStateOf(false) }
     var queryAttempt by remember(targetJid) { mutableStateOf(0) }
+    var forceRefreshNext by remember(targetJid) { mutableStateOf(false) }
 
     val effectiveCaps = liveVersionResult ?: clientCaps
     val platformColor = getClientPlatformColor(effectiveCaps.platform)
+    val canQuery = targetJid.trim().isNotBlank() &&
+        (onQuerySoftwareVersionWithRefresh != null || onQuerySoftwareVersion != null)
 
-    fun triggerQuery() {
+    fun handleQueryResult(result: Result<ClientCaps>) {
+        isQuerying = false
+        result.onSuccess { liveInfo ->
+            liveVersionResult = liveInfo
+            val liveFromVersion = liveInfo.source == ClientCapsSource.VERSION
+            isLiveVerified = liveFromVersion
+            queryStatusMessage = if (liveFromVersion) {
+                null
+            } else {
+                val reasonText = liveInfo.fallbackErrorMessage?.takeIf { it.isNotBlank() }
+                    ?: strings.clientVersionFailed
+                val sourceLabel = when (liveInfo.source) {
+                    ClientCapsSource.DISCO -> "disco#info"
+                    ClientCapsSource.REGISTRY -> "caps presence"
+                    else -> "cache"
+                }
+                "$reasonText (menampilkan data dari $sourceLabel)"
+            }
+        }.onFailure { err ->
+            liveVersionResult = null
+            isLiveVerified = false
+            val errorText = err.message?.takeIf { it.isNotBlank() } ?: strings.clientVersionFailed
+            queryStatusMessage = errorText
+        }
+    }
+
+    fun triggerQuery(forceRefresh: Boolean) {
         val queryJid = targetJid.trim()
-        if (queryJid.isNotBlank() && onQuerySoftwareVersion != null) {
+        if (queryJid.isNotBlank() && onQuerySoftwareVersionWithRefresh != null) {
+            isQuerying = true
+            queryStatusMessage = strings.checkingClientVersion
+            onQuerySoftwareVersionWithRefresh(queryJid, forceRefresh) { result ->
+                handleQueryResult(result)
+            }
+        } else if (queryJid.isNotBlank() && onQuerySoftwareVersion != null) {
             isQuerying = true
             queryStatusMessage = strings.checkingClientVersion
             onQuerySoftwareVersion(queryJid) { result ->
-                isQuerying = false
-                result.onSuccess { liveInfo ->
-                    liveVersionResult = liveInfo
-                    isLiveVerified = true
-                    queryStatusMessage = null
-                }.onFailure { err ->
-                    liveVersionResult = null
-                    isLiveVerified = false
-                    val errorText = err.message?.takeIf { it.isNotBlank() } ?: strings.clientVersionFailed
-                    queryStatusMessage = errorText
-                }
+                handleQueryResult(result)
             }
         } else {
             queryStatusMessage = strings.clientVersionFailed
@@ -226,7 +253,9 @@ fun ClientCapsDialog(
     }
 
     LaunchedEffect(targetJid, queryAttempt) {
-        triggerQuery()
+        val useForceRefresh = forceRefreshNext
+        forceRefreshNext = false
+        triggerQuery(useForceRefresh)
     }
 
     AlertDialog(
@@ -319,9 +348,14 @@ fun ClientCapsDialog(
                         )
                     }
                 } else if (queryStatusMessage != null && !isLiveVerified) {
+                    val isFallbackData = liveVersionResult != null
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                        color = if (isFallbackData) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -333,12 +367,19 @@ fun ClientCapsDialog(
                                 text = queryStatusMessage!!,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.error,
+                                color = if (isFallbackData) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
                                 modifier = Modifier.weight(1f)
                             )
-                            if (targetJid.trim().isNotBlank() && onQuerySoftwareVersion != null) {
+                            if (canQuery) {
                                 TextButton(
-                                    onClick = { queryAttempt++ },
+                                    onClick = {
+                                        forceRefreshNext = true
+                                        queryAttempt++
+                                    },
                                     modifier = Modifier.testTag("btn_inline_retry_caps")
                                 ) {
                                     Text(strings.retry, fontSize = 12.sp)
@@ -348,9 +389,20 @@ fun ClientCapsDialog(
                     }
                 }
 
-                // Live Version Response Card
-                if (isLiveVerified && liveVersionResult != null) {
+                // Live Version or Verified Disco/Registry Fallback Card
+                if (liveVersionResult != null) {
                     val ver = liveVersionResult!!
+                    val showAsValidVersion = ver.source == ClientCapsSource.VERSION
+                    val versionValueText = if (showAsValidVersion) {
+                        ver.version.ifBlank { strings.unknownLabel }
+                    } else {
+                        strings.unknownLabel
+                    }
+                    val osValueText = if (showAsValidVersion) {
+                        ver.os.ifBlank { strings.unknownLabel }
+                    } else {
+                        strings.unknownLabel
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -368,15 +420,16 @@ fun ClientCapsDialog(
                                 color = platformColor
                             )
                             Text(
-                                text = "${strings.softwareVersionLabel}: ${ver.version.ifBlank { strings.unknownLabel }}",
+                                text = "${strings.softwareVersionLabel}: $versionValueText",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF16A34A)
+                                fontWeight = if (showAsValidVersion) FontWeight.Bold else FontWeight.Normal,
+                                color = if (showAsValidVersion) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${strings.operatingSystemLabel}: ${ver.os.ifBlank { strings.unknownLabel }}",
+                                text = "${strings.operatingSystemLabel}: $osValueText",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = if (showAsValidVersion) FontWeight.Medium else FontWeight.Normal,
+                                color = if (showAsValidVersion) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -392,9 +445,12 @@ fun ClientCapsDialog(
             }
         },
         dismissButton = {
-            if (onQuerySoftwareVersion != null && targetJid.trim().isNotBlank()) {
+            if (canQuery) {
                 TextButton(
-                    onClick = { queryAttempt++ },
+                    onClick = {
+                        forceRefreshNext = true
+                        queryAttempt++
+                    },
                     enabled = !isQuerying,
                     modifier = Modifier.testTag("btn_retry_caps_query")
                 ) {
@@ -404,7 +460,7 @@ fun ClientCapsDialog(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (isLiveVerified) strings.refreshAction else strings.retry)
+                    Text(if (liveVersionResult != null) strings.refreshAction else strings.retry)
                 }
             }
         }

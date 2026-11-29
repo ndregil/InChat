@@ -20,6 +20,9 @@ interface AvatarDao {
     @Query("SELECT * FROM avatars")
     suspend fun getAllAvatars(): List<AvatarEntity>
 
+    @Query("DELETE FROM avatars WHERE jid NOT LIKE '%@%'")
+    suspend fun deleteAvatarsWithoutAt()
+
     @Query("DELETE FROM avatars")
     suspend fun clearAllAvatars()
 }

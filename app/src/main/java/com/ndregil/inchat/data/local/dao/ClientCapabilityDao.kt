@@ -21,6 +21,9 @@ interface ClientCapabilityDao {
     @Query("DELETE FROM client_capabilities WHERE jid = :jid")
     suspend fun deleteCapability(jid: String)
 
+    @Query("SELECT * FROM client_capabilities")
+    suspend fun getAllCapabilities(): List<ClientCapabilityEntity>
+
     @Query("DELETE FROM client_capabilities")
     suspend fun clearAll()
 }

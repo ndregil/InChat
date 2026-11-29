@@ -998,15 +998,20 @@ private fun WhisperExpandedCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        // Emoji Button (modern animated emoji)
-                        ModernAnimatedEmojiButton(
-                            isEmojiActive = showEmojiKeyboard,
+                        // Emoji Button
+                        IconButton(
                             onClick = { showEmojiKeyboard = !showEmojiKeyboard },
-                            modifier = Modifier.size(width = 32.dp, height = 40.dp),
-                            iconSize = 20.dp,
-                            testTag = "btn_emoji_whisper",
-                            contentDescription = stringResource(R.string.cd_emoji)
-                        )
+                            modifier = Modifier
+                                .size(width = 32.dp, height = 40.dp)
+                                .testTag("btn_emoji_whisper")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EmojiEmotions,
+                                contentDescription = stringResource(R.string.cd_emoji),
+                                tint = if (showEmojiKeyboard) MaterialTheme.colorScheme.primary else cardSubTextColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
 
                         // Text Input Box
                         Box(

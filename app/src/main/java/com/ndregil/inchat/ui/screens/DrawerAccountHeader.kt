@@ -76,6 +76,7 @@ fun DrawerAccountHeader(
     onPresenceChange: (UserPresence) -> Unit,
     onOpenStories: () -> Unit,
     onAddStory: () -> Unit,
+    onUpdateAvatar: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -207,7 +208,15 @@ fun DrawerAccountHeader(
                     }
 
                     Box(
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier
+                            .size(46.dp)
+                            .then(
+                                if (onUpdateAvatar != null) {
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onUpdateAvatar() }
+                                } else Modifier
+                            ),
                         contentAlignment = Alignment.BottomEnd
                     ) {
                         Box(

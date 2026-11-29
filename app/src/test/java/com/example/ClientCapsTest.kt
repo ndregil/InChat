@@ -102,10 +102,20 @@ class ClientCapsTest {
 
     @Test
     fun testTkabberResolutionFromName() {
-        val tkabberCaps = ClientCaps.resolveFor("Tkabber", "tkabber@xmpp.today")
-        assertEquals(ClientPlatform.DESKTOP, tkabberCaps.platform)
-        assertEquals("Tkabber", tkabberCaps.clientName)
-        assertEquals("http://tkabber.jabber.ru/", tkabberCaps.nodeUri)
+        // B2: User nickname must NEVER trigger client resolution
+        val fromNickname = ClientCaps.resolveFor("Tkabber", "tkabber@xmpp.today")
+        assertEquals("", fromNickname.clientName)
+        assertEquals(null, fromNickname.iconResId)
+
+        // Disco#info identity or XEP-0092 software name DOES resolve Tkabber
+        val fromIdentity = ClientCaps.resolveFor(
+            name = "Budi",
+            jid = "tkabber@xmpp.today/home",
+            identityName = "Tkabber"
+        )
+        assertEquals(ClientPlatform.DESKTOP, fromIdentity.platform)
+        assertEquals("Tkabber", fromIdentity.clientName)
+        assertEquals("http://tkabber.jabber.ru/", fromIdentity.nodeUri)
     }
 
     @Test
@@ -124,7 +134,7 @@ class ClientCapsTest {
         ClientCaps.CLIENT_REGISTRY.forEach { def ->
             assertTrue(def.patterns.isNotEmpty())
             assertTrue(def.canonicalNodeUri.isNotBlank())
-            assertTrue(def.iconResId != 0)
+            assertTrue(def.iconResId == null || def.iconResId != 0)
         }
     }
 
@@ -242,12 +252,15 @@ class ClientCapsTest {
         val robotNick = ClientCaps.resolveFor("robot", "ndregil-bot@conference.jabber.org/robot", node = "http://ndregil.inchat")
         assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, robotNick.iconResId)
 
-        // Non-bot user in a room with "bot" in room JID must NOT turn into Jabber Bot
+        // Non-bot user or "abbott" in a room with "bot" in room JID must NOT turn into Jabber Bot
         val nonBotUser = ClientCaps.resolveFor("", "ndregil-bot@conference.jabber.org/alice", node = "")
         assertTrue(nonBotUser.iconResId == null)
 
-        val abbottBot = ClientCaps.resolveFor("", "ndregil-bot@conference.jabber.org/abbott", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, abbottBot.iconResId)
+        val abbottUser = ClientCaps.resolveFor("Abbot", "ndregil-bot@conference.jabber.org/abbott", node = "")
+        assertEquals(null, abbottUser.iconResId)
+
+        val abbottDirect = ClientCaps.resolveFor("Abbot", "abbott@jabber.org/desktop", node = "")
+        assertEquals(null, abbottDirect.iconResId)
 
         // 3. Other ndregil packages must NEVER resolve as InChat
         val smartNg = ClientCaps.resolveFor("", "ndregil-bot@conference.jabber.org/SmartNG.2", node = "ndregil.smart-ng")
@@ -293,14 +306,22 @@ class ClientCapsTest {
         assertEquals("Another IM", nodeCaps3.clientName)
         assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, nodeCaps3.iconResId)
 
-        // 4. Name Another IM
-        val nameCaps = ClientCaps.resolveFor(
+        // 4. Nickname "Another IM" must NOT resolve, whereas identityName / versionName DOES resolve
+        val nickCaps = ClientCaps.resolveFor(
             name = "Another IM",
             jid = "user@example.org/mobile",
             node = ""
         )
-        assertEquals("Another IM", nameCaps.clientName)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, nameCaps.iconResId)
+        assertEquals(null, nickCaps.iconResId)
+
+        val identityCaps = ClientCaps.resolveFor(
+            name = "",
+            jid = "user@example.org/mobile",
+            node = "",
+            identityName = "Another IM"
+        )
+        assertEquals("Another IM", identityCaps.clientName)
+        assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, identityCaps.iconResId)
 
         // 5. Must NOT resolve to Conversations despite "Conversations-Classic" in node
         assertTrue(nodeCaps1.iconResId != com.ndregil.inchat.R.drawable.ic_client_conversations)
@@ -324,23 +345,28 @@ class ClientCapsTest {
 
     @Test
     fun testJabberBotKeywordResolution() {
-        // Asal ada kata-kata bot -> Jabber Bot
+        // B2: Nickname in MUC must NEVER resolve as Jabber Bot, nor substrings like "robot"/"abbott"/"MyBot"
         val bot1 = ClientCaps.resolveFor("robot", "room@conference.org/robot", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, bot1.iconResId)
-        assertEquals("Jabber Bot", bot1.clientName)
+        assertEquals(null, bot1.iconResId)
 
         val bot2 = ClientCaps.resolveFor("abbott", "room@conference.org/abbott", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, bot2.iconResId)
-        assertEquals("Jabber Bot", bot2.clientName)
+        assertEquals(null, bot2.iconResId)
 
         val bot3 = ClientCaps.resolveFor("MyBot", "room@conference.org/MyBot", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, bot3.iconResId)
+        assertEquals(null, bot3.iconResId)
 
-        val bot4 = ClientCaps.resolveFor("", "room@conference.org/freq_bot", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, bot4.iconResId)
+        // MUC occupant resource is nickname, so only 1-on-1 standalone "bot" token in resource/localpart resolves
+        val mucFreqBot = ClientCaps.resolveFor("", "room@conference.org/freq_bot", node = "")
+        assertEquals(null, mucFreqBot.iconResId)
 
-        val bot5 = ClientCaps.resolveFor("", "mybot@server.org", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, bot5.iconResId)
+        val directResBot = ClientCaps.resolveFor("", "helper@server.org/freq_bot", node = "")
+        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, directResBot.iconResId)
+
+        val directLocalBot = ClientCaps.resolveFor("", "my-bot@server.org/main", node = "")
+        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, directLocalBot.iconResId)
+
+        val directSubstringNonBot = ClientCaps.resolveFor("", "mybot@server.org/main", node = "")
+        assertEquals(null, directSubstringNonBot.iconResId)
 
         // Arbitrary node URLs/domains containing "bot" (e.g., blaba-bot.xxx) MUST resolve to Jabber Bot
         val blabaBot1 = ClientCaps.resolveFor("HelperUser", "room@conference.org/HelperUser", node = "blaba-bot.xxx")
@@ -422,5 +448,357 @@ class ClientCapsTest {
         val inchatDef = com.ndregil.inchat.data.network.ClientRegistryManager.findDefByName("InChat")
         assertNotNull(inchatDef)
         assertEquals(ClientPlatform.ANDROID, inchatDef?.platform)
+    }
+
+    @Test
+    fun testUriAwareLongestMatchAndExactIconLookup() {
+        // B3: Short keyword "qip" must NOT match "http://equip.example.com"
+        val equip = ClientCaps.resolveFor("", "user@example.com/desktop", node = "http://equip.example.com")
+        assertTrue(equip.clientName != "Qip")
+
+        // Longest pattern wins: "psi-plus.com" matches Psi+ before "psi"
+        val psiPlus = ClientCaps.resolveFor("", "user@example.com/desktop", node = "http://psi-plus.com/caps")
+        assertEquals("Psi+", psiPlus.clientName)
+
+        // B1: Different nodes sharing same ver hash must NOT collide in verCapsCache
+        val sharedVer = "AbCdEfGhIjKlMnOpQrStUvWxYz="
+        val capsA = ClientCaps(clientName = "Gajim", platform = ClientPlatform.DESKTOP, rawNode = "http://gajim.org", ver = sharedVer, hash = "sha-1")
+        val capsB = ClientCaps(clientName = "Dino", platform = ClientPlatform.DESKTOP, rawNode = "https://dino.im", ver = sharedVer, hash = "sha-1")
+        com.ndregil.inchat.data.network.ClientRegistryManager.putCachedCaps("a@example.org/1", capsA)
+        com.ndregil.inchat.data.network.ClientRegistryManager.putCachedCaps("b@example.org/1", capsB)
+        assertEquals("Gajim", com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps("c@example.org/1", sharedVer, "http://gajim.org", "sha-1")?.clientName)
+        assertEquals("Dino", com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps("c@example.org/1", sharedVer, "https://dino.im", "sha-1")?.clientName)
+
+        // B4: Exact icon lookup returns null for unknown client names
+        assertEquals(null, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("SomeUnknownClient"))
+        assertEquals(com.ndregil.inchat.R.drawable.ic_client_psi_plus, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("Psi+"))
+    }
+
+    private fun buildXmppError(condition: org.jivesoftware.smack.packet.StanzaError.Condition): org.jivesoftware.smack.XMPPException.XMPPErrorException {
+        val stanza = org.jivesoftware.smack.packet.PresenceBuilder.buildPresence().build()
+        val error = org.jivesoftware.smack.packet.StanzaError.getBuilder(condition).build()
+        return org.jivesoftware.smack.XMPPException.XMPPErrorException(stanza, error)
+    }
+
+    @Test
+    fun testVersionQueryErrorMappingC1() {
+        val unsupported1 = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.UNSUPPORTED, unsupported1.reason)
+        assertTrue(unsupported1.message.contains("tidak mendukung", ignoreCase = true))
+
+        val unsupported2 = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.feature_not_implemented)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.UNSUPPORTED, unsupported2.reason)
+
+        val forbidden1 = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.forbidden)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.FORBIDDEN, forbidden1.reason)
+        assertTrue(forbidden1.message.contains("privasi", ignoreCase = true) || forbidden1.message.contains("diblokir", ignoreCase = true))
+
+        val forbidden2 = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.not_authorized)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.FORBIDDEN, forbidden2.reason)
+
+        val offline1 = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.OFFLINE, offline1.reason)
+
+        val offline2 = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.recipient_unavailable)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.OFFLINE, offline2.reason)
+
+        val remoteTimeout = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.remote_server_timeout)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.REMOTE_TIMEOUT, remoteTimeout.reason)
+
+        val noResp = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            org.jivesoftware.smack.SmackException.NoResponseException.newWith(10_000L, null as org.jivesoftware.smack.filter.StanzaFilter?, false)
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.TIMEOUT, noResp.reason)
+        assertTrue(noResp.message.contains("habis", ignoreCase = true))
+
+        val disconnected = com.ndregil.inchat.data.network.XmppConnectionManager.mapVersionQueryError(
+            org.jivesoftware.smack.SmackException.NotConnectedException()
+        )
+        assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.DISCONNECTED, disconnected.reason)
+        assertTrue(disconnected.message.contains("terputus", ignoreCase = true))
+    }
+
+    @Test
+    fun testSelectBestAvailableResourcePriorityAndOfflineC2() {
+        // Higher priority available resource wins; unavailable resource with even higher priority is ignored
+        val candidates = listOf(
+            com.ndregil.inchat.data.network.XmppConnectionManager.Companion.PresenceCandidate(
+                fullJid = "alice@xmpp.today/phone",
+                priority = 5,
+                receivedOrder = 10L,
+                isAvailable = true
+            ),
+            com.ndregil.inchat.data.network.XmppConnectionManager.Companion.PresenceCandidate(
+                fullJid = "alice@xmpp.today/desktop",
+                priority = 20,
+                receivedOrder = 5L,
+                isAvailable = true
+            ),
+            com.ndregil.inchat.data.network.XmppConnectionManager.Companion.PresenceCandidate(
+                fullJid = "alice@xmpp.today/tablet-offline",
+                priority = 50,
+                receivedOrder = 30L,
+                isAvailable = false
+            )
+        )
+        assertEquals(
+            "alice@xmpp.today/desktop",
+            com.ndregil.inchat.data.network.XmppConnectionManager.selectBestAvailableResource(candidates)
+        )
+
+        // Tie-break same priority by latest receivedOrder
+        val tied = listOf(
+            com.ndregil.inchat.data.network.XmppConnectionManager.Companion.PresenceCandidate(
+                fullJid = "bob@xmpp.today/old",
+                priority = 10,
+                receivedOrder = 1L,
+                isAvailable = true
+            ),
+            com.ndregil.inchat.data.network.XmppConnectionManager.Companion.PresenceCandidate(
+                fullJid = "bob@xmpp.today/new",
+                priority = 10,
+                receivedOrder = 99L,
+                isAvailable = true
+            )
+        )
+        assertEquals(
+            "bob@xmpp.today/new",
+            com.ndregil.inchat.data.network.XmppConnectionManager.selectBestAvailableResource(tied)
+        )
+
+        // No available resource -> null (caller returns OFFLINE without sending IQ)
+        val offlineOnly = listOf(
+            com.ndregil.inchat.data.network.XmppConnectionManager.Companion.PresenceCandidate(
+                fullJid = "carol@xmpp.today/phone",
+                priority = 10,
+                receivedOrder = 5L,
+                isAvailable = false
+            ),
+            com.ndregil.inchat.data.network.XmppConnectionManager.Companion.PresenceCandidate(
+                fullJid = "carol@xmpp.today",
+                priority = 10,
+                receivedOrder = 6L,
+                isAvailable = true
+            )
+        )
+        assertEquals(
+            null,
+            com.ndregil.inchat.data.network.XmppConnectionManager.selectBestAvailableResource(offlineOnly)
+        )
+    }
+
+    @Test
+    fun testSanitizeClientFieldC4() {
+        val dirty = "  Gajim\u0000\n\tDesktop\u0007   Edition  "
+        assertEquals("Gajim Desktop Edition", com.ndregil.inchat.data.network.ClientRegistryManager.sanitizeClientField(dirty))
+
+        val tooLong = "A".repeat(120)
+        val sanitized = com.ndregil.inchat.data.network.ClientRegistryManager.sanitizeClientField(tooLong, 64)
+        assertEquals(64, sanitized.length)
+    }
+
+    @Test
+    fun testVersionFallbackChainCacheRetryDiscoRegistryAndConsistencyC3C4() {
+        kotlinx.coroutines.runBlocking {
+            // 1. Cache hit when forceRefresh = false vs bypass when forceRefresh = true
+            val cached = ClientCaps(
+                clientName = "Conversations",
+                version = "2.12.0",
+                os = "Android 14",
+                platform = ClientPlatform.ANDROID,
+                source = com.ndregil.inchat.data.model.ClientCapsSource.VERSION
+            )
+            var iqCalls = 0
+            val resFromCache = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "user@xmpp.today/Conversations.1",
+                forceRefresh = false,
+                existingPresenceCaps = null,
+                fetchCached = { cached },
+                queryVersionIq = {
+                    iqCalls++
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply("Conversations", "2.13.0", "Android 15")
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            )
+            assertTrue(resFromCache.isSuccess)
+            assertEquals("2.12.0", resFromCache.getOrNull()?.version)
+            assertEquals(0, iqCalls)
+
+            var savedFresh: ClientCaps? = null
+            val resForceRefresh = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "user@xmpp.today/Conversations.1",
+                forceRefresh = true,
+                existingPresenceCaps = null,
+                fetchCached = { cached },
+                queryVersionIq = {
+                    iqCalls++
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply("Conversations", "2.13.0", "Android 15")
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, c -> savedFresh = c }
+            )
+            assertTrue(resForceRefresh.isSuccess)
+            assertEquals("2.13.0", resForceRefresh.getOrNull()?.version)
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.VERSION, savedFresh?.source)
+            assertEquals(1, iqCalls)
+
+            // 2. Retry 1x ONLY on timeout (succeeds on 2nd attempt)
+            var timeoutAttempts = 0
+            val timeoutRecovered = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "gajim@xmpp.today/laptop",
+                forceRefresh = true,
+                existingPresenceCaps = null,
+                fetchCached = { null },
+                queryVersionIq = {
+                    timeoutAttempts++
+                    if (timeoutAttempts == 1) {
+                        throw org.jivesoftware.smack.SmackException.NoResponseException.newWith(10_000L, null as org.jivesoftware.smack.filter.StanzaFilter?, false)
+                    }
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply("Gajim", "1.9.1", "Linux")
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            )
+            assertTrue(timeoutRecovered.isSuccess)
+            assertEquals(2, timeoutAttempts)
+            assertEquals("Gajim", timeoutRecovered.getOrNull()?.clientName)
+
+            // 3. Definitive FORBIDDEN must NOT retry, and falls back to DISCO with "Tidak diketahui"
+            var forbiddenAttempts = 0
+            var savedDisco: ClientCaps? = null
+            val discoFallback = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "dino@xmpp.today/pc",
+                forceRefresh = true,
+                existingPresenceCaps = ClientCaps(rawNode = "https://dino.im", ver = "DinoVer123", hash = "sha-1"),
+                fetchCached = { null },
+                queryVersionIq = {
+                    forbiddenAttempts++
+                    throw buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.forbidden)
+                },
+                queryDiscoCaps = { _, _, _, _ ->
+                    ClientCaps(
+                        clientName = "Dino",
+                        platform = ClientPlatform.DESKTOP,
+                        iconResId = com.ndregil.inchat.R.drawable.ic_client_dino,
+                        source = com.ndregil.inchat.data.model.ClientCapsSource.DISCO
+                    )
+                },
+                saveCached = { _, c -> savedDisco = c }
+            )
+            assertEquals(1, forbiddenAttempts)
+            assertTrue(discoFallback.isSuccess)
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.DISCO, discoFallback.getOrNull()?.source)
+            assertEquals("Tidak diketahui", discoFallback.getOrNull()?.version)
+            assertEquals("Tidak diketahui", discoFallback.getOrNull()?.os)
+            assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.FORBIDDEN, discoFallback.getOrNull()?.fallbackErrorReason)
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.DISCO, savedDisco?.source)
+
+            // 4. DISCO failure falls back to presence node REGISTRY; failure without disco/registry is NOT cached
+            val registryFallback = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "user@xmpp.today/home",
+                forceRefresh = true,
+                existingPresenceCaps = ClientCaps.resolveFor("", "user@xmpp.today/home", node = "http://psi-plus.com/caps", ver = "PsiVer12345"),
+                fetchCached = { null },
+                queryVersionIq = { throw buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable) },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            )
+            assertTrue(registryFallback.isSuccess)
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.REGISTRY, registryFallback.getOrNull()?.source)
+            assertEquals("Psi+", registryFallback.getOrNull()?.clientName)
+            assertEquals("Tidak diketahui", registryFallback.getOrNull()?.version)
+
+            var cachedFailure = false
+            val failedResult = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "unknown@xmpp.today/res",
+                forceRefresh = true,
+                existingPresenceCaps = null,
+                fetchCached = { null },
+                queryVersionIq = { throw buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable) },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> cachedFailure = true }
+            )
+            assertTrue(failedResult.isFailure)
+            assertEquals(false, cachedFailure)
+            assertEquals(
+                com.ndregil.inchat.data.model.VersionQueryErrorReason.UNSUPPORTED,
+                (failedResult.exceptionOrNull() as? com.ndregil.inchat.data.model.VersionQueryException)?.reason
+            )
+
+            // 5. C4: Verified node#ver platform/icon preserved when XEP-0092 returns a different client name
+            val spoofedNameRes = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "peer@xmpp.today/gajim",
+                forceRefresh = true,
+                existingPresenceCaps = ClientCaps.resolveFor("", "peer@xmpp.today/gajim", node = "http://gajim.org", ver = "GajimVer1234"),
+                fetchCached = { null },
+                queryVersionIq = {
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply("CustomFork\u0000\n", "1.0", "Linux")
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            )
+            assertTrue(spoofedNameRes.isSuccess)
+            val spoofed = spoofedNameRes.getOrNull()!!
+            assertEquals("CustomFork", spoofed.clientName)
+            assertEquals(ClientPlatform.DESKTOP, spoofed.platform)
+            assertEquals(com.ndregil.inchat.R.drawable.ic_client_gajim, spoofed.iconResId)
+
+            // 6. C4: Business rule & standalone bot token check for XEP-0092 names
+            val nonBotBySubstring = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "user@xmpp.today/res1",
+                forceRefresh = true,
+                existingPresenceCaps = null,
+                fetchCached = { null },
+                queryVersionIq = {
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply("MyBotClient", "1.0", "Linux")
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            ).getOrNull()!!
+            assertTrue(nonBotBySubstring.platform != ClientPlatform.BOT)
+
+            val standaloneBot = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "user@xmpp.today/res2",
+                forceRefresh = true,
+                existingPresenceCaps = null,
+                fetchCached = { null },
+                queryVersionIq = {
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply("Weather Bot", "2.0", "Server")
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            ).getOrNull()!!
+            assertEquals(ClientPlatform.BOT, standaloneBot.platform)
+            assertEquals("Jabber Bot", standaloneBot.clientName)
+
+            val isidaVersion = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "isida@xmpp.today/bot",
+                forceRefresh = true,
+                existingPresenceCaps = null,
+                fetchCached = { null },
+                queryVersionIq = {
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply("Isida bot", "3.0", "Linux")
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            ).getOrNull()!!
+            assertEquals("Isida bot", isidaVersion.clientName)
+            assertEquals(com.ndregil.inchat.R.drawable.ic_client_isida_bot, isidaVersion.iconResId)
+        }
     }
 }

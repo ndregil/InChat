@@ -143,12 +143,21 @@ data class ContactEntity(
 ) {
     fun toModel(): RosterContact {
         val groupList = if (groups.isNotBlank()) groups.split(",").map { it.trim() }.filter { it.isNotBlank() } else emptyList()
-        val caps = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-            name = nickname ?: name.ifBlank { jid.substringBefore("@") },
+        val cached = com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps(
             jid = jid,
-            node = clientCapsNode,
-            ver = clientCapsVer
+            ver = clientCapsVer.takeIf { it.isNotBlank() },
+            node = clientCapsNode.takeIf { it.isNotBlank() }
         )
+        val caps = cached ?: if (clientCapsNode.isNotBlank()) {
+            com.ndregil.inchat.data.model.ClientCaps.resolveFor(
+                name = "",
+                jid = jid,
+                node = clientCapsNode,
+                ver = clientCapsVer
+            )
+        } else {
+            com.ndregil.inchat.data.model.ClientCaps()
+        }
         return RosterContact(
             jid = jid,
             name = name,

@@ -224,7 +224,6 @@ import com.ndregil.inchat.ui.components.OccupantRosterSheet
 import com.ndregil.inchat.ui.components.RoomConfigurationDialog
 import com.ndregil.inchat.ui.components.RoomItemCard
 import com.ndregil.inchat.ui.components.StanzaConsoleSheet
-import com.ndregil.inchat.ui.components.ModernAnimatedEmojiButton
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
@@ -371,6 +370,12 @@ fun MultiRoomMainScreen(
                 viewModel.updateRoomAvatar(room.jid, room.name, it)
             }
         }
+    }
+
+    val profileAvatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        uri?.let { viewModel.updateAvatar(it) }
     }
 
     val roomMessages = remember(messages, themePrefs.showRoomPresenceMessages) {
@@ -551,6 +556,9 @@ fun MultiRoomMainScreen(
                         currentAccount = currentAccount,
                         connectionStatus = connectionStatus,
                         myAvatar = viewModel.myAvatar.collectAsStateWithLifecycle().value,
+                        onUpdateAvatar = {
+                            profileAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
                         myPresence = viewModel.myPresence.collectAsStateWithLifecycle().value,
                         myStatusMessage = viewModel.myStatusMessage.collectAsStateWithLifecycle().value,
                         stories = viewModel.stories.collectAsStateWithLifecycle().value,
@@ -842,9 +850,10 @@ fun MultiRoomMainScreen(
                                                     fontSize = 12.sp,
                                                     color = currentRoomColor
                                                 )
-                                                if (currentRoomAvatar != null && currentRoomAvatar.isNotEmpty()) {
-                                                    coil.compose.AsyncImage(
-                                                        model = currentRoomAvatar,
+                                                val roomBmp = com.ndregil.inchat.ui.components.rememberAvatarBitmap(currentRoomAvatar)
+                                                if (roomBmp != null) {
+                                                    Image(
+                                                        bitmap = roomBmp,
                                                         contentDescription = stringResource(R.string.cd_room_avatar, currentRoom.name),
                                                         modifier = Modifier.fillMaxSize().clip(CircleShape),
                                                         contentScale = ContentScale.Crop
@@ -1527,6 +1536,7 @@ fun MultiRoomMainScreen(
                                                             }
                                                         },
                                                         onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
+                                                        onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
                                                         bubbleTheme = room.bubbleTheme ?: "dregil-theme",
                                                         isDark = isDarkMode,
                                                         themePrefs = themePrefs
@@ -1940,9 +1950,10 @@ fun MultiRoomMainScreen(
                                         ) {
                                             // Avatar & Presence Indicator
                                             Box(contentAlignment = Alignment.BottomEnd) {
-                                                if (roomAvatar != null) {
-                                                    coil.compose.AsyncImage(
-                                                        model = roomAvatar,
+                                                val directBmp = com.ndregil.inchat.ui.components.rememberAvatarBitmap(roomAvatar)
+                                                if (directBmp != null) {
+                                                    Image(
+                                                        bitmap = directBmp,
                                                         contentDescription = null,
                                                         modifier = Modifier
                                                             .size(34.dp)
@@ -2305,6 +2316,7 @@ fun MultiRoomMainScreen(
                                                         }
                                                     },
                                                     onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
+                                                    onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
                                                     bubbleTheme = activeRoom?.bubbleTheme ?: "dregil-theme",
                                                     isDark = isDarkMode,
                                                     themePrefs = themePrefs
@@ -2761,12 +2773,13 @@ fun MultiRoomMainScreen(
                             .clickable { if (avatarBytes != null) showFullPhoto = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (avatarBytes != null) {
-                            coil.compose.AsyncImage(
-                                model = avatarBytes,
+                        val occupantBmp = com.ndregil.inchat.ui.components.rememberAvatarBitmap(avatarBytes)
+                        if (occupantBmp != null) {
+                            Image(
+                                bitmap = occupantBmp,
                                 contentDescription = "${strings.profilePhotoOfPrefix} ${occupant.nickname}",
                                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                contentScale = ContentScale.Crop
                             )
                         } else {
                             Text(
@@ -2843,12 +2856,15 @@ fun MultiRoomMainScreen(
                             .clip(RoundedCornerShape(16.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        coil.compose.AsyncImage(
-                            model = avatarBytes,
-                            contentDescription = strings.vcardPhotoDesc,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = androidx.compose.ui.layout.ContentScale.Fit
-                        )
+                        val fullBmp = com.ndregil.inchat.ui.components.rememberAvatarBitmap(avatarBytes)
+                        if (fullBmp != null) {
+                            Image(
+                                bitmap = fullBmp,
+                                contentDescription = strings.profilePhotoDesc,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
                     }
                 },
                 confirmButton = {
@@ -2881,6 +2897,7 @@ fun MultiRoomMainScreen(
                 activeRoom?.let { viewModel.openAdminPanel(it.jid) }
             },
             onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
+            onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
             onGrantOwnership = { jid -> activeRoom?.let { room -> viewModel.grantOwnership(room.jid, jid) } },
             onGrantAdmin = { jid -> activeRoom?.let { room -> viewModel.grantAdmin(room.jid, jid) } },
             onGrantModerator = { nick -> activeRoom?.let { room -> viewModel.grantModerator(room.jid, nick) } },
@@ -3080,6 +3097,7 @@ fun MultiRoomMainScreen(
             userName = "${occ.nickname} (${occ.jid.ifBlank { strings.mucOccupantLabel }})",
             targetJid = resolvedTargetJid,
             onQuerySoftwareVersion = { jid, onResult -> viewModel.querySoftwareVersion(jid, onResult) },
+            onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, onResult -> viewModel.querySoftwareVersion(jid, forceRefresh, onResult) },
             onDismiss = { selectedCapsOccupant = null }
         )
     }
@@ -4673,20 +4691,25 @@ fun ChatInputBar(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 1. Emoji button (modern animated emoji)
-                            ModernAnimatedEmojiButton(
-                                isEmojiActive = showEmojiKeyboard,
+                            // 1. Emoji button
+                            IconButton(
                                 onClick = {
                                     if (!showEmojiKeyboard) {
                                         keyboardController?.hide()
                                     }
                                     showEmojiKeyboard = !showEmojiKeyboard
                                 },
-                                modifier = Modifier.size(44.dp),
-                                iconSize = 24.dp,
-                                testTag = "btn_toggle_emoji",
-                                contentDescription = stringResource(R.string.cd_emoji)
-                            )
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("btn_toggle_emoji")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SentimentSatisfied,
+                                    contentDescription = stringResource(R.string.cd_emoji),
+                                    tint = if (showEmojiKeyboard) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
 
                             // 2. Text Input
                             val inputFontSizeSp = LocalThemePreferences.current.messageFontSizeSp

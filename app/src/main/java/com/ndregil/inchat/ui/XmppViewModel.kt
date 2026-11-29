@@ -1372,8 +1372,16 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun querySoftwareVersion(targetJid: String, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) {
+        querySoftwareVersion(targetJid, false, onResult)
+    }
+
+    fun querySoftwareVersion(
+        targetJid: String,
+        forceRefresh: Boolean,
+        onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit
+    ) {
         viewModelScope.launch {
-            val result = repository.querySoftwareVersion(targetJid)
+            val result = repository.querySoftwareVersion(targetJid, forceRefresh)
             onResult(result)
         }
     }
@@ -1819,10 +1827,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                         android.media.ExifInterface.ORIENTATION_NORMAL
                     }
 
-                    val inputStream = app.contentResolver.openInputStream(uri)
-                    val rawBitmap = BitmapFactory.decodeStream(inputStream)
-                    inputStream?.close()
-
+                    val rawBytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (rawBytes == null || rawBytes.isEmpty()) {
+                        return@withContext "Gagal membaca gambar dari galeri."
+                    }
+                    val rawBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
                     if (rawBitmap == null) {
                         return@withContext "Gagal membaca gambar dari galeri."
                     }
@@ -1864,8 +1873,13 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     )
 
                     val byteArrayOutputStream = ByteArrayOutputStream()
-                    scaledBitmap.compress(Bitmap.CompressFormat.PNG, 90, byteArrayOutputStream)
-                    val bytes = byteArrayOutputStream.toByteArray()
+                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, byteArrayOutputStream)
+                    var bytes = byteArrayOutputStream.toByteArray()
+                    if (bytes.size > 40_000) {
+                        byteArrayOutputStream.reset()
+                        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, byteArrayOutputStream)
+                        bytes = byteArrayOutputStream.toByteArray()
+                    }
 
                     if (scaledBitmap != decodedBitmap) {
                         scaledBitmap.recycle()
@@ -1897,10 +1911,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val statusMsg = withContext(Dispatchers.IO) {
                 try {
                     val app = getApplication<Application>()
-                    val inputStream = app.contentResolver.openInputStream(uri)
-                    val originalBitmap = BitmapFactory.decodeStream(inputStream)
-                    inputStream?.close()
-
+                    val rawBytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (rawBytes == null || rawBytes.isEmpty()) {
+                        return@withContext "Gagal membaca gambar dari galeri."
+                    }
+                    val originalBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
                     if (originalBitmap == null) {
                         return@withContext "Gagal membaca gambar dari galeri."
                     }
@@ -1924,8 +1939,13 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     )
 
                     val byteArrayOutputStream = ByteArrayOutputStream()
-                    scaledBitmap.compress(Bitmap.CompressFormat.PNG, 90, byteArrayOutputStream)
-                    val bytes = byteArrayOutputStream.toByteArray()
+                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, byteArrayOutputStream)
+                    var bytes = byteArrayOutputStream.toByteArray()
+                    if (bytes.size > 40_000) {
+                        byteArrayOutputStream.reset()
+                        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, byteArrayOutputStream)
+                        bytes = byteArrayOutputStream.toByteArray()
+                    }
 
                     if (scaledBitmap != originalBitmap) {
                         scaledBitmap.recycle()

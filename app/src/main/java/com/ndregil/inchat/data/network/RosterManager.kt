@@ -112,9 +112,12 @@ class RosterManager(
         coroutineScope.launch {
             avatarManager.avatarUpdates.collect { updatedJid ->
                 if (_contacts.value.isEmpty()) return@collect
-                if (updatedJid.isNotBlank()) {
-                    val newAvatar = avatarManager.getAvatar(updatedJid)
-                    if (newAvatar != null) {
+                when {
+                    updatedJid == "cleared" -> {
+                        _contacts.update { list -> list.map { it.copy(avatar = null) } }
+                    }
+                    updatedJid.isNotBlank() && updatedJid != "preloaded" && updatedJid != "connection_ready" && updatedJid != "own_avatar_updated" -> {
+                        val newAvatar = avatarManager.getCachedAvatarOnly(updatedJid)
                         _contacts.update { list ->
                             list.map { contact ->
                                 if (contact.jid.equals(updatedJid, ignoreCase = true)) {
@@ -123,8 +126,9 @@ class RosterManager(
                             }
                         }
                     }
-                } else if (activeRoster?.isLoaded == true) {
-                    refreshContactsFromRoster()
+                    activeRoster?.isLoaded == true -> {
+                        refreshContactsFromRoster()
+                    }
                 }
             }
         }
@@ -226,38 +230,70 @@ class RosterManager(
             val statusMsg = aggregatedPresence.status ?: ""
 
             // XEP-0115: Entity Capabilities (extracted from stanza)
-            val extractedCaps = ClientRegistryManager.extractCapsFromPresence(presence)
+            val extractedCaps = ClientRegistryManager.extractCapsTripleFromPresence(presence)
+            val nodeStr = extractedCaps?.first ?: ""
+            val verStr = extractedCaps?.second ?: ""
+            val hashStr = extractedCaps?.third ?: "sha-1"
+
+            if (extractedCaps != null) {
+                ClientRegistryManager.invalidateJidIfCapsChanged(fullJid, nodeStr, verStr)
+                ClientRegistryManager.invalidateJidIfCapsChanged(fromJid, nodeStr, verStr)
+            }
 
             // XEP-0172: User Nickname
             val extractedNick = extractNickname(presence)
 
             val existing = _contacts.value.find { it.jid.equals(fromJid, ignoreCase = true) }
 
-            val contactName = existing?.name ?: extractedNick ?: ""
+            val effectiveNode = nodeStr.ifBlank { existing?.clientCaps?.rawNode ?: "" }
+            val effectiveVer = verStr.ifBlank { existing?.clientCaps?.ver ?: "" }
+            val effectiveHash = if (extractedCaps != null) hashStr else (existing?.clientCaps?.hash ?: "sha-1")
+
             var contactCaps = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                name = contactName,
+                name = "",
                 jid = fullJid,
-                node = extractedCaps?.first ?: existing?.clientCaps?.rawNode ?: "",
-                ver = extractedCaps?.second ?: existing?.clientCaps?.ver ?: ""
+                node = effectiveNode,
+                ver = effectiveVer,
+                hash = effectiveHash
             )
-            if (contactCaps.iconResId == null && presence.from != null) {
+            if (!contactCaps.hasClientInfo() && presence.from != null) {
                 try {
                     val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presence.from)
-                    val identityName = discoInfo?.identities?.firstOrNull { !it.name.isNullOrBlank() }?.name
-                    if (!identityName.isNullOrBlank()) {
-                        val resolvedFromDisco = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                            name = identityName,
-                            jid = fullJid,
-                            node = if (ClientRegistryManager.isInChatExact(identityName)) "http://ndregil.inchat" else (extractedCaps?.first ?: ""),
-                            ver = extractedCaps?.second ?: ""
-                        )
-                        if (resolvedFromDisco.iconResId != null) {
-                            contactCaps = resolvedFromDisco
-                        }
+                    val resolvedFromDisco = ClientRegistryManager.fromDiscoverInfo(
+                        discoInfo = discoInfo,
+                        node = effectiveNode,
+                        ver = effectiveVer,
+                        hash = effectiveHash,
+                        jid = fullJid
+                    )
+                    if (resolvedFromDisco != null && resolvedFromDisco.hasClientInfo()) {
+                        contactCaps = resolvedFromDisco
                     }
                 } catch (_: Exception) {}
             }
-            if (contactCaps.isIdentified()) {
+            if (!contactCaps.hasClientInfo() && extractedCaps != null && nodeStr.isNotBlank()) {
+                coroutineScope.launch {
+                    val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
+                        connection = connectionManager.getRawConnection(),
+                        targetFullJid = fullJid,
+                        node = nodeStr,
+                        ver = verStr,
+                        hash = hashStr
+                    )
+                    if (discoResolved != null && discoResolved.hasClientInfo()) {
+                        ClientRegistryManager.putCachedCaps(fullJid, discoResolved)
+                        ClientRegistryManager.putCachedCaps(fromJid, discoResolved)
+                        _contacts.update { list ->
+                            list.map { contact ->
+                                if (contact.jid.equals(fromJid, ignoreCase = true)) {
+                                    contact.copy(clientCaps = discoResolved)
+                                } else contact
+                            }
+                        }
+                    }
+                }
+            }
+            if (contactCaps.hasClientInfo()) {
                 ClientRegistryManager.putCachedCaps(fullJid, contactCaps)
                 ClientRegistryManager.putCachedCaps(fromJid, contactCaps)
             }
@@ -265,7 +301,7 @@ class RosterManager(
             Log.d(TAG, "Presence changed for $fromJid: $userPresence ($statusMsg), nick: $extractedNick, caps: ${contactCaps.clientName}")
 
             val prevPending = pendingPresences[bareKey]
-            val mergedCaps = if (extractedCaps != null || contactCaps.isIdentified()) {
+            val mergedCaps = if (extractedCaps != null || contactCaps.hasClientInfo()) {
                 contactCaps
             } else {
                 prevPending?.clientCaps ?: contactCaps
@@ -954,37 +990,69 @@ class RosterManager(
             val groupNames = entry.groups.map { it.name }
 
             // XEP-0115 Entity Capabilities
-            val extractedCaps = ClientRegistryManager.extractCapsFromPresence(presence)
+            val extractedCaps = ClientRegistryManager.extractCapsTripleFromPresence(presence)
+            val nodeStr = extractedCaps?.first ?: ""
+            val verStr = extractedCaps?.second ?: ""
+            val hashStr = extractedCaps?.third ?: "sha-1"
+            val fullFrom = presence.from?.toString() ?: jidString
+
+            if (extractedCaps != null) {
+                ClientRegistryManager.invalidateJidIfCapsChanged(fullFrom, nodeStr, verStr)
+                ClientRegistryManager.invalidateJidIfCapsChanged(jidString, nodeStr, verStr)
+            }
 
             // XEP-0172 User Nickname
             val nickFromPresence = extractNickname(presence) ?: existing?.nickname
 
-            val effectiveName = nickFromPresence ?: entry.name ?: existing?.name ?: jidString.substringBefore("@")
+            val effectiveNode = nodeStr.ifBlank { existing?.clientCaps?.rawNode ?: "" }
+            val effectiveVer = verStr.ifBlank { existing?.clientCaps?.ver ?: "" }
+            val effectiveHash = if (extractedCaps != null) hashStr else (existing?.clientCaps?.hash ?: "sha-1")
 
             var contactCaps = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                name = effectiveName,
-                jid = presence.from?.toString() ?: jidString,
-                node = extractedCaps?.first ?: existing?.clientCaps?.rawNode ?: "",
-                ver = extractedCaps?.second ?: existing?.clientCaps?.ver ?: ""
+                name = "",
+                jid = fullFrom,
+                node = effectiveNode,
+                ver = effectiveVer,
+                hash = effectiveHash
             )
-            if (contactCaps.iconResId == null && presence.from != null) {
+            if (!contactCaps.hasClientInfo() && presence.from != null) {
                 try {
                     val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presence.from)
-                    val identityName = discoInfo?.identities?.firstOrNull { !it.name.isNullOrBlank() }?.name
-                    if (!identityName.isNullOrBlank()) {
-                        val resolvedFromDisco = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                            name = identityName,
-                            jid = presence.from?.toString() ?: jidString,
-                            node = if (ClientRegistryManager.isInChatExact(identityName)) "http://ndregil.inchat" else (extractedCaps?.first ?: ""),
-                            ver = extractedCaps?.second ?: ""
-                        )
-                        if (resolvedFromDisco.iconResId != null) {
-                            contactCaps = resolvedFromDisco
-                        }
+                    val resolvedFromDisco = ClientRegistryManager.fromDiscoverInfo(
+                        discoInfo = discoInfo,
+                        node = effectiveNode,
+                        ver = effectiveVer,
+                        hash = effectiveHash,
+                        jid = fullFrom
+                    )
+                    if (resolvedFromDisco != null && resolvedFromDisco.hasClientInfo()) {
+                        contactCaps = resolvedFromDisco
                     }
                 } catch (_: Exception) {}
             }
-            if (contactCaps.isIdentified()) {
+            if (!contactCaps.hasClientInfo() && extractedCaps != null && nodeStr.isNotBlank()) {
+                coroutineScope.launch {
+                    val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
+                        connection = connectionManager.getRawConnection(),
+                        targetFullJid = fullFrom,
+                        node = nodeStr,
+                        ver = verStr,
+                        hash = hashStr
+                    )
+                    if (discoResolved != null && discoResolved.hasClientInfo()) {
+                        ClientRegistryManager.putCachedCaps(fullFrom, discoResolved)
+                        ClientRegistryManager.putCachedCaps(jidString, discoResolved)
+                        _contacts.update { list ->
+                            list.map { contact ->
+                                if (contact.jid.equals(jidString, ignoreCase = true)) {
+                                    contact.copy(clientCaps = discoResolved)
+                                } else contact
+                            }
+                        }
+                    }
+                }
+            }
+            if (contactCaps.hasClientInfo()) {
                 presence.from?.toString()?.let { ClientRegistryManager.putCachedCaps(it, contactCaps) }
                 ClientRegistryManager.putCachedCaps(jidString, contactCaps)
             }
@@ -1003,7 +1071,7 @@ class RosterManager(
                 isPendingApproval = entry.isSubscriptionPending ||
                     entry.type == org.jivesoftware.smack.roster.packet.RosterPacket.ItemType.none ||
                     entry.type == org.jivesoftware.smack.roster.packet.RosterPacket.ItemType.from,
-                avatar = avatarManager.getAvatar(jidString) ?: existing?.avatar,
+                avatar = avatarManager.getAvatar(jidString),
                 clientCaps = contactCaps,
                 pepActivity = existing?.pepActivity,
                 pepMood = existing?.pepMood,

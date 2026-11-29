@@ -109,6 +109,7 @@ fun OccupantRosterSheet(
     onMentionClick: (RoomOccupant) -> Unit,
     onOpenAdminPanel: () -> Unit,
     onQuerySoftwareVersion: ((targetJid: String, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
+    onQuerySoftwareVersionWithRefresh: ((targetJid: String, forceRefresh: Boolean, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onGrantOwnership: ((targetJid: String) -> Unit)? = null,
     onGrantAdmin: ((targetJid: String) -> Unit)? = null,
     onGrantModerator: ((targetNickname: String) -> Unit)? = null,
@@ -406,6 +407,7 @@ fun OccupantRosterSheet(
             userName = "${occupant.nickname} (${occupant.jid.ifBlank { strings.mucOccupantLabel }})",
             targetJid = resolvedTargetJid,
             onQuerySoftwareVersion = onQuerySoftwareVersion,
+            onQuerySoftwareVersionWithRefresh = onQuerySoftwareVersionWithRefresh,
             onDismiss = { selectedCapsOccupant = null }
         )
     }

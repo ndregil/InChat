@@ -717,6 +717,7 @@ fun RosterContactsScreen(
             userName = "${contact.displayName} (${contact.jid})",
             targetJid = contact.jid,
             onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
+            onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
             onDismiss = { selectedCapsContact = null }
         )
     }
@@ -886,9 +887,10 @@ fun RosterContactListItem(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (contact.avatar != null) {
-                            AsyncImage(
-                                model = contact.avatar,
+                        val contactBmp = com.ndregil.inchat.ui.components.rememberAvatarBitmap(contact.avatar)
+                        if (contactBmp != null) {
+                            Image(
+                                bitmap = contactBmp,
                                 contentDescription = "Avatar ${contact.displayName}",
                                 modifier = Modifier.fillMaxSize().clip(CircleShape),
                                 contentScale = ContentScale.Crop

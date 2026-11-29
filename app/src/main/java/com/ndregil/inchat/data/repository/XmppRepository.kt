@@ -9,6 +9,7 @@ import com.ndregil.inchat.data.local.entity.MessageEntity
 import com.ndregil.inchat.data.local.entity.RoomConfigEntity
 import com.ndregil.inchat.data.local.entity.RoomEntity
 import com.ndregil.inchat.data.model.CallInfo
+import com.ndregil.inchat.data.model.ConnectionErrorType
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.DeliveryStatus
 import com.ndregil.inchat.data.model.DiscoveredRoom
@@ -27,6 +28,7 @@ import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.data.network.XmppAvatarManager
 import com.ndregil.inchat.data.network.HttpFileUploadManager
 import com.ndregil.inchat.data.network.JingleCallManager
+import com.ndregil.inchat.data.network.ClientRegistryManager
 import com.ndregil.inchat.data.network.MultiUserChatManager
 import com.ndregil.inchat.ui.i18n.getAppStrings
 import com.ndregil.inchat.data.network.RosterManager
@@ -255,6 +257,7 @@ class XmppRepository(
 
     val connectionStatus: StateFlow<ConnectionStatus> = smackConnectionManager.connectionStatus
     val connectionError: StateFlow<String?> = smackConnectionManager.lastError
+    val connectionErrorType: StateFlow<ConnectionErrorType?> = smackConnectionManager.lastErrorType
     private val _currentAccount = MutableStateFlow(XmppAccount())
     val currentAccount: StateFlow<XmppAccount> = _currentAccount.asStateFlow()
     val stanzaLogs: StateFlow<List<StanzaLog>> = smackConnectionManager.stanzaLogs
@@ -299,6 +302,18 @@ class XmppRepository(
     val connectionService = XmppConnectionService(context, this, scope)
 
     init {
+        ClientRegistryManager.attachCapabilityDao(database.clientCapabilityDao(), scope)
+        smackAvatarManager.mucDomainResolver = { bare ->
+            val clean = bare.trim().lowercase()
+            roomGroupChatCache[clean] == true || smackMucManager.isRoomInActiveMucs(clean)
+        }
+        smackConnectionManager.onOwnAvatarHashUpdated = {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    smackMucManager.updatePresenceInRooms(_userPresence.value, _userStatusMessage.value)
+                } catch (_: Exception) {}
+            }
+        }
         connectionService.start()
         smackConnectionManager.onBeforeConnectPrepared = { conn ->
             omemoEncryptionManager.prepareForConnection(conn)
@@ -877,10 +892,10 @@ class XmppRepository(
                 return@withLock
             }
 
-            // Do not auto-reconnect if last failure was an authentication error (wrong password/not-authorized)
-            val currentError = smackConnectionManager.lastError.value
-            if (currentError != null && currentError.contains("Autentikasi gagal", ignoreCase = true)) {
-                Log.w("XmppRepository", "Skipping background reconnect because authentication credentials failed: $currentError")
+            // Do not auto-reconnect if last failure was a definitive authentication failure
+            val currentErrorType = smackConnectionManager.lastErrorType.value
+            if (currentErrorType == ConnectionErrorType.AUTH_FAILED) {
+                Log.w("XmppRepository", "Skipping background reconnect because authentication failed (type=$currentErrorType): ${smackConnectionManager.lastError.value}")
                 return@withLock
             }
 
@@ -974,7 +989,14 @@ class XmppRepository(
             list.map { entity ->
                 val model = entity.toModel()
                 val avatarJid = if (model.isMine && myJid.isNotBlank()) myJid else model.senderJid
-                model.copy(avatarKey = avatarJid)
+                val enrichedCaps = if (!model.senderClientCaps.hasClientInfo()) {
+                    ClientRegistryManager.getCachedCaps(avatarJid)
+                        ?: ClientRegistryManager.getCachedCaps(model.senderJid)
+                        ?: model.senderClientCaps
+                } else {
+                    model.senderClientCaps
+                }
+                model.copy(avatarKey = avatarJid, senderClientCaps = enrichedCaps)
             }
         }.flowOn(Dispatchers.IO)
     }
@@ -1053,11 +1075,14 @@ class XmppRepository(
     }
 
     suspend fun connect(account: XmppAccount, password: String = "") = connectionMutex.withLock {
-        // If there is an active authentication error and no NEW password was provided in this call, abort to prevent infinite loop
-        val lastErr = smackConnectionManager.lastError.value
-        if (lastErr != null && lastErr.contains("Autentikasi gagal", ignoreCase = true) && password.isBlank()) {
-            Log.w("XmppRepository", "Aborting connection attempt: authentication previously failed and no new password provided.")
+        // If there is an active AUTH_FAILED error and no NEW password was provided in this call, abort to prevent infinite loop
+        val currentErrorType = smackConnectionManager.lastErrorType.value
+        if (currentErrorType == ConnectionErrorType.AUTH_FAILED && password.isBlank()) {
+            Log.w("XmppRepository", "Aborting connection attempt: authentication previously failed (AUTH_FAILED) and no new password provided.")
             return@withLock
+        }
+        if (password.isNotBlank()) {
+            smackConnectionManager.clearLastError()
         }
 
         val cleanDomain = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeDomain(account.domain)
@@ -1092,6 +1117,7 @@ class XmppRepository(
             database.storyDao().clearAllStories()
             database.avatarDao().clearAllAvatars()
             smackAvatarManager.clearCache(clearDatabase = false)
+            ClientRegistryManager.clearAll(clearDatabase = true)
             database.accountDao().clearAccounts()
             smackMucManager.clearServerBookmarks()
         }
@@ -1122,8 +1148,9 @@ class XmppRepository(
 
         if (smackResult.isFailure) {
             val err = smackResult.exceptionOrNull()
-            if (err is org.jivesoftware.smack.sasl.SASLErrorException || (err?.localizedMessage?.contains("not-authorized", ignoreCase = true) == true)) {
-                // Clear invalid saved password in database so background checks won't auto-retry with bad password
+            if (XmppConnectionManager.shouldDeleteSavedPassword(err)) {
+                // Clear invalid saved password in database ONLY for definitive SASL credential failures
+                Log.w("XmppRepository", "Clearing saved password after definitive SASL credential failure.")
                 database.accountDao().saveAccount(sanitizedAccount.toEntity(""))
             }
         }
@@ -1381,6 +1408,7 @@ class XmppRepository(
         database.storyDao().clearAllStories()
         database.avatarDao().clearAllAvatars()
         smackAvatarManager.clearCache(clearDatabase = false)
+        ClientRegistryManager.clearAll(clearDatabase = true)
         smackMucManager.clearServerBookmarks()
         roomGroupChatCache.clear()
         roomConfigGroupChatCache.clear()
@@ -1418,6 +1446,7 @@ class XmppRepository(
         database.storyDao().clearAllStories()
         database.avatarDao().clearAllAvatars()
         smackAvatarManager.clearCache(clearDatabase = false)
+        ClientRegistryManager.clearAll(clearDatabase = true)
         smackMucManager.clearServerBookmarks()
         roomGroupChatCache.clear()
         roomConfigGroupChatCache.clear()
@@ -1627,7 +1656,8 @@ class XmppRepository(
                                 senderJid = fromStr,
                                 avatarKey = fromStr,
                                 senderClientCaps = contactMatch?.clientCaps
-                                    ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor(fallbackNick, fromStr),
+                                    ?: ClientRegistryManager.getCachedCaps(fromStr)
+                                    ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", fromStr),
                                 body = "",
                                 timestamp = org.jivesoftware.smackx.delay.DelayInformationManager.getDelayInformation(message)?.stamp?.time
                                     ?: System.currentTimeMillis(),
@@ -1812,7 +1842,9 @@ class XmppRepository(
                             senderNickname = senderNick,
                             senderJid = fromStr,
                             avatarKey = fromStr,
-                            senderClientCaps = cachedCaps ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor(senderNick, fromStr),
+                            senderClientCaps = cachedCaps
+                                ?: ClientRegistryManager.getCachedCaps(fromStr)
+                                ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", fromStr),
                             body = bodyText,
                             timestamp = stanzaTimestamp,
                             isMine = false,
@@ -1877,7 +1909,9 @@ class XmppRepository(
                         senderNickname = senderNick,
                         senderJid = if (isSentByMe) myJid else fromStr,
                         avatarKey = if (isSentByMe) myJid else fromStr,
-                        senderClientCaps = cachedCaps ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor(senderNick, if (isSentByMe) myJid else fromStr),
+                        senderClientCaps = cachedCaps
+                            ?: ClientRegistryManager.getCachedCaps(if (isSentByMe) myJid else fromStr)
+                            ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", if (isSentByMe) myJid else fromStr),
                         body = bodyText,
                         timestamp = stanzaTimestamp,
                         isMine = isSentByMe,
@@ -1979,7 +2013,7 @@ class XmppRepository(
                 (!storedRoomNick.isNullOrBlank() && msg.senderNickname.equals(storedRoomNick, ignoreCase = true))
 
             // Enhanced Client Caps Resolution: Try global cache if not identified or is placeholder
-            val withCaps = if (msg.senderClientCaps.iconResId == null) {
+            val withCaps = if (!msg.senderClientCaps.hasClientInfo()) {
                 val cached = com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps(msg.senderJid)
                 if (cached != null) msg.copy(senderClientCaps = cached) else msg
             } else msg
@@ -3947,7 +3981,48 @@ class XmppRepository(
     }
 
     suspend fun querySoftwareVersion(targetJid: String): Result<com.ndregil.inchat.data.model.ClientCaps> {
-        return smackConnectionManager.querySoftwareVersion(targetJid)
+        return querySoftwareVersion(targetJid, false)
+    }
+
+    suspend fun querySoftwareVersion(
+        targetJid: String,
+        forceRefresh: Boolean
+    ): Result<com.ndregil.inchat.data.model.ClientCaps> {
+        val cleanTarget = targetJid.trim()
+        val primary = smackConnectionManager.querySoftwareVersion(cleanTarget, forceRefresh)
+
+        val primaryCaps = primary.getOrNull()
+        val primaryErr = primary.exceptionOrNull() as? com.ndregil.inchat.data.model.VersionQueryException
+        val shouldTryNonAnonMucAlt = cleanTarget.contains("/") &&
+            primaryErr?.reason != com.ndregil.inchat.data.model.VersionQueryErrorReason.DISCONNECTED &&
+            primaryErr?.reason != com.ndregil.inchat.data.model.VersionQueryErrorReason.INVALID_JID &&
+            (primary.isFailure || primaryCaps?.source != com.ndregil.inchat.data.model.ClientCapsSource.VERSION)
+
+        if (shouldTryNonAnonMucAlt) {
+            val roomBare = cleanTarget.substringBefore("/")
+            val targetNick = cleanTarget.substringAfter("/")
+            val occupants = smackMucManager.getOccupants(roomBare)
+            val matchedOccupant = occupants.firstOrNull { occ ->
+                occ.fullJid.equals(cleanTarget, ignoreCase = true) ||
+                    occ.nickname == targetNick
+            } ?: occupants.firstOrNull { occ ->
+                occ.nickname.equals(targetNick, ignoreCase = true)
+            }
+            val realFullJid = matchedOccupant?.jid?.trim().orEmpty()
+            if (realFullJid.contains("@") &&
+                realFullJid.contains("/") &&
+                !realFullJid.equals(cleanTarget, ignoreCase = true) &&
+                !realFullJid.startsWith("$roomBare/", ignoreCase = true)
+            ) {
+                val alt = smackConnectionManager.querySoftwareVersion(realFullJid, forceRefresh)
+                val altCaps = alt.getOrNull()
+                if (alt.isSuccess && (primary.isFailure || altCaps?.source == com.ndregil.inchat.data.model.ClientCapsSource.VERSION)) {
+                    return alt
+                }
+            }
+        }
+
+        return primary
     }
 
     suspend fun loadVCard(targetJid: String): org.jivesoftware.smackx.vcardtemp.packet.VCard? {

@@ -2,16 +2,23 @@ package com.ndregil.inchat.data.network
 
 import android.os.Build
 import android.util.Log
+import com.ndregil.inchat.data.model.ClientCaps
+import com.ndregil.inchat.data.model.ClientCapsSource
+import com.ndregil.inchat.data.model.ClientPlatform
+import com.ndregil.inchat.data.model.ConnectionErrorType
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.StanzaDirection
 import com.ndregil.inchat.data.model.StanzaLog
 import com.ndregil.inchat.data.model.UserPresence
+import com.ndregil.inchat.data.model.VersionQueryErrorReason
+import com.ndregil.inchat.data.model.VersionQueryException
 import com.ndregil.inchat.data.model.XmppAccount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jivesoftware.smack.ConnectionConfiguration
 import org.jivesoftware.smack.ConnectionListener
 import org.jivesoftware.smack.ReconnectionManager
@@ -25,9 +32,12 @@ import org.jivesoftware.smack.packet.Presence
 import org.jivesoftware.smack.packet.PresenceBuilder
 import org.jivesoftware.smack.packet.StanzaError
 import org.jivesoftware.smack.packet.XmlEnvironment
+import org.jivesoftware.smack.sasl.SASLError
 import org.jivesoftware.smack.sasl.SASLErrorException
 import org.jivesoftware.smack.tcp.XMPPTCPConnection
 import org.jivesoftware.smack.tcp.XMPPTCPConnectionConfiguration
+import org.jivesoftware.smackx.caps.EntityCapsManager
+import org.jivesoftware.smackx.disco.packet.DiscoverInfo
 import org.jivesoftware.smackx.iqregister.packet.Registration
 import org.jivesoftware.smackx.iqversion.VersionManager
 import org.jivesoftware.smackx.iqversion.packet.Version
@@ -37,6 +47,8 @@ import org.jxmpp.jid.impl.JidCreate
 import org.jxmpp.jid.parts.Resourcepart
 import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Credentials model for XMPP authentication and server connection.
@@ -154,6 +166,698 @@ class XmppConnectionManager(
         private const val TAG = "XmppConnectionManager"
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 30000
         private const val DEFAULT_PING_INTERVAL_SECONDS = 45
+        private const val VERSION_IQ_TIMEOUT_MS = 10_000L
+        private const val DISCO_IQ_TIMEOUT_MS = 8_000L
+        private const val DIRECT_TLS_SRV_TIMEOUT_MS = 5_000L
+
+        internal data class SrvCandidate(
+            val targetHost: String,
+            val port: Int,
+            val priority: Int,
+            val weight: Int
+        )
+
+        internal fun selectDirectTlsTarget(
+            cleanDomain: String,
+            srvRecords: List<SrvCandidate>,
+            defaultPort: Int = 5223
+        ): Pair<String, Int> {
+            val best = srvRecords
+                .asSequence()
+                .map { it.copy(targetHost = it.targetHost.trim().trimEnd('.')) }
+                .filter { it.targetHost.isNotBlank() && it.targetHost != "." && it.port > 0 }
+                .sortedWith(compareBy<SrvCandidate> { it.priority }.thenByDescending { it.weight })
+                .firstOrNull()
+            return if (best != null) {
+                best.targetHost to best.port
+            } else {
+                cleanDomain to defaultPort
+            }
+        }
+
+        internal suspend fun resolveDirectTlsTarget(
+            cleanDomain: String,
+            defaultPort: Int = 5223,
+            timeoutMs: Long = DIRECT_TLS_SRV_TIMEOUT_MS,
+            lookupSrv: suspend (String) -> List<SrvCandidate> = { queryName ->
+                val result = org.minidns.hla.ResolverApi.INSTANCE.resolve(
+                    queryName,
+                    org.minidns.record.SRV::class.java
+                )
+                if (result.wasSuccessful()) {
+                    result.answersOrEmptySet
+                        .filter { it.isServiceAvailable }
+                        .map { srv ->
+                            SrvCandidate(
+                                targetHost = srv.target?.ace ?: "",
+                                port = srv.port,
+                                priority = srv.priority,
+                                weight = srv.weight
+                            )
+                        }
+                } else {
+                    emptyList()
+                }
+            }
+        ): Pair<String, Int> = withContext(Dispatchers.IO) {
+            val queryName = "_xmpps-client._tcp.$cleanDomain"
+            val candidates = try {
+                withTimeoutOrNull(timeoutMs) {
+                    lookupSrv(queryName)
+                } ?: emptyList()
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "SRV lookup $queryName gagal: ${e.message}")
+                emptyList()
+            }
+            val selected = selectDirectTlsTarget(cleanDomain, candidates, defaultPort)
+            Log.d(TAG, "Direct TLS target untuk $cleanDomain -> ${selected.first}:${selected.second} (kandidat SRV=${candidates.size})")
+            selected
+        }
+
+        internal fun resolveSupportedTlsProtocols(supported: Array<String>? = null): Array<String> {
+            val available = supported?.toSet() ?: try {
+                val ctx = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, null, null) }
+                ctx.supportedSSLParameters.protocols?.toSet() ?: emptySet()
+            } catch (_: Exception) {
+                emptySet()
+            }
+            val preferred = listOf("TLSv1.3", "TLSv1.2").filter { available.contains(it) }
+            return preferred.toTypedArray()
+        }
+
+        internal fun isTlsCertificateException(throwable: Throwable?): Boolean {
+            var curr: Throwable? = throwable
+            var depth = 0
+            while (curr != null && depth < 24) {
+                if (curr is SASLErrorException) {
+                    return false
+                }
+                if (curr is javax.net.ssl.SSLPeerUnverifiedException ||
+                    curr is java.security.cert.CertificateException ||
+                    curr is java.security.cert.CertPathValidatorException ||
+                    curr is java.security.cert.CertPathBuilderException
+                ) {
+                    return true
+                }
+                val msg = curr.message?.lowercase(Locale.ROOT) ?: ""
+                if (msg.contains("certpath") ||
+                    msg.contains("trust anchor") ||
+                    msg.contains("pkix") ||
+                    msg.contains("certificateexpired") ||
+                    msg.contains("certificate not yet valid") ||
+                    msg.contains("unacceptable certificate") ||
+                    msg.contains("chain validation") ||
+                    msg.contains("self-signed") ||
+                    msg.contains("hostname") ||
+                    msg.contains("not verified") ||
+                    ((curr is javax.net.ssl.SSLException || msg.contains("cert")) && msg.contains("expired")) ||
+                    (curr is javax.net.ssl.SSLException && msg.contains("certificate"))
+                ) {
+                    return true
+                }
+                curr = curr.cause
+                depth++
+            }
+            return false
+        }
+
+        internal fun isTransientSocketDisconnect(throwable: Throwable?): Boolean {
+            if (throwable == null) return false
+            if (isTlsCertificateException(throwable)) return false
+
+            var curr: Throwable? = throwable
+            var depth = 0
+            while (curr != null && depth < 24) {
+                if (curr is SmackException.SecurityRequiredByServerException ||
+                    curr is SmackException.SecurityRequiredByClientException ||
+                    curr is SASLErrorException
+                ) {
+                    return false
+                }
+                curr = curr.cause
+                depth++
+            }
+
+            curr = throwable
+            depth = 0
+            while (curr != null && depth < 24) {
+                if (curr is java.net.SocketException ||
+                    curr is java.net.SocketTimeoutException ||
+                    curr is java.io.EOFException ||
+                    curr is java.net.UnknownHostException ||
+                    curr is java.net.NoRouteToHostException
+                ) {
+                    return true
+                }
+                val msg = curr.message?.lowercase(Locale.ROOT) ?: ""
+                val isTransientSslMsg = curr is javax.net.ssl.SSLException && (
+                    msg.contains("connection closed by peer") ||
+                        msg.contains("ssl handshake aborted") ||
+                        msg.contains("handshake aborted") ||
+                        msg.contains("software caused connection abort") ||
+                        msg.contains("connection reset") ||
+                        msg.contains("unexpected end of stream") ||
+                        msg.contains("broken pipe") ||
+                        msg.contains("socket closed") ||
+                        msg.contains("read error") ||
+                        msg.contains("write error") ||
+                        msg.contains("i/o error") ||
+                        msg.contains("timed out")
+                    )
+                if (isTransientSslMsg ||
+                    msg.contains("software caused connection abort") ||
+                    msg.contains("connection reset") ||
+                    msg.contains("broken pipe") ||
+                    msg.contains("socket closed") ||
+                    msg.contains("read error") ||
+                    msg.contains("timed out") ||
+                    msg.contains("network is unreachable") ||
+                    msg.contains("enetunreach") ||
+                    msg.contains("ehostunreach") ||
+                    msg.contains("no route to host") ||
+                    msg.contains("multipleioexception") ||
+                    msg.contains("dns lookup exception") ||
+                    msg.contains("could not lookup the following endpoints") ||
+                    msg.contains("connection closed by peer") ||
+                    msg.contains("ssl handshake aborted") ||
+                    msg.contains("unexpected end of stream")
+                ) {
+                    return true
+                }
+                curr = curr.cause
+                depth++
+            }
+            return false
+        }
+
+        internal data class ClassifiedConnectionError(
+            val errorType: ConnectionErrorType,
+            val friendlyMessage: String,
+            val shouldDeleteSavedPassword: Boolean
+        )
+
+        private fun <T : Throwable> findCauseInChain(throwable: Throwable?, targetClass: Class<T>): T? {
+            var curr: Throwable? = throwable
+            var depth = 0
+            while (curr != null && depth < 24) {
+                if (targetClass.isInstance(curr)) {
+                    @Suppress("UNCHECKED_CAST")
+                    return curr as T
+                }
+                curr = curr.cause
+                depth++
+            }
+            return null
+        }
+
+        internal fun extractDeepestMessage(throwable: Throwable?): String {
+            var curr = throwable
+            var best = throwable?.localizedMessage ?: throwable?.message ?: "Unknown error"
+            var depth = 0
+            while (curr != null && depth < 24) {
+                val m = curr.localizedMessage ?: curr.message
+                if (!m.isNullOrBlank()) best = m
+                curr = curr.cause
+                depth++
+            }
+            return best
+        }
+
+        private fun collectErrorMessages(throwable: Throwable?): String {
+            val sb = StringBuilder()
+            var curr = throwable
+            var depth = 0
+            while (curr != null && depth < 24) {
+                val m = curr.localizedMessage ?: curr.message
+                if (!m.isNullOrBlank()) {
+                    if (sb.isNotEmpty()) sb.append(' ')
+                    sb.append(m)
+                }
+                curr = curr.cause
+                depth++
+            }
+            return sb.toString()
+        }
+
+        /**
+         * Menentukan apakah password tersimpan harus dihapus dari DB lokal.
+         * HANYA bernilai true untuk SASLErrorException dengan error SASL definitif terkait kredensial salah
+         * (`not-authorized` atau `credentials-expired`).
+         * TIDAK PERNAH menghapus password untuk `temporary-auth-failure`, `server-not-found`, error jaringan,
+         * timeout, TLS, atau pencocokan string pesan biasa.
+         */
+        internal fun shouldDeleteSavedPassword(throwable: Throwable?): Boolean {
+            val saslEx = findCauseInChain(throwable, SASLErrorException::class.java) ?: return false
+            val saslError = try {
+                saslEx.getSASLFailure()?.getSASLError()
+            } catch (_: Exception) {
+                null
+            } ?: return false
+            return saslError == SASLError.not_authorized ||
+                saslError == SASLError.credentials_expired
+        }
+
+        /**
+         * Satu titik klasifikasi error koneksi & autentikasi XMPP (reuses isTlsCertificateException & isTransientSocketDisconnect).
+         */
+        internal fun classifyConnectionError(
+            throwable: Throwable?,
+            cleanDomain: String = ""
+        ): ClassifiedConnectionError {
+            if (throwable == null) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.UNKNOWN,
+                    friendlyMessage = "Koneksi gagal.",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            if (findCauseInChain(throwable, SmackException.SecurityRequiredByServerException::class.java) != null) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.TLS_REQUIRED,
+                    friendlyMessage = "Server mewajibkan TLS, aktifkan TLS.",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+            if (findCauseInChain(throwable, SmackException.SecurityRequiredByClientException::class.java) != null) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.TLS_REQUIRED,
+                    friendlyMessage = "Server tidak mendukung TLS.",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            if (isTlsCertificateException(throwable)) {
+                val domainSuffix = if (cleanDomain.isNotBlank()) " $cleanDomain" else ""
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.TLS_CERTIFICATE,
+                    friendlyMessage = "Koneksi TLS gagal: Sertifikat SSL server$domainSuffix tidak dipercaya atau tidak valid (${extractDeepestMessage(throwable)}).",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            val saslEx = findCauseInChain(throwable, SASLErrorException::class.java)
+            if (saslEx != null) {
+                val saslFailure = try { saslEx.getSASLFailure() } catch (_: Exception) { null }
+                val saslError = try { saslFailure?.getSASLError() } catch (_: Exception) { null }
+                val rawCondition = try { saslFailure?.getSASLErrorString() } catch (_: Exception) { null }
+                return when (saslError) {
+                    SASLError.not_authorized -> ClassifiedConnectionError(
+                        errorType = ConnectionErrorType.AUTH_FAILED,
+                        friendlyMessage = "Autentikasi gagal: Username atau password salah.",
+                        shouldDeleteSavedPassword = true
+                    )
+                    SASLError.credentials_expired -> ClassifiedConnectionError(
+                        errorType = ConnectionErrorType.AUTH_FAILED,
+                        friendlyMessage = "Autentikasi gagal: Password atau kredensial akun telah kedaluwarsa.",
+                        shouldDeleteSavedPassword = true
+                    )
+                    SASLError.temporary_auth_failure -> ClassifiedConnectionError(
+                        errorType = ConnectionErrorType.AUTH_TEMPORARY,
+                        friendlyMessage = "Server mengalami gangguan autentikasi sementara. Mencoba menyambung ulang...",
+                        shouldDeleteSavedPassword = false
+                    )
+                    SASLError.encryption_required -> ClassifiedConnectionError(
+                        errorType = ConnectionErrorType.TLS_REQUIRED,
+                        friendlyMessage = "Server mewajibkan enkripsi TLS untuk autentikasi.",
+                        shouldDeleteSavedPassword = false
+                    )
+                    SASLError.account_disabled -> ClassifiedConnectionError(
+                        errorType = ConnectionErrorType.SERVER,
+                        friendlyMessage = "Akun dinonaktifkan oleh server.",
+                        shouldDeleteSavedPassword = false
+                    )
+                    else -> {
+                        val suffix = rawCondition?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                        ClassifiedConnectionError(
+                            errorType = ConnectionErrorType.SERVER,
+                            friendlyMessage = "Server menolak proses autentikasi$suffix.",
+                            shouldDeleteSavedPassword = false
+                        )
+                    }
+                }
+            }
+
+            val streamEx = findCauseInChain(throwable, XMPPException.StreamErrorException::class.java)
+            if (streamEx != null) {
+                val cond = streamEx.streamError?.condition
+                val text = streamEx.streamError?.conditionText?.takeIf { it.isNotBlank() }
+                    ?: extractDeepestMessage(throwable)
+                return when (cond) {
+                    org.jivesoftware.smack.packet.StreamError.Condition.connection_timeout ->
+                        ClassifiedConnectionError(
+                            errorType = ConnectionErrorType.TIMEOUT,
+                            friendlyMessage = "Batas waktu koneksi habis.",
+                            shouldDeleteSavedPassword = false
+                        )
+                    else ->
+                        ClassifiedConnectionError(
+                            errorType = ConnectionErrorType.SERVER,
+                            friendlyMessage = text,
+                            shouldDeleteSavedPassword = false
+                        )
+                }
+            }
+
+            val fullText = collectErrorMessages(throwable).lowercase(Locale.ROOT)
+
+            if (findCauseInChain(throwable, java.net.UnknownHostException::class.java) != null ||
+                fullText.contains("unknownhost") ||
+                fullText.contains("dns lookup exception") ||
+                fullText.contains("could not lookup") ||
+                fullText.contains("server-not-found") ||
+                fullText.contains("eai_nodata") ||
+                fullText.contains("eai_noname")
+            ) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.DNS,
+                    friendlyMessage = "Server XMPP tidak ditemukan. Periksa koneksi internet atau nama domain.",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            if (findCauseInChain(throwable, java.net.SocketTimeoutException::class.java) != null ||
+                findCauseInChain(throwable, SmackException.NoResponseException::class.java) != null ||
+                findCauseInChain(throwable, kotlinx.coroutines.TimeoutCancellationException::class.java) != null ||
+                fullText.contains("timeout") ||
+                fullText.contains("timed out")
+            ) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.TIMEOUT,
+                    friendlyMessage = "Batas waktu koneksi habis.",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            if (fullText.contains("enetunreach") || fullText.contains("network is unreachable")) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.NETWORK,
+                    friendlyMessage = "Jaringan tidak terjangkau. Periksa koneksi internet Anda.",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            if (fullText.contains("connection refused") || fullText.contains("econnrefused")) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.NETWORK,
+                    friendlyMessage = "Koneksi ditolak oleh server.",
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            if (isTransientSocketDisconnect(throwable) ||
+                findCauseInChain(throwable, javax.net.ssl.SSLException::class.java) != null ||
+                findCauseInChain(throwable, SmackException.ConnectionException::class.java) != null ||
+                findCauseInChain(throwable, SmackException.NotConnectedException::class.java) != null
+            ) {
+                val msg = if (findCauseInChain(throwable, javax.net.ssl.SSLException::class.java) != null) {
+                    "Koneksi TLS terputus: ${extractDeepestMessage(throwable)}"
+                } else {
+                    "Koneksi terputus sementara, menyambung ulang..."
+                }
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.NETWORK,
+                    friendlyMessage = msg,
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            if (findCauseInChain(throwable, XMPPException.XMPPErrorException::class.java) != null ||
+                findCauseInChain(throwable, XMPPException::class.java) != null
+            ) {
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.SERVER,
+                    friendlyMessage = extractDeepestMessage(throwable),
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
+            return ClassifiedConnectionError(
+                errorType = ConnectionErrorType.UNKNOWN,
+                friendlyMessage = throwable.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: throwable.message?.takeIf { it.isNotBlank() }
+                    ?: "XMPP failure",
+                shouldDeleteSavedPassword = false
+            )
+        }
+
+        internal data class PresenceCandidate(
+            val fullJid: String,
+            val priority: Int,
+            val receivedOrder: Long,
+            val isAvailable: Boolean
+        )
+
+        internal data class VersionQueryReply(
+            val name: String,
+            val version: String,
+            val os: String
+        )
+
+        internal fun selectBestAvailableResource(candidates: List<PresenceCandidate>): String? {
+            return candidates
+                .asSequence()
+                .filter { it.isAvailable && it.fullJid.contains("/") }
+                .maxWithOrNull(compareBy<PresenceCandidate> { it.priority }.thenBy { it.receivedOrder })
+                ?.fullJid
+        }
+
+        internal fun mapVersionQueryError(error: Throwable): VersionQueryException {
+            if (error is VersionQueryException) return error
+            return when (error) {
+                is XMPPException.XMPPErrorException -> {
+                    when (error.stanzaError?.condition) {
+                        StanzaError.Condition.service_unavailable,
+                        StanzaError.Condition.feature_not_implemented ->
+                            VersionQueryException(
+                                VersionQueryErrorReason.UNSUPPORTED,
+                                "Klien tidak mendukung pemeriksaan versi (XEP-0092)",
+                                error
+                            )
+                        StanzaError.Condition.forbidden,
+                        StanzaError.Condition.not_authorized ->
+                            VersionQueryException(
+                                VersionQueryErrorReason.FORBIDDEN,
+                                "Versi klien diblokir oleh pengaturan privasi klien",
+                                error
+                            )
+                        StanzaError.Condition.item_not_found,
+                        StanzaError.Condition.recipient_unavailable ->
+                            VersionQueryException(
+                                VersionQueryErrorReason.OFFLINE,
+                                "Pengguna sedang offline atau tidak tersedia",
+                                error
+                            )
+                        StanzaError.Condition.remote_server_timeout ->
+                            VersionQueryException(
+                                VersionQueryErrorReason.REMOTE_TIMEOUT,
+                                "Server tujuan tidak merespons (remote-server-timeout)",
+                                error
+                            )
+                        else ->
+                            VersionQueryException(
+                                VersionQueryErrorReason.UNKNOWN,
+                                "Gagal memeriksa versi klien (${error.stanzaError?.condition ?: "error"})",
+                                error
+                            )
+                    }
+                }
+                is SmackException.NoResponseException,
+                is kotlinx.coroutines.TimeoutCancellationException ->
+                    VersionQueryException(
+                        VersionQueryErrorReason.TIMEOUT,
+                        "Waktu habis, klien tidak merespons",
+                        error
+                    )
+                is SmackException.NotConnectedException,
+                is SmackException.NotLoggedInException ->
+                    VersionQueryException(
+                        VersionQueryErrorReason.DISCONNECTED,
+                        "Koneksi XMPP terputus atau belum terautentikasi",
+                        error
+                    )
+                else ->
+                    VersionQueryException(
+                        VersionQueryErrorReason.UNKNOWN,
+                        error.localizedMessage?.takeIf { it.isNotBlank() } ?: "Gagal memeriksa versi klien",
+                        error
+                    )
+            }
+        }
+
+        internal suspend fun executeVersionFallbackChain(
+            targetFullJid: String,
+            forceRefresh: Boolean,
+            existingPresenceCaps: ClientCaps?,
+            fetchCached: (String) -> ClientCaps?,
+            queryVersionIq: suspend (String) -> VersionQueryReply,
+            queryDiscoCaps: suspend (String, String, String, String) -> ClientCaps?,
+            saveCached: (String, ClientCaps) -> Unit
+        ): Result<ClientCaps> {
+            if (!forceRefresh) {
+                fetchCached(targetFullJid)?.let { cached ->
+                    return Result.success(cached)
+                }
+            }
+
+            val existingNode = existingPresenceCaps?.rawNode?.substringBefore("#")?.trim().orEmpty()
+            val existingVer = existingPresenceCaps?.ver?.trim().orEmpty()
+            val existingHash = existingPresenceCaps?.hash?.trim()?.ifBlank { "sha-1" } ?: "sha-1"
+            val verifiedNodeDef = if (existingNode.isNotBlank()) ClientRegistryManager.resolveByNode(existingNode) else null
+
+            var versionReply: VersionQueryReply? = null
+            var versionFailure: VersionQueryException? = null
+
+            var attempt = 0
+            while (attempt < 2) {
+                try {
+                    versionReply = queryVersionIq(targetFullJid)
+                    versionFailure = null
+                    break
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    val mapped = mapVersionQueryError(t)
+                    versionFailure = mapped
+                    if (mapped.reason == VersionQueryErrorReason.TIMEOUT && attempt == 0) {
+                        attempt++
+                        continue
+                    }
+                    break
+                }
+            }
+
+            if (versionReply != null) {
+                val sanitizedName = ClientRegistryManager.sanitizeClientField(versionReply.name, 64)
+                val sanitizedVersion = ClientRegistryManager.sanitizeClientField(versionReply.version, 64)
+                val sanitizedOs = ClientRegistryManager.sanitizeClientField(versionReply.os, 64)
+
+                val vName = sanitizedName.ifBlank { "Unknown" }
+                val vVersion = sanitizedVersion.ifBlank { "Tidak diketahui" }
+                val vOs = sanitizedOs.ifBlank { "Tidak diketahui" }
+
+                val versionDef = if (sanitizedName.isNotBlank()) {
+                    ClientRegistryManager.resolveByName(vName)
+                } else null
+
+                val hasVerifiedNodeVer = existingNode.isNotBlank() &&
+                    existingVer.isNotBlank() &&
+                    existingVer != "kFwX23eY765qL90mN12aBcDeFgH=" &&
+                    existingVer.length >= 8
+                val existingVerifiedName = verifiedNodeDef?.clientName
+                    ?: existingPresenceCaps?.clientName?.takeIf { it.isNotBlank() && hasVerifiedNodeVer }
+
+                val isDifferentClientFromVerifiedNode = existingVerifiedName != null &&
+                    (versionDef == null || !versionDef.clientName.equals(existingVerifiedName, ignoreCase = true)) &&
+                    !vName.equals(existingVerifiedName, ignoreCase = true)
+
+                val finalCaps = if (isDifferentClientFromVerifiedNode &&
+                    (verifiedNodeDef != null || (existingPresenceCaps != null && existingPresenceCaps.platform != ClientPlatform.UNKNOWN))
+                ) {
+                    ClientCaps(
+                        clientName = if (sanitizedName.isNotBlank()) vName else (verifiedNodeDef?.clientName ?: existingPresenceCaps!!.clientName),
+                        version = vVersion,
+                        os = vOs,
+                        platform = verifiedNodeDef?.platform ?: existingPresenceCaps!!.platform,
+                        nodeUri = verifiedNodeDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri.orEmpty(),
+                        hash = existingHash,
+                        ver = existingVer,
+                        iconResId = verifiedNodeDef?.iconResId ?: existingPresenceCaps?.iconResId,
+                        rawNode = existingNode,
+                        features = existingPresenceCaps?.features.orEmpty(),
+                        source = ClientCapsSource.VERSION
+                    )
+                } else {
+                    val icon = versionDef?.iconResId
+                        ?: ClientRegistryManager.resolveExactIconRes(vName)
+                        ?: existingPresenceCaps?.iconResId
+                    val platform = versionDef?.platform
+                        ?: existingPresenceCaps?.platform?.takeIf { it != ClientPlatform.UNKNOWN }
+                        ?: ClientRegistryManager.inferPlatformFromIdentity(softwareName = vName)
+                    ClientCaps(
+                        clientName = versionDef?.clientName ?: vName,
+                        version = vVersion,
+                        os = vOs,
+                        platform = platform,
+                        nodeUri = existingNode.ifBlank { versionDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri ?: "" },
+                        hash = existingHash,
+                        ver = existingVer,
+                        iconResId = icon,
+                        rawNode = existingNode,
+                        features = existingPresenceCaps?.features.orEmpty(),
+                        source = ClientCapsSource.VERSION
+                    )
+                }
+
+                saveCached(targetFullJid, finalCaps)
+                return Result.success(finalCaps)
+            }
+
+            val err = versionFailure ?: VersionQueryException(VersionQueryErrorReason.UNKNOWN, "Tidak ada info versi dari klien")
+            if (err.reason == VersionQueryErrorReason.OFFLINE ||
+                err.reason == VersionQueryErrorReason.DISCONNECTED ||
+                err.reason == VersionQueryErrorReason.INVALID_JID
+            ) {
+                return Result.failure(err)
+            }
+
+            if (err.reason == VersionQueryErrorReason.UNSUPPORTED ||
+                err.reason == VersionQueryErrorReason.FORBIDDEN ||
+                err.reason == VersionQueryErrorReason.TIMEOUT ||
+                err.reason == VersionQueryErrorReason.REMOTE_TIMEOUT
+            ) {
+                val discoCaps = try {
+                    queryDiscoCaps(targetFullJid, existingNode, existingVer, existingHash)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+
+                if (discoCaps != null && discoCaps.hasClientInfo()) {
+                    val finalDisco = discoCaps.copy(
+                        clientName = discoCaps.clientName.ifBlank { verifiedNodeDef?.clientName ?: "Tidak diketahui" },
+                        version = "Tidak diketahui",
+                        os = "Tidak diketahui",
+                        platform = if (discoCaps.platform != ClientPlatform.UNKNOWN) discoCaps.platform else (verifiedNodeDef?.platform ?: ClientPlatform.UNKNOWN),
+                        iconResId = discoCaps.iconResId ?: verifiedNodeDef?.iconResId,
+                        nodeUri = discoCaps.nodeUri.ifBlank { verifiedNodeDef?.canonicalNodeUri ?: "" },
+                        rawNode = discoCaps.rawNode.ifBlank { existingNode },
+                        ver = discoCaps.ver.ifBlank { existingVer },
+                        hash = discoCaps.hash.ifBlank { existingHash },
+                        source = ClientCapsSource.DISCO,
+                        fallbackErrorReason = err.reason,
+                        fallbackErrorMessage = err.message
+                    )
+                    saveCached(targetFullJid, finalDisco)
+                    return Result.success(finalDisco)
+                }
+
+                if (verifiedNodeDef != null || (existingPresenceCaps != null && existingPresenceCaps.hasClientInfo() && existingNode.isNotBlank())) {
+                    val registryCaps = ClientCaps(
+                        clientName = verifiedNodeDef?.clientName ?: existingPresenceCaps?.clientName?.takeIf { it.isNotBlank() } ?: "Tidak diketahui",
+                        version = "Tidak diketahui",
+                        os = "Tidak diketahui",
+                        platform = verifiedNodeDef?.platform ?: existingPresenceCaps?.platform ?: ClientPlatform.UNKNOWN,
+                        nodeUri = verifiedNodeDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri ?: existingNode,
+                        hash = existingHash,
+                        ver = existingVer,
+                        iconResId = verifiedNodeDef?.iconResId ?: existingPresenceCaps?.iconResId,
+                        rawNode = existingNode,
+                        features = existingPresenceCaps?.features.orEmpty(),
+                        source = ClientCapsSource.REGISTRY,
+                        fallbackErrorReason = err.reason,
+                        fallbackErrorMessage = err.message
+                    )
+                    saveCached(targetFullJid, registryCaps)
+                    return Result.success(registryCaps)
+                }
+            }
+
+            return Result.failure(err)
+        }
 
         fun sanitizeDomain(rawDomain: String): String = XmppCredentials.sanitizeDomain(rawDomain)
         fun suggestDomainCorrection(rawDomain: String): String? = XmppCredentials.suggestDomainCorrection(rawDomain)
@@ -170,6 +874,14 @@ class XmppConnectionManager(
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _lastErrorType = MutableStateFlow<ConnectionErrorType?>(null)
+    val lastErrorType: StateFlow<ConnectionErrorType?> = _lastErrorType.asStateFlow()
+
+    fun clearLastError() {
+        _lastError.value = null
+        _lastErrorType.value = null
+    }
 
     private val _stanzaLogs = MutableStateFlow<List<StanzaLog>>(emptyList())
     val stanzaLogs: StateFlow<List<StanzaLog>> = _stanzaLogs.asStateFlow()
@@ -199,6 +911,19 @@ class XmppConnectionManager(
     var onSessionStarted: ((XMPPTCPConnection) -> Unit)? = null
     var onSessionReset: (() -> Unit)? = null
     var onReconnectedAuthenticated: ((XMPPTCPConnection, Boolean) -> Unit)? = null
+    var onOwnAvatarHashUpdated: ((String?) -> Unit)? = null
+
+    @Volatile
+    private var ownAvatarPhotoHash: String? = null
+
+    @Volatile
+    private var lastUserPresence: UserPresence = UserPresence.ONLINE
+
+    @Volatile
+    private var lastStatusMessage: String = "Active"
+
+    private val presenceSequenceMap = ConcurrentHashMap<String, Long>()
+    private val presenceSequenceCounter = AtomicLong(0L)
 
     private val sessionResetListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
@@ -240,6 +965,7 @@ class XmppConnectionManager(
             if (connection.isAuthenticated) {
                 _connectionStatus.value = ConnectionStatus.CONNECTED
                 _lastError.value = null
+                _lastErrorType.value = null
             }
             if (!resumed && connection is XMPPTCPConnection) {
                 Log.i(TAG, "New XMPP session started (resumed=false); invoking onSessionStarted.")
@@ -259,12 +985,15 @@ class XmppConnectionManager(
         }
 
         override fun connectionClosedOnError(e: Exception) {
+            val classified = classifyConnectionError(e, _credentials.value.domain)
             if (isTransientSocketDisconnect(e)) {
-                Log.w(TAG, "Smack: Connection interrupted (${e.javaClass.simpleName}: ${e.message}); Smack ReconnectionManager will recover.")
+                Log.w(TAG, "Smack: Connection interrupted (${e.javaClass.simpleName}: ${e.message}, type=${classified.errorType}); Smack ReconnectionManager will recover.")
                 _lastError.value = "Koneksi terputus sementara, menyambung ulang..."
+                _lastErrorType.value = classified.errorType
             } else {
-                Log.e(TAG, "Smack: Connection closed on error: ${e.message}", e)
-                _lastError.value = e.localizedMessage ?: "Connection closed with error"
+                Log.e(TAG, "Smack: Connection closed on error (type=${classified.errorType}): ${e.message}", e)
+                _lastError.value = classified.friendlyMessage
+                _lastErrorType.value = classified.errorType
                 (tcpConnection)?.let { conn ->
                     try {
                         ReconnectionManager.getInstanceFor(conn).disableAutomaticReconnection()
@@ -279,15 +1008,25 @@ class XmppConnectionManager(
     }
 
     fun setCredentials(newCredentials: XmppCredentials) {
+        val previousPassword = _credentials.value.password
         _credentials.value = newCredentials
+        if (newCredentials.password.isNotBlank() && newCredentials.password != previousPassword) {
+            clearLastError()
+        }
     }
 
     fun updateCredentialsFromAccount(account: XmppAccount, password: String = "") {
+        val previousPassword = _credentials.value.password
         _credentials.value = XmppCredentials.fromAccount(account, password)
+        if (password.isNotBlank() && password != previousPassword) {
+            clearLastError()
+        }
     }
 
     fun clearCredentials() {
         _credentials.value = XmppCredentials()
+        ownAvatarPhotoHash = null
+        clearLastError()
     }
 
     fun isConnected(): Boolean = tcpConnection?.isConnected == true
@@ -335,6 +1074,7 @@ class XmppConnectionManager(
         }
         _connectionStatus.value = ConnectionStatus.ERROR
         _lastError.value = errorMessage
+        _lastErrorType.value = ConnectionErrorType.NETWORK
         if (!wasConnected) {
             onConnectionLostOrClosed?.invoke()
         }
@@ -348,7 +1088,11 @@ class XmppConnectionManager(
         overrideCredentials: XmppCredentials? = null
     ): Result<XMPPTCPConnection> = withContext(Dispatchers.IO) {
         if (overrideCredentials != null) {
+            val previousPassword = _credentials.value.password
             _credentials.value = overrideCredentials
+            if (overrideCredentials.password.isNotBlank() && overrideCredentials.password != previousPassword) {
+                clearLastError()
+            }
         }
         val creds = _credentials.value
 
@@ -372,6 +1116,7 @@ class XmppConnectionManager(
             if (sameAccount && sameDomain) {
                 Log.i(TAG, "Already connected and authenticated as $activeBareJid. Reusing active connection.")
                 _connectionStatus.value = ConnectionStatus.CONNECTED
+                clearLastError()
                 return@withContext Result.success(existingConn)
             } else {
                 Log.i(TAG, "Active connection ($activeBareJid on $activeDomain) differs from target ($targetBareJid); disconnecting old connection.")
@@ -383,12 +1128,14 @@ class XmppConnectionManager(
             val err = IllegalArgumentException("Username tidak boleh kosong.")
             _connectionStatus.value = ConnectionStatus.ERROR
             _lastError.value = err.message
+            _lastErrorType.value = ConnectionErrorType.UNKNOWN
             return@withContext Result.failure(err)
         }
         if (cleanDomain.isBlank()) {
             val err = IllegalArgumentException("Domain XMPP tidak boleh kosong.")
             _connectionStatus.value = ConnectionStatus.ERROR
             _lastError.value = err.message
+            _lastErrorType.value = ConnectionErrorType.UNKNOWN
             return@withContext Result.failure(err)
         }
         if (creds.port == 5223 && !creds.useTls) {
@@ -397,6 +1144,7 @@ class XmppConnectionManager(
             Log.w(TAG, msg)
             _connectionStatus.value = ConnectionStatus.ERROR
             _lastError.value = msg
+            _lastErrorType.value = ConnectionErrorType.TLS_REQUIRED
             return@withContext Result.failure(err)
         }
 
@@ -431,7 +1179,7 @@ class XmppConnectionManager(
         try {
             connectInProgress = true
             _connectionStatus.value = ConnectionStatus.CONNECTING
-            _lastError.value = null
+            clearLastError()
 
             safeDisconnectInternal()
 
@@ -443,20 +1191,35 @@ class XmppConnectionManager(
             // Untuk Direct TLS (XEP-0368) di port 5223, enkripsi dilakukan langsung di level SSLSocket via setSocketFactory,
             // sehingga SecurityMode harus disabled agar Smack tidak mencoba negosiasi STARTTLS lagi di atas stream yang sudah terenkripsi.
             val isDirectTls = creds.useTls && creds.port == 5223
+            if (!creds.useTls) {
+                Log.w(
+                    TAG,
+                    "PERINGATAN KEAMANAN: Pengguna menonaktifkan TLS (useTls=false) secara eksplisit untuk domain $cleanDomain. Koneksi tidak terenkripsi."
+                )
+            }
             val securityMode = when {
                 isDirectTls -> ConnectionConfiguration.SecurityMode.disabled
                 creds.useTls -> ConnectionConfiguration.SecurityMode.required
                 else -> ConnectionConfiguration.SecurityMode.disabled
             }
+
+            var effectiveTargetHost = cleanHost
+            var effectiveTargetPort = creds.port
+            if (isDirectTls && effectiveTargetHost.isBlank()) {
+                val resolved = resolveDirectTlsTarget(cleanDomain, creds.port)
+                effectiveTargetHost = resolved.first
+                effectiveTargetPort = resolved.second
+            }
+
             val socketFactory: javax.net.SocketFactory = if (isDirectTls) {
-                createDirectTlsSocketFactory(cleanDomain, creds.port)
+                createDirectTlsSocketFactory(cleanDomain, effectiveTargetPort)
             } else {
                 createKeepAliveSocketFactory()
             }
 
             val configBuilder = XMPPTCPConnectionConfiguration.builder()
                 .setXmppDomain(domainJid)
-                .setPort(creds.port)
+                .setPort(effectiveTargetPort)
                 .setResource(Resourcepart.from(resource))
                 .setConnectTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
                 .setSocketFactory(socketFactory)
@@ -464,7 +1227,22 @@ class XmppConnectionManager(
                 .setSendPresence(false)
                 .setCompressionEnabled(false)
 
-            if (cleanHost.isNotBlank() && !cleanHost.equals(cleanDomain, ignoreCase = true)) {
+            if (creds.useTls && !isDirectTls) {
+                val tlsProtocols = resolveSupportedTlsProtocols()
+                if (tlsProtocols.isNotEmpty()) {
+                    configBuilder.setEnabledSSLProtocols(tlsProtocols)
+                }
+            }
+
+            if (isDirectTls) {
+                configBuilder.setHost(effectiveTargetHost)
+                try {
+                    val address = InetAddress.getByName(effectiveTargetHost)
+                    configBuilder.setHostAddress(address)
+                } catch (e: Exception) {
+                    Log.w(TAG, "DNS resolution warning untuk Direct TLS ($effectiveTargetHost): ${e.message}")
+                }
+            } else if (cleanHost.isNotBlank() && !cleanHost.equals(cleanDomain, ignoreCase = true)) {
                 configBuilder.setHost(cleanHost)
                 try {
                     val address = InetAddress.getByName(cleanHost)
@@ -491,6 +1269,10 @@ class XmppConnectionManager(
             connection.addConnectionListener(smackConnectionListener)
             connection.addAsyncStanzaListener(
                 org.jivesoftware.smack.StanzaListener { stanza ->
+                    if (stanza is Presence && stanza.from != null) {
+                        presenceSequenceMap[stanza.from.toString().lowercase()] =
+                            presenceSequenceCounter.incrementAndGet()
+                    }
                     logStanza(
                         direction = StanzaDirection.INCOMING,
                         rawXml = stanza.toXML().toString(),
@@ -626,6 +1408,7 @@ class XmppConnectionManager(
                 if (!wasConnected) {
                     _connectionStatus.value = ConnectionStatus.ERROR
                     _lastError.value = "Koneksi terputus (Ping gagal)"
+                    _lastErrorType.value = ConnectionErrorType.NETWORK
                 }
             }
             activePingFailedListener = pingListener
@@ -637,6 +1420,7 @@ class XmppConnectionManager(
             deliveryReceiptManager.autoAddDeliveryReceiptRequests()
 
             _connectionStatus.value = ConnectionStatus.CONNECTED
+            clearLastError()
             Result.success(connection)
         } catch (e: Exception) {
             val isTransient = isTransientSocketDisconnect(e)
@@ -646,30 +1430,9 @@ class XmppConnectionManager(
                 Log.e(TAG, "Connect/Login failed: ${e.message}", e)
             }
             _connectionStatus.value = ConnectionStatus.ERROR
-            val rawMsg = e.localizedMessage ?: "XMPP failure"
-            val lowerMsg = rawMsg.lowercase(Locale.ROOT)
-            val friendlyMsg = when {
-                findCause<SmackException.SecurityRequiredByServerException>(e) != null ->
-                    "Server mewajibkan TLS, aktifkan TLS."
-                findCause<SmackException.SecurityRequiredByClientException>(e) != null ->
-                    "Server tidak mendukung TLS."
-                isTlsCertificateException(e) ->
-                    "Koneksi TLS gagal: Sertifikat SSL server $cleanDomain tidak dipercaya atau tidak valid (${extractDeepestMessage(e)})."
-                findCause<javax.net.ssl.SSLException>(e) != null ->
-                    "Koneksi TLS gagal: ${extractDeepestMessage(e)}"
-                e is SASLErrorException || lowerMsg.contains("not-authorized") ->
-                    "Autentikasi gagal: Username atau password salah."
-                lowerMsg.contains("enetunreach") || lowerMsg.contains("network is unreachable") ->
-                    "Jaringan tidak terjangkau. Periksa koneksi internet Anda."
-                lowerMsg.contains("unknownhost") || lowerMsg.contains("dns lookup exception") ->
-                    "Server XMPP tidak ditemukan. Periksa koneksi internet atau nama domain."
-                lowerMsg.contains("connection refused") ->
-                    "Koneksi ditolak oleh server."
-                lowerMsg.contains("timeout") || lowerMsg.contains("timed out") ->
-                    "Batas waktu koneksi habis."
-                else -> rawMsg
-            }
-            _lastError.value = friendlyMsg
+            val classified = classifyConnectionError(e, cleanDomain)
+            _lastError.value = classified.friendlyMessage
+            _lastErrorType.value = classified.errorType
 
             localConnection?.let { failedConn ->
                 try {
@@ -706,46 +1469,123 @@ class XmppConnectionManager(
         return connectAndLogin(updatedCreds).map { }
     }
 
+    fun setOwnAvatarPhotoHash(hash: String?) {
+        ownAvatarPhotoHash = hash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+    }
+
+    fun getOwnAvatarPhotoHash(): String? = ownAvatarPhotoHash
+
+    fun currentUserPresence(): UserPresence = lastUserPresence
+
+    fun currentStatusMessage(): String = lastStatusMessage
+
+    fun applyPresenceExtensions(
+        builder: PresenceBuilder,
+        connection: XMPPTCPConnection? = tcpConnection,
+        userPresence: UserPresence = lastUserPresence,
+        statusMessage: String? = lastStatusMessage,
+        avatarHash: String? = ownAvatarPhotoHash
+    ): PresenceBuilder {
+        if (userPresence == UserPresence.OFFLINE) {
+            builder.ofType(Presence.Type.unavailable)
+                .setStatus(statusMessage?.ifBlank { "Offline" } ?: "Offline")
+            return builder
+        }
+
+        val mode = when (userPresence) {
+            UserPresence.ONLINE -> Presence.Mode.available
+            UserPresence.CHAT -> Presence.Mode.chat
+            UserPresence.AWAY -> Presence.Mode.away
+            UserPresence.XA -> Presence.Mode.xa
+            UserPresence.DND -> Presence.Mode.dnd
+            UserPresence.OFFLINE -> null
+        }
+
+        builder.ofType(Presence.Type.available)
+            .setStatus(statusMessage ?: "Active")
+        if (mode != null) {
+            builder.setMode(mode)
+        }
+
+        val capsVer = try {
+            connection?.let {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(it)?.capsVersionAndHash
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to read EntityCaps version/hash: ${e.message}")
+            null
+        }
+        if (capsVer != null && !capsVer.version.isNullOrBlank() && !capsVer.hash.isNullOrBlank()) {
+            builder.overrideExtension(
+                org.jivesoftware.smackx.caps.packet.CapsExtension(
+                    "http://ndregil.inchat",
+                    capsVer.version,
+                    capsVer.hash
+                )
+            )
+        }
+
+        val cleanHash = avatarHash?.trim()?.lowercase()
+        if (!cleanHash.isNullOrBlank()) {
+            builder.overrideExtension(
+                org.jivesoftware.smack.packet.StandardExtensionElement
+                    .builder("x", "vcard-temp:x:update")
+                    .addElement("photo", cleanHash)
+                    .build()
+            )
+        } else if (avatarHash != null) {
+            builder.overrideExtension(
+                org.jivesoftware.smack.packet.StandardExtensionElement
+                    .builder("x", "vcard-temp:x:update")
+                    .addElement("photo", "")
+                    .build()
+            )
+        }
+
+        return builder
+    }
+
+    fun buildUnifiedPresence(
+        connection: XMPPTCPConnection? = tcpConnection,
+        userPresence: UserPresence = lastUserPresence,
+        statusMessage: String? = lastStatusMessage,
+        to: org.jxmpp.jid.Jid? = null,
+        avatarHash: String? = ownAvatarPhotoHash
+    ): Presence {
+        val builder = PresenceBuilder.buildPresence()
+        if (to != null) {
+            builder.to(to)
+        }
+        return applyPresenceExtensions(
+            builder = builder,
+            connection = connection,
+            userPresence = userPresence,
+            statusMessage = statusMessage,
+            avatarHash = avatarHash
+        ).build()
+    }
+
     suspend fun updatePresence(
         userPresence: UserPresence,
         statusMessage: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        lastUserPresence = userPresence
+        if (statusMessage != null) {
+            lastStatusMessage = statusMessage
+        } else if (userPresence == UserPresence.OFFLINE) {
+            lastStatusMessage = "Offline"
+        }
+
         val conn = tcpConnection
         if (conn == null || !conn.isAuthenticated) return@withContext Result.failure(IllegalStateException("Unauthenticated"))
 
         try {
-            val mode = when (userPresence) {
-                UserPresence.ONLINE -> Presence.Mode.available
-                UserPresence.CHAT -> Presence.Mode.chat
-                UserPresence.AWAY -> Presence.Mode.away
-                UserPresence.XA -> Presence.Mode.xa
-                UserPresence.DND -> Presence.Mode.dnd
-                UserPresence.OFFLINE -> null
-            }
-
-            val presence = if (userPresence == UserPresence.OFFLINE) {
-                PresenceBuilder.buildPresence().ofType(Presence.Type.unavailable).setStatus(statusMessage ?: "Offline").build()
-            } else {
-                val builder = PresenceBuilder.buildPresence().ofType(Presence.Type.available).setStatus(statusMessage ?: "Active")
-                if (mode != null) builder.setMode(mode)
-                val capsVer = try {
-                    org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(conn)?.capsVersionAndHash
-                } catch (e: Exception) {
-                    Log.w(TAG, "Unable to read EntityCaps version/hash: ${e.message}")
-                    null
-                }
-                if (capsVer != null && !capsVer.version.isNullOrBlank() && !capsVer.hash.isNullOrBlank()) {
-                    builder.overrideExtension(
-                        org.jivesoftware.smackx.caps.packet.CapsExtension(
-                            "http://ndregil.inchat",
-                            capsVer.version,
-                            capsVer.hash
-                        )
-                    )
-                }
-                builder.build()
-            }
-
+            val presence = buildUnifiedPresence(
+                connection = conn,
+                userPresence = userPresence,
+                statusMessage = statusMessage ?: lastStatusMessage,
+                avatarHash = ownAvatarPhotoHash
+            )
             conn.sendStanza(presence)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -773,39 +1613,6 @@ class XmppConnectionManager(
             notifySessionResetListeners()
         }
         _connectionStatus.value = ConnectionStatus.DISCONNECTED
-    }
-
-    private fun isTransientSocketDisconnect(throwable: Throwable?): Boolean {
-        var curr: Throwable? = throwable
-        while (curr != null) {
-            if (curr is java.net.SocketException ||
-                curr is java.net.SocketTimeoutException ||
-                curr is java.io.EOFException ||
-                curr is java.net.UnknownHostException ||
-                curr is java.net.NoRouteToHostException
-            ) {
-                return true
-            }
-            val msg = curr.message?.lowercase(Locale.ROOT) ?: ""
-            if (msg.contains("software caused connection abort") ||
-                msg.contains("connection reset") ||
-                msg.contains("broken pipe") ||
-                msg.contains("socket closed") ||
-                msg.contains("read error") ||
-                msg.contains("timed out") ||
-                msg.contains("network is unreachable") ||
-                msg.contains("enetunreach") ||
-                msg.contains("ehostunreach") ||
-                msg.contains("no route to host") ||
-                msg.contains("multipleioexception") ||
-                msg.contains("dns lookup exception") ||
-                msg.contains("could not lookup the following endpoints")
-            ) {
-                return true
-            }
-            curr = curr.cause
-        }
-        return false
     }
 
     private fun createKeepAliveSocketFactory(): javax.net.SocketFactory {
@@ -836,9 +1643,10 @@ class XmppConnectionManager(
     /**
      * Membuat SSLSocketFactory untuk Direct TLS (XEP-0368, port 5223) pada Smack 4.4.8:
      * - Memakai TrustManager default sistem (tidak pernah trust-all).
-     * - Membungkus socket keep-alive (keepAlive = true, tcpNoDelay = true).
+     * - Mengaktifkan TLSv1.2 & TLSv1.3 (bila didukung) dan ALPN "xmpp-client" pada API 29+.
      * - Mengaktifkan verifikasi hostname terhadap domain XMPP (endpointIdentificationAlgorithm = "HTTPS" + HttpsURLConnection.getDefaultHostnameVerifier()).
-     * - Mendukung pola Smack 4.4.8 (createSocket() lalu connect()) maupun createSocket(host, port).
+     * - Menjaga soTimeout sebesar DEFAULT_CONNECT_TIMEOUT_MS selama startHandshake lalu mengembalikannya ke timeout yang diminta Smack.
+     * - Mendelegasikan seluruh opsi socket Socket API secara penuh.
      */
     private fun createDirectTlsSocketFactory(
         xmppDomain: String,
@@ -863,28 +1671,61 @@ class XmppConnectionManager(
             }
         }
 
-        fun configureAndVerifySslSocket(sslSocket: javax.net.ssl.SSLSocket) {
+        fun configureAndVerifySslSocket(
+            sslSocket: javax.net.ssl.SSLSocket,
+            requestedSoTimeout: Int
+        ) {
             configureKeepAlive(sslSocket)
+            try {
+                sslSocket.soTimeout = DEFAULT_CONNECT_TIMEOUT_MS
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal mengatur soTimeout handshake Direct TLS: ${e.message}")
+            }
+
+            try {
+                val supportedProtocols = resolveSupportedTlsProtocols(sslSocket.supportedProtocols)
+                if (supportedProtocols.isNotEmpty()) {
+                    sslSocket.enabledProtocols = supportedProtocols
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal mengatur enabledProtocols TLSv1.2/TLSv1.3: ${e.message}")
+            }
+
             try {
                 val params = sslSocket.sslParameters
                 params.endpointIdentificationAlgorithm = "HTTPS"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        params.applicationProtocols = arrayOf("xmpp-client")
+                    } catch (alpnErr: Exception) {
+                        Log.w(TAG, "Gagal mengatur ALPN xmpp-client: ${alpnErr.message}")
+                    }
+                }
                 sslSocket.sslParameters = params
             } catch (e: Exception) {
-                Log.w(TAG, "Unable to set endpointIdentificationAlgorithm on SSLSocket: ${e.message}")
+                Log.w(TAG, "Unable to set SSLParameters on SSLSocket: ${e.message}")
             }
-            sslSocket.startHandshake()
-            val verified = javax.net.ssl.HttpsURLConnection
-                .getDefaultHostnameVerifier()
-                .verify(xmppDomain, sslSocket.session)
-            if (!verified) {
+
+            try {
+                sslSocket.startHandshake()
+                val verified = javax.net.ssl.HttpsURLConnection
+                    .getDefaultHostnameVerifier()
+                    .verify(xmppDomain, sslSocket.session)
+                if (!verified) {
+                    throw javax.net.ssl.SSLPeerUnverifiedException(
+                        "Verifikasi hostname gagal untuk domain XMPP '$xmppDomain'"
+                    )
+                }
+                if (requestedSoTimeout >= 0) {
+                    sslSocket.soTimeout = requestedSoTimeout
+                }
+            } catch (e: Exception) {
                 try {
                     sslSocket.close()
                 } catch (ce: Exception) {
-                    Log.w(TAG, "Failed closing unverified Direct TLS socket: ${ce.message}")
+                    Log.w(TAG, "Failed closing Direct TLS socket after handshake error: ${ce.message}")
                 }
-                throw javax.net.ssl.SSLPeerUnverifiedException(
-                    "Verifikasi hostname gagal untuk domain XMPP '$xmppDomain'"
-                )
+                throw e
             }
         }
 
@@ -906,7 +1747,7 @@ class XmppConnectionManager(
                     port,
                     true
                 ) as javax.net.ssl.SSLSocket
-                configureAndVerifySslSocket(sslSocket)
+                configureAndVerifySslSocket(sslSocket, 0)
                 return sslSocket
             } catch (e: Exception) {
                 try {
@@ -933,9 +1774,50 @@ class XmppConnectionManager(
                 private var pendingSoTimeout: Int = 0
                 private var pendingKeepAlive: Boolean = true
                 private var pendingTcpNoDelay: Boolean = true
+                private var pendingSoLingerOn: Boolean? = null
+                private var pendingSoLingerVal: Int = 0
+                private var pendingReuseAddress: Boolean? = null
+                private var pendingReceiveBufferSize: Int? = null
+                private var pendingSendBufferSize: Int? = null
+                private var pendingTrafficClass: Int? = null
+                private var pendingOobInline: Boolean? = null
+                private var pendingPerfConnTime: Int? = null
+                private var pendingPerfLatency: Int? = null
+                private var pendingPerfBandwidth: Int? = null
 
                 private fun requireSsl(): javax.net.ssl.SSLSocket =
                     activeSslSocket ?: throw java.net.SocketException("Direct TLS socket is not connected")
+
+                private fun applyPreConnectOptions(raw: java.net.Socket) {
+                    raw.keepAlive = pendingKeepAlive
+                    raw.tcpNoDelay = pendingTcpNoDelay
+                    pendingReuseAddress?.let { raw.reuseAddress = it }
+                    pendingReceiveBufferSize?.let { raw.receiveBufferSize = it }
+                    pendingSendBufferSize?.let { raw.sendBufferSize = it }
+                    pendingTrafficClass?.let { raw.trafficClass = it }
+                    pendingOobInline?.let { raw.oobInline = it }
+                    pendingSoLingerOn?.let { on -> raw.setSoLinger(on, pendingSoLingerVal) }
+                    val ct = pendingPerfConnTime
+                    val lat = pendingPerfLatency
+                    val bw = pendingPerfBandwidth
+                    if (ct != null && lat != null && bw != null) {
+                        raw.setPerformancePreferences(ct, lat, bw)
+                    }
+                    if (pendingSoTimeout > 0) {
+                        raw.soTimeout = pendingSoTimeout
+                    }
+                }
+
+                private fun applyPostWrapOptions(sslSocket: javax.net.ssl.SSLSocket) {
+                    sslSocket.keepAlive = pendingKeepAlive
+                    sslSocket.tcpNoDelay = pendingTcpNoDelay
+                    pendingReuseAddress?.let { runCatching { sslSocket.reuseAddress = it } }
+                    pendingReceiveBufferSize?.let { runCatching { sslSocket.receiveBufferSize = it } }
+                    pendingSendBufferSize?.let { runCatching { sslSocket.sendBufferSize = it } }
+                    pendingTrafficClass?.let { runCatching { sslSocket.trafficClass = it } }
+                    pendingOobInline?.let { runCatching { sslSocket.oobInline = it } }
+                    pendingSoLingerOn?.let { on -> runCatching { sslSocket.setSoLinger(on, pendingSoLingerVal) } }
+                }
 
                 override fun connect(endpoint: java.net.SocketAddress?) {
                     connect(endpoint, 0)
@@ -948,11 +1830,7 @@ class XmppConnectionManager(
                     val raw = java.net.Socket()
                     connectingRawSocket = raw
                     try {
-                        raw.keepAlive = pendingKeepAlive
-                        raw.tcpNoDelay = pendingTcpNoDelay
-                        if (pendingSoTimeout > 0) {
-                            raw.soTimeout = pendingSoTimeout
-                        }
+                        applyPreConnectOptions(raw)
                         raw.connect(inetEndpoint, timeout)
                         val targetPort = if (inetEndpoint.port > 0) inetEndpoint.port else defaultPort
                         val sslSocket = delegateSslFactory.createSocket(
@@ -961,12 +1839,8 @@ class XmppConnectionManager(
                             targetPort,
                             true
                         ) as javax.net.ssl.SSLSocket
-                        sslSocket.keepAlive = pendingKeepAlive
-                        sslSocket.tcpNoDelay = pendingTcpNoDelay
-                        if (pendingSoTimeout > 0) {
-                            sslSocket.soTimeout = pendingSoTimeout
-                        }
-                        configureAndVerifySslSocket(sslSocket)
+                        applyPostWrapOptions(sslSocket)
+                        configureAndVerifySslSocket(sslSocket, pendingSoTimeout)
                         activeSslSocket = sslSocket
                     } catch (e: Exception) {
                         try {
@@ -997,6 +1871,47 @@ class XmppConnectionManager(
                     activeSslSocket?.tcpNoDelay = on
                 }
                 override fun getTcpNoDelay(): Boolean = activeSslSocket?.tcpNoDelay ?: pendingTcpNoDelay
+                override fun setSoLinger(on: Boolean, linger: Int) {
+                    pendingSoLingerOn = on
+                    pendingSoLingerVal = linger
+                    activeSslSocket?.setSoLinger(on, linger)
+                }
+                override fun getSoLinger(): Int = activeSslSocket?.soLinger ?: if (pendingSoLingerOn == true) pendingSoLingerVal else -1
+                override fun setReuseAddress(on: Boolean) {
+                    pendingReuseAddress = on
+                    activeSslSocket?.reuseAddress = on
+                }
+                override fun getReuseAddress(): Boolean = activeSslSocket?.reuseAddress ?: (pendingReuseAddress ?: false)
+                override fun setReceiveBufferSize(size: Int) {
+                    pendingReceiveBufferSize = size
+                    activeSslSocket?.receiveBufferSize = size
+                }
+                override fun getReceiveBufferSize(): Int = activeSslSocket?.receiveBufferSize ?: (pendingReceiveBufferSize ?: 0)
+                override fun setSendBufferSize(size: Int) {
+                    pendingSendBufferSize = size
+                    activeSslSocket?.sendBufferSize = size
+                }
+                override fun getSendBufferSize(): Int = activeSslSocket?.sendBufferSize ?: (pendingSendBufferSize ?: 0)
+                override fun setTrafficClass(tc: Int) {
+                    pendingTrafficClass = tc
+                    activeSslSocket?.trafficClass = tc
+                }
+                override fun getTrafficClass(): Int = activeSslSocket?.trafficClass ?: (pendingTrafficClass ?: 0)
+                override fun setOOBInline(on: Boolean) {
+                    pendingOobInline = on
+                    activeSslSocket?.oobInline = on
+                }
+                override fun getOOBInline(): Boolean = activeSslSocket?.oobInline ?: (pendingOobInline ?: false)
+                override fun sendUrgentData(data: Int) {
+                    requireSsl().sendUrgentData(data)
+                }
+                override fun getChannel(): java.nio.channels.SocketChannel? = activeSslSocket?.channel
+                override fun setPerformancePreferences(connectionTime: Int, latency: Int, bandwidth: Int) {
+                    pendingPerfConnTime = connectionTime
+                    pendingPerfLatency = latency
+                    pendingPerfBandwidth = bandwidth
+                    activeSslSocket?.setPerformancePreferences(connectionTime, latency, bandwidth)
+                }
                 override fun isConnected(): Boolean = activeSslSocket?.isConnected == true
                 override fun isClosed(): Boolean = isClosedFlag || (activeSslSocket?.isClosed == true)
                 override fun isBound(): Boolean = activeSslSocket?.isBound ?: false
@@ -1027,6 +1942,7 @@ class XmppConnectionManager(
 
             override fun createSocket(s: java.net.Socket?, host: String?, port: Int, autoClose: Boolean): java.net.Socket {
                 val baseSocket = s ?: throw IllegalArgumentException("Socket cannot be null")
+                val requestedTimeout = try { baseSocket.soTimeout } catch (_: Exception) { 0 }
                 configureKeepAlive(baseSocket)
                 val sslSocket = delegateSslFactory.createSocket(
                     baseSocket,
@@ -1034,7 +1950,7 @@ class XmppConnectionManager(
                     port,
                     autoClose
                 ) as javax.net.ssl.SSLSocket
-                configureAndVerifySslSocket(sslSocket)
+                configureAndVerifySslSocket(sslSocket, requestedTimeout)
                 return sslSocket
             }
 
@@ -1068,40 +1984,8 @@ class XmppConnectionManager(
         }
     }
 
-    private inline fun <reified T : Throwable> findCause(throwable: Throwable?): T? {
-        var curr: Throwable? = throwable
-        while (curr != null) {
-            if (curr is T) return curr
-            curr = curr.cause
-        }
-        return null
-    }
-
-    private fun isTlsCertificateException(throwable: Throwable?): Boolean {
-        var curr: Throwable? = throwable
-        while (curr != null) {
-            if (curr is javax.net.ssl.SSLHandshakeException ||
-                curr is javax.net.ssl.SSLPeerUnverifiedException ||
-                curr is java.security.cert.CertificateException ||
-                curr is java.security.cert.CertPathValidatorException ||
-                curr is java.security.cert.CertPathBuilderException
-            ) {
-                return true
-            }
-            val msg = curr.message?.lowercase(Locale.ROOT) ?: ""
-            if (msg.contains("certpath") ||
-                msg.contains("trust anchor") ||
-                msg.contains("pkix") ||
-                msg.contains("certificateexpired") ||
-                msg.contains("certificate not yet valid") ||
-                msg.contains("unacceptable certificate")
-            ) {
-                return true
-            }
-            curr = curr.cause
-        }
-        return false
-    }
+    private inline fun <reified T : Throwable> findCause(throwable: Throwable?): T? =
+        findCauseInChain(throwable, T::class.java)
 
     private fun mapRegistrationTlsOrSecurityError(
         e: Throwable,
@@ -1109,7 +1993,7 @@ class XmppConnectionManager(
         cleanDomain: String
     ): Throwable {
         findCause<SmackException.SecurityRequiredByServerException>(e)?.let {
-            return Exception("Server mewajibkan TLS, aktifkan TLS.", e)
+            return RegistrationTlsException("Server mewajibkan TLS, aktifkan TLS.")
         }
         findCause<SmackException.SecurityRequiredByClientException>(e)?.let {
             return RegistrationTlsException("Server tidak mendukung TLS (${extractDeepestMessage(it)}).")
@@ -1119,6 +2003,9 @@ class XmppConnectionManager(
                 "Koneksi TLS ke $hostLabel gagal karena sertifikat SSL server tidak dipercaya atau tidak cocok dengan domain $cleanDomain (${extractDeepestMessage(e)})."
             )
         }
+        if (isTransientSocketDisconnect(e)) {
+            return Exception("Koneksi terputus sementara saat menghubungi $hostLabel (${extractDeepestMessage(e)}).", e)
+        }
         if (findCause<javax.net.ssl.SSLException>(e) != null) {
             return RegistrationTlsException(
                 "Koneksi TLS ke $hostLabel gagal (${extractDeepestMessage(e)})."
@@ -1127,18 +2014,7 @@ class XmppConnectionManager(
         return e
     }
 
-    private fun extractDeepestMessage(throwable: Throwable?): String {
-        var curr = throwable
-        var best = throwable?.localizedMessage ?: throwable?.message ?: "Unknown error"
-        while (curr != null) {
-            val m = curr.localizedMessage ?: curr.message
-            if (!m.isNullOrBlank()) best = m
-            curr = curr.cause
-        }
-        return best
-    }
-
-    private fun openRegistrationConnection(
+    private suspend fun openRegistrationConnection(
         cleanDomain: String,
         explicitHost: String,
         port: Int,
@@ -1147,6 +2023,12 @@ class XmppConnectionManager(
         if (port == 5223 && !useTls) {
             throw IllegalArgumentException(
                 "Port 5223 membutuhkan Direct TLS. Aktifkan TLS atau gunakan port 5222."
+            )
+        }
+        if (!useTls) {
+            Log.w(
+                TAG,
+                "PERINGATAN KEAMANAN: Pengguna menonaktifkan TLS (useTls=false) secara eksplisit untuk registrasi ke $cleanDomain."
             )
         }
 
@@ -1158,19 +2040,33 @@ class XmppConnectionManager(
             useTls -> ConnectionConfiguration.SecurityMode.required
             else -> ConnectionConfiguration.SecurityMode.disabled
         }
+
+        val effectiveHost = sanitizeHost(explicitHost)
+        val (resolvedDirectHost, resolvedDirectPort) = if (isDirectTls && effectiveHost.isBlank()) {
+            resolveDirectTlsTarget(cleanDomain, port)
+        } else {
+            effectiveHost to port
+        }
+
         val socketFactory: javax.net.SocketFactory = if (isDirectTls) {
-            createDirectTlsSocketFactory(cleanDomain, port)
+            createDirectTlsSocketFactory(cleanDomain, resolvedDirectPort)
         } else {
             createKeepAliveSocketFactory()
         }
 
-        fun buildConn(forceHost: String?): XMPPTCPConnection {
+        fun buildConn(forceHost: String?, targetPort: Int = port): XMPPTCPConnection {
             val builder = XMPPTCPConnectionConfiguration.builder()
                 .setXmppDomain(domainJid)
-                .setPort(port)
+                .setPort(targetPort)
                 .setConnectTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
                 .setSocketFactory(socketFactory)
                 .setSecurityMode(securityMode)
+            if (useTls && !isDirectTls) {
+                val tlsProtocols = resolveSupportedTlsProtocols()
+                if (tlsProtocols.isNotEmpty()) {
+                    builder.setEnabledSSLProtocols(tlsProtocols)
+                }
+            }
             if (!forceHost.isNullOrBlank()) {
                 builder.setHost(forceHost)
             }
@@ -1179,9 +2075,10 @@ class XmppConnectionManager(
             return conn
         }
 
-        val effectiveHost = sanitizeHost(explicitHost)
-        if (effectiveHost.isNotBlank()) {
-            val conn = buildConn(effectiveHost)
+        if (isDirectTls || effectiveHost.isNotBlank()) {
+            val targetHost = if (isDirectTls) resolvedDirectHost else effectiveHost
+            val targetPort = if (isDirectTls) resolvedDirectPort else port
+            val conn = buildConn(targetHost, targetPort)
             try {
                 conn.connect()
                 return conn
@@ -1189,13 +2086,13 @@ class XmppConnectionManager(
                 try {
                     conn.disconnect()
                 } catch (de: Exception) {
-                    Log.w(TAG, "Failed disconnecting registration connection ($effectiveHost): ${de.message}")
+                    Log.w(TAG, "Failed disconnecting registration connection ($targetHost:$targetPort): ${de.message}")
                 }
-                throw mapRegistrationTlsOrSecurityError(e, effectiveHost, cleanDomain)
+                throw mapRegistrationTlsOrSecurityError(e, targetHost, cleanDomain)
             }
         }
 
-        // No explicit host -> let Smack perform DNS SRV (_xmpp-client._tcp.<domain>) lookup first
+        // No explicit host and not Direct TLS -> let Smack perform DNS SRV (_xmpp-client._tcp.<domain>) lookup first
         val srvConn = buildConn(null)
         return try {
             Log.d(TAG, "Connecting to $cleanDomain using DNS SRV (port=$port, tls=$useTls)")
@@ -1207,8 +2104,14 @@ class XmppConnectionManager(
             } catch (de: Exception) {
                 Log.w(TAG, "Failed disconnecting SRV registration connection: ${de.message}")
             }
+            if (isTlsCertificateException(e) ||
+                findCause<SmackException.SecurityRequiredByServerException>(e) != null ||
+                findCause<SmackException.SecurityRequiredByClientException>(e) != null
+            ) {
+                throw mapRegistrationTlsOrSecurityError(e, cleanDomain, cleanDomain)
+            }
             val mappedSrv = mapRegistrationTlsOrSecurityError(e, cleanDomain, cleanDomain)
-            if (mappedSrv !== e) {
+            if (mappedSrv !== e && !isTransientSocketDisconnect(e)) {
                 throw mappedSrv
             }
             // Fallback to direct domain host if SRV failed due to Android DNS/host resolution
@@ -1851,98 +2754,165 @@ class XmppConnectionManager(
         }
     }
 
-    suspend fun querySoftwareVersion(targetJid: String): Result<com.ndregil.inchat.data.model.ClientCaps> = withContext(Dispatchers.IO) {
-        val conn = tcpConnection ?: return@withContext Result.failure(Exception("Disconnected"))
-        try {
-            val jidStr = targetJid.trim()
-            if (jidStr.isBlank()) {
-                return@withContext Result.failure(Exception("JID target tidak valid"))
-            }
+    suspend fun querySoftwareVersion(targetJid: String): Result<ClientCaps> {
+        return querySoftwareVersion(targetJid, forceRefresh = false)
+    }
 
-            var jid: org.jxmpp.jid.Jid = try {
-                JidCreate.from(jidStr)
-            } catch (e: Exception) {
-                return@withContext Result.failure(Exception("Format JID tidak valid: $jidStr"))
-            }
+    suspend fun querySoftwareVersion(targetJid: String, forceRefresh: Boolean): Result<ClientCaps> = withContext(Dispatchers.IO) {
+        val jidStr = targetJid.trim()
+        if (jidStr.isBlank()) {
+            return@withContext Result.failure(
+                VersionQueryException(VersionQueryErrorReason.INVALID_JID, "JID target tidak valid")
+            )
+        }
 
-            // If bare JID, try to find a full JID from Roster presence if available
-            if (!jid.hasResource()) {
+        val inputJid: org.jxmpp.jid.Jid = try {
+            JidCreate.from(jidStr)
+        } catch (e: Exception) {
+            return@withContext Result.failure(
+                VersionQueryException(VersionQueryErrorReason.INVALID_JID, "Format JID tidak valid: $jidStr", e)
+            )
+        }
+
+        val conn = tcpConnection
+        if (conn == null || !conn.isConnected || !conn.isAuthenticated) {
+            return@withContext Result.failure(
+                VersionQueryException(VersionQueryErrorReason.DISCONNECTED, "Koneksi XMPP terputus atau belum terautentikasi")
+            )
+        }
+
+        var selectedPresence: Presence? = null
+        val resolvedJid: org.jxmpp.jid.Jid = if (inputJid.hasResource()) {
+            try {
+                val roster = org.jivesoftware.smack.roster.Roster.getInstanceFor(conn)
+                selectedPresence = roster.getPresences(inputJid.asBareJid())
+                    .firstOrNull { it.from?.toString().equals(jidStr, ignoreCase = true) }
+            } catch (_: Exception) {}
+            if (selectedPresence == null) {
                 try {
-                    val roster = org.jivesoftware.smack.roster.Roster.getInstanceFor(conn)
-                    val presence = roster.getPresence(jid.asBareJid())
-                    if (presence.isAvailable && presence.from != null) {
-                        jid = presence.from
-                        Log.d(TAG, "Resolved bare JID $targetJid to full JID $jid from roster presence")
-                    } else {
-                        val availablePres = roster.getPresences(jid.asBareJid()).firstOrNull { it.isAvailable && it.from != null }
-                        if (availablePres != null) {
-                            jid = availablePres.from
-                            Log.d(TAG, "Resolved bare JID $targetJid to full JID $jid from roster presences list")
+                    val bareEntity = inputJid.asEntityBareJidIfPossible()
+                    val fullEntity = inputJid.asEntityFullJidIfPossible()
+                    if (bareEntity != null && fullEntity != null) {
+                        selectedPresence = mucManager?.getMultiUserChat(bareEntity)?.getOccupantPresence(fullEntity)
+                    }
+                } catch (_: Exception) {}
+            }
+            inputJid
+        } else {
+            val presences = try {
+                org.jivesoftware.smack.roster.Roster.getInstanceFor(conn).getPresences(inputJid.asBareJid())
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal mengambil daftar presence untuk $jidStr: ${e.message}")
+                emptyList()
+            }
+            val candidates = presences.mapNotNull { pres ->
+                val fromFull = pres.from?.takeIf { it.hasResource() }?.toString() ?: return@mapNotNull null
+                val order = presenceSequenceMap[fromFull.lowercase()] ?: 0L
+                PresenceCandidate(
+                    fullJid = fromFull,
+                    priority = pres.priority,
+                    receivedOrder = order,
+                    isAvailable = pres.isAvailable
+                )
+            }
+            val bestFullJidStr = selectBestAvailableResource(candidates)
+                ?: return@withContext Result.failure(
+                    VersionQueryException(VersionQueryErrorReason.OFFLINE, "Pengguna sedang offline")
+                )
+            selectedPresence = presences.firstOrNull { it.from?.toString().equals(bestFullJidStr, ignoreCase = true) }
+            Log.d(TAG, "Memilih resource prioritas tertinggi untuk $jidStr -> $bestFullJidStr")
+            JidCreate.from(bestFullJidStr)
+        }
+
+        val resolvedFullStr = resolvedJid.toString()
+        val cachedPresenceCaps = ClientRegistryManager.getCachedCaps(resolvedFullStr)
+        val extractedTriple = ClientRegistryManager.extractCapsTripleFromPresence(selectedPresence)
+        val existingPresenceCaps = if (extractedTriple != null) {
+            ClientCaps.resolveFor(
+                name = "",
+                jid = resolvedFullStr,
+                node = extractedTriple.first,
+                ver = extractedTriple.second,
+                hash = extractedTriple.third
+            )
+        } else {
+            cachedPresenceCaps
+        }
+
+        return@withContext executeVersionFallbackChain(
+            targetFullJid = resolvedFullStr,
+            forceRefresh = forceRefresh,
+            existingPresenceCaps = existingPresenceCaps,
+            fetchCached = { full -> ClientRegistryManager.getFreshVersionCachedCaps(full) },
+            queryVersionIq = { full ->
+                if (!conn.isConnected || !conn.isAuthenticated) {
+                    throw VersionQueryException(
+                        VersionQueryErrorReason.DISCONNECTED,
+                        "Koneksi XMPP terputus atau belum terautentikasi"
+                    )
+                }
+                val iqJid = JidCreate.from(full)
+                val versionIq = Version(iqJid)
+                val collector = conn.createStanzaCollectorAndSend(versionIq)
+                val resp = try {
+                    collector.nextResultOrThrow<Version>(VERSION_IQ_TIMEOUT_MS)
+                } finally {
+                    collector.cancel()
+                }
+                VersionQueryReply(
+                    name = resp.name ?: "",
+                    version = resp.version ?: "",
+                    os = resp.os ?: ""
+                )
+            },
+            queryDiscoCaps = { full, node, ver, hash ->
+                if (!conn.isConnected || !conn.isAuthenticated) {
+                    null
+                } else {
+                    val iqJid = JidCreate.from(full)
+                    val localByUser = try { EntityCapsManager.getDiscoverInfoByUser(iqJid) } catch (_: Exception) { null }
+                    val localByNodeVer = if (localByUser == null && node.isNotBlank() && ver.isNotBlank()) {
+                        try { EntityCapsManager.getDiscoveryInfoByNodeVer("$node#$ver") } catch (_: Exception) { null }
+                    } else null
+                    val localInfo = localByUser ?: localByNodeVer
+                    val discoInfo = localInfo ?: run {
+                        val queryNode = if (node.isNotBlank() && ver.isNotBlank() && ver != "kFwX23eY765qL90mN12aBcDeFgH=") {
+                            "$node#$ver"
+                        } else null
+
+                        fun sendDisco(targetNode: String?): DiscoverInfo? {
+                            val discoIq = DiscoverInfo().apply {
+                                type = IQ.Type.get
+                                to = iqJid
+                                if (!targetNode.isNullOrBlank()) {
+                                    this.node = targetNode
+                                }
+                            }
+                            val col = conn.createStanzaCollectorAndSend(discoIq)
+                            return try {
+                                col.nextResultOrThrow<DiscoverInfo>(DISCO_IQ_TIMEOUT_MS)
+                            } finally {
+                                col.cancel()
+                            }
+                        }
+
+                        if (queryNode != null) {
+                            try {
+                                sendDisco(queryNode)
+                            } catch (_: XMPPException.XMPPErrorException) {
+                                sendDisco(null)
+                            }
+                        } else {
+                            sendDisco(null)
                         }
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to resolve full JID from roster for $targetJid: ${e.message}")
+                    ClientRegistryManager.fromDiscoverInfo(discoInfo, node, ver, hash, full)
                 }
+            },
+            saveCached = { full, caps ->
+                ClientRegistryManager.putCachedCaps(full, caps)
             }
-
-            // Query XEP-0092 Version directly without requiring disco#info preflight
-            // (XEP-0045 Section 7.2.3.2 specifically routes jabber:iq:version to MUC occupants, whereas disco#info is intercepted/blocked)
-            var version: Version? = null
-            try {
-                val versionIq = Version(jid)
-                version = conn.sendIqRequestAndWaitForResponse<Version>(versionIq)
-            } catch (e: org.jivesoftware.smack.XMPPException.XMPPErrorException) {
-                val condition = e.stanzaError?.condition?.toString() ?: ""
-                Log.d(TAG, "Direct Version IQ to $jid returned XMPP error: $condition")
-                return@withContext Result.failure(Exception("Klien tidak mendukung info versi (XEP-0092)"))
-            } catch (e: org.jivesoftware.smack.SmackException.NoResponseException) {
-                Log.d(TAG, "Direct Version IQ to $jid timed out")
-                return@withContext Result.failure(Exception("Waktu habis (klien tidak merespons XEP-0092)"))
-            } catch (e: org.jivesoftware.smack.SmackException.NotConnectedException) {
-                return@withContext Result.failure(Exception("Koneksi terputus"))
-            } catch (e: Exception) {
-                Log.d(TAG, "Direct Version IQ failed for $jid: ${e.message}, falling back to VersionManager")
-                try {
-                    val versionManager = VersionManager.getInstanceFor(conn)
-                    version = versionManager.getVersion(jid)
-                } catch (vmEx: Exception) {
-                    Log.d(TAG, "VersionManager fallback failed for $jid: ${vmEx.message}")
-                }
-            }
-
-            if (version == null) {
-                return@withContext Result.failure(Exception("Tidak ada info versi dari klien"))
-            }
-
-            val vName = version.name?.trim().takeIf { !it.isNullOrBlank() } ?: "Unknown"
-            val vVersion = version.version?.trim().takeIf { !it.isNullOrBlank() } ?: "Tidak diketahui"
-            val vOs = version.os?.trim().takeIf { !it.isNullOrBlank() } ?: "Tidak diketahui"
-
-            val definition = ClientRegistryManager.findDefByName(vName) ?: ClientRegistryManager.resolve(vName, jid.toString(), "")
-            val icon = definition?.iconResId
-            val platform = definition?.platform ?: com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN
-
-            val caps = com.ndregil.inchat.data.model.ClientCaps(
-                clientName = vName,
-                version = vVersion,
-                os = vOs,
-                platform = platform,
-                nodeUri = definition?.canonicalNodeUri ?: "",
-                iconResId = icon,
-                rawNode = vName
-            )
-
-            // Cache caps for future lookups
-            ClientRegistryManager.putCachedCaps(jid.toString(), caps)
-            if (targetJid.isNotBlank() && !targetJid.equals(jid.toString(), ignoreCase = true)) {
-                ClientRegistryManager.putCachedCaps(targetJid, caps)
-            }
-
-            Result.success(caps)
-        } catch (e: Exception) {
-            Log.d(TAG, "querySoftwareVersion info for $targetJid: ${e.message}")
-            Result.failure(e)
-        }
+        )
     }
 
     suspend fun loadVCard(targetJid: String): org.jivesoftware.smackx.vcardtemp.packet.VCard? = withContext(Dispatchers.IO) {
