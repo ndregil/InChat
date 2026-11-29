@@ -83,48 +83,7 @@ class XmppForegroundService : Service() {
     private var networkDebounceJob: Job? = null
 
     @Volatile
-    private var isNetworkAvailable = false
-
-    private val pendingRecoveryIgnoreCooldown = AtomicBoolean(false)
-
-    @Volatile
-    private var networkCallbackRegistered = false
-
-    @Volatile
     private var latestStatus: ConnectionStatus = ConnectionStatus.CONNECTING
-
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            val recoveredFromLoss = !isNetworkAvailable
-            isNetworkAvailable = true
-            if (recoveredFromLoss) {
-                pendingRecoveryIgnoreCooldown.set(true)
-            }
-            Log.d(TAG, "Network available (recoveredFromLoss=$recoveredFromLoss), debouncing XMPP check")
-            scheduleDebouncedNetworkCheck()
-        }
-
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            val recoveredFromLoss = hasInternet && !isNetworkAvailable
-            isNetworkAvailable = hasInternet
-            if (recoveredFromLoss) {
-                pendingRecoveryIgnoreCooldown.set(true)
-            }
-            if (hasInternet && latestStatus != ConnectionStatus.CONNECTED) {
-                scheduleDebouncedNetworkCheck()
-            }
-        }
-
-        override fun onLost(network: Network) {
-            isNetworkAvailable = checkActiveNetworkAvailable()
-            Log.d(TAG, "Network lost, remaining internet available=$isNetworkAvailable")
-            if (!isNetworkAvailable) {
-                networkDebounceJob?.cancel()
-                reconnectJob?.cancel()
-            }
-        }
-    }
 
     override fun onCreate() {
         super.onCreate()
@@ -132,9 +91,6 @@ class XmppForegroundService : Service() {
         startForegroundCompat(createForegroundNotification(latestStatus))
 
         initWakeLock()
-        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        isNetworkAvailable = checkActiveNetworkAvailable()
-        registerNetworkCallback()
         startStatusObserver()
     }
 
@@ -142,7 +98,10 @@ class XmppForegroundService : Service() {
         Log.d(TAG, "onStartCommand: Ensuring foreground state")
         startForegroundCompat(createForegroundNotification(latestStatus))
         acquireTimedWakeLock()
-        scheduleReconnectWithBackoff(immediate = true)
+        scope.launch(Dispatchers.IO) {
+            val repo = XmppRepository.getInstance(applicationContext)
+            repo.performReconnectCheckIfNeeded(ignoreCooldown = true)
+        }
         return START_STICKY
     }
 
@@ -166,11 +125,6 @@ class XmppForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        unregisterNetworkCallback()
-        networkDebounceJob?.cancel()
-        networkDebounceJob = null
-        reconnectJob?.cancel()
-        reconnectJob = null
         monitorJob?.cancel()
         monitorJob = null
         releaseWakeLock()
@@ -221,43 +175,6 @@ class XmppForegroundService : Service() {
         }
     }
 
-    private fun registerNetworkCallback() {
-        val cm = connectivityManager ?: return
-        if (networkCallbackRegistered) return
-        try {
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            cm.registerNetworkCallback(request, networkCallback)
-            networkCallbackRegistered = true
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to register network callback: ${e.message}")
-        }
-    }
-
-    private fun unregisterNetworkCallback() {
-        val cm = connectivityManager ?: return
-        if (!networkCallbackRegistered) return
-        try {
-            cm.unregisterNetworkCallback(networkCallback)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to unregister network callback: ${e.message}")
-        } finally {
-            networkCallbackRegistered = false
-        }
-    }
-
-    private fun checkActiveNetworkAvailable(): Boolean {
-        val cm = connectivityManager ?: return false
-        return try {
-            val network = cm.activeNetwork ?: return false
-            val capabilities = cm.getNetworkCapabilities(network) ?: return false
-            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     private fun startStatusObserver() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
@@ -268,82 +185,11 @@ class XmppForegroundService : Service() {
                 repo.connectionStatus.collectLatest { status ->
                     latestStatus = status
                     updateNotification(status)
-                    if ((status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) &&
-                        isNetworkAvailable &&
-                        reconnectJob?.isActive != true
-                    ) {
-                        scheduleReconnectWithBackoff(immediate = false)
-                    } else if (status == ConnectionStatus.CONNECTED) {
-                        reconnectJob?.cancel()
-                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error monitoring connection status", e)
-            }
-        }
-    }
-
-    private fun scheduleDebouncedNetworkCheck() {
-        networkDebounceJob?.cancel()
-        networkDebounceJob = scope.launch {
-            delay(NETWORK_CALLBACK_DEBOUNCE_MS)
-            if (!isNetworkAvailable && !checkActiveNetworkAvailable()) {
-                return@launch
-            }
-            if (latestStatus == ConnectionStatus.CONNECTED) {
-                pendingRecoveryIgnoreCooldown.set(false)
-                return@launch
-            }
-            if (reconnectJob?.isActive == true) {
-                Log.d(TAG, "Reconnect job already active after network debounce; keeping current backoff")
-                return@launch
-            }
-            scheduleReconnectWithBackoff(immediate = false)
-        }
-    }
-
-    private fun scheduleReconnectWithBackoff(immediate: Boolean) {
-        if (reconnectJob?.isActive == true) {
-            return
-        }
-        reconnectJob = scope.launch(Dispatchers.IO) {
-            var backoffMs = INITIAL_BACKOFF_MS
-            var useImmediateOnce = immediate
-
-            val repo = XmppRepository.getInstance(applicationContext)
-            while (isActive) {
-                if (!isNetworkAvailable && !checkActiveNetworkAvailable()) {
-                    break
-                }
-                val currentStatus = repo.connectionStatus.value
-                if (currentStatus == ConnectionStatus.CONNECTED) {
-                    pendingRecoveryIgnoreCooldown.set(false)
-                    break
-                }
-                val recoveredIgnoreCooldown = pendingRecoveryIgnoreCooldown.getAndSet(false)
-                if (!useImmediateOnce && !recoveredIgnoreCooldown) {
-                    delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
-                }
-                val ignoreCooldownOnce = useImmediateOnce || recoveredIgnoreCooldown
-                useImmediateOnce = false
-
-                val statusNow = repo.connectionStatus.value
-                if (statusNow != ConnectionStatus.CONNECTED &&
-                    statusNow != ConnectionStatus.CONNECTING &&
-                    statusNow != ConnectionStatus.AUTHENTICATING
-                ) {
-                    acquireTimedWakeLock()
-                    repo.performReconnectCheckIfNeeded(ignoreCooldown = ignoreCooldownOnce)
-                }
-                if (repo.connectionStatus.value == ConnectionStatus.CONNECTED) {
-                    pendingRecoveryIgnoreCooldown.set(false)
-                    break
-                }
-                delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
             }
         }
     }

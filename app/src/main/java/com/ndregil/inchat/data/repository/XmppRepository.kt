@@ -276,6 +276,10 @@ class XmppRepository(
         smackRosterManager.setAutoApproveSubscription(enabled)
     }
 
+    fun setStanzaLoggingEnabled(enabled: Boolean) {
+        smackConnectionManager.setStanzaLoggingEnabled(enabled)
+    }
+
     private val _userPresence = kotlinx.coroutines.flow.MutableStateFlow(UserPresence.ONLINE)
     val userPresence: StateFlow<UserPresence> = _userPresence.asStateFlow()
 

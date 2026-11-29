@@ -865,6 +865,56 @@ class XmppConnectionManager(
         fun sanitizeJid(rawJid: String): String = XmppCredentials.sanitizeJid(rawJid)
     }
 
+    /**
+     * Flag konfigurasi XEP-0198 Stream Management Resumption.
+     * Default WAJIB false (sesuai spesifikasi Tahap 3 Langkah 3d).
+     * 
+     * Trade-off:
+     * - ON = Reconnect sangat cepat tanpa kehilangan stanza dalam antrean saat jaringan terputus singkat,
+     *   tetapi berisiko state basi (presence, roster, atau MUC room state tidak sinkron setelah resume lama).
+     * - OFF (Default) = Memastikan setiap reconnect memulai sesi XMPP yang bersih dan sinkron secara penuh,
+     *   namun memerlukan sinkronisasi ulang (roster/MUC join) pada setiap sesi baru.
+     */
+    var streamResumptionEnabled: Boolean = false
+
+    @Volatile
+    private var stanzaLoggingEnabled: Boolean = false
+
+    fun setStanzaLoggingEnabled(enabled: Boolean) {
+        stanzaLoggingEnabled = enabled
+        if (!enabled) {
+            synchronized(_stanzaLogs) {
+                if (_stanzaLogs.value.isNotEmpty()) {
+                    _stanzaLogs.value = emptyList()
+                }
+            }
+            stanzaBuffer.clear()
+        }
+    }
+
+    private val stanzaBuffer = java.util.ArrayDeque<StanzaLog>(200)
+    private val stanzaLogLock = Any()
+    private val lastEmitTime = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun sanitizeStanzaXml(rawXml: String): String {
+        if (rawXml.isBlank()) return rawXml
+        var sanitized = rawXml
+        // Mask password elements in SASL auth or XEP-0077 registration
+        val passwordRegexes = listOf(
+            Regex("""(<password[^>]*>)([^<]*)(</password>)""", RegexOption.IGNORE_CASE),
+            Regex("""(password=['"])([^'"]*)(['"])""", RegexOption.IGNORE_CASE),
+            Regex("""(<auth[^>]*>)([^<]*)(</auth>)""", RegexOption.IGNORE_CASE)
+        )
+        for (rx in passwordRegexes) {
+            sanitized = rx.replace(sanitized) { match ->
+                val group1 = match.groupValues[1]
+                val group3 = match.groupValues[3]
+                "$group1*****$group3"
+            }
+        }
+        return sanitized
+    }
+
     private val _connectionStatus = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
 
@@ -1261,10 +1311,9 @@ class XmppConnectionManager(
             val connection = XMPPTCPConnection(configuration)
             localConnection = connection
 
-            // Enable Stream Management (XEP-0198) without Resumption:
-            // Setiap reconnect harus menjadi sesi bersih agar presence, roster, dan room sinkron.
+            // Enable Stream Management (XEP-0198) with configurable resumption flag
             connection.setUseStreamManagement(true)
-            connection.setUseStreamManagementResumption(false)
+            connection.setUseStreamManagementResumption(streamResumptionEnabled)
 
             connection.addConnectionListener(smackConnectionListener)
             connection.addAsyncStanzaListener(
@@ -3151,19 +3200,30 @@ class XmppConnectionManager(
         type: String,
         roomJid: String? = null
     ) {
+        if (!stanzaLoggingEnabled) return
+        val sanitized = sanitizeStanzaXml(rawXml)
         val log = StanzaLog(
             direction = direction,
-            rawXml = rawXml,
+            rawXml = sanitized,
             stanzaType = type,
             roomJid = roomJid
         )
-        synchronized(_stanzaLogs) {
-            val current = _stanzaLogs.value.toMutableList()
-            if (current.size >= 200) {
-                current.removeAt(current.size - 1)
+        synchronized(stanzaLogLock) {
+            if (stanzaBuffer.size >= 200) {
+                stanzaBuffer.removeLast()
             }
-            current.add(0, log)
-            _stanzaLogs.value = current
+            stanzaBuffer.addFirst(log)
+
+            val now = System.currentTimeMillis()
+            val last = lastEmitTime.get()
+            if (now - last >= 250) {
+                if (lastEmitTime.compareAndSet(last, now)) {
+                    val snapshot = stanzaBuffer.toList()
+                    synchronized(_stanzaLogs) {
+                        _stanzaLogs.value = snapshot
+                    }
+                }
+            }
         }
     }
 }

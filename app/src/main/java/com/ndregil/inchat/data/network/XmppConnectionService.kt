@@ -5,7 +5,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.util.Log
+import com.ndregil.inchat.data.model.ConnectionErrorType
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.repository.XmppRepository
 import kotlinx.coroutines.CoroutineScope
@@ -28,17 +30,22 @@ class XmppConnectionService(
 ) {
     companion object {
         private const val TAG = "XmppConnectionService"
-        private const val RECONNECT_DELAY_MS = 5000L
+        private const val RECONNECT_DELAY_MS = 3000L
+        private const val NETWORK_DEBOUNCE_MS = 500L
     }
 
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private val activeNetworks = mutableSetOf<Network>()
-    private val isNetworkAvailable: Boolean
-        get() = synchronized(activeNetworks) { activeNetworks.isNotEmpty() }
+    
+    @Volatile
+    private var lastActiveNetwork: Network? = null
+
+    @Volatile
+    private var isNetworkAvailable: Boolean = false
 
     private var connectionJob: Job? = null
     private var watchdogJob: Job? = null
     private var statusObserverJob: Job? = null
+    private var networkProbeDebounceJob: Job? = null
 
     @Volatile
     private var isDelayingReconnect = false
@@ -46,20 +53,38 @@ class XmppConnectionService(
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            val activeCount = synchronized(activeNetworks) {
-                activeNetworks.add(network)
-                activeNetworks.size
+            val previousNetwork = lastActiveNetwork
+            lastActiveNetwork = network
+            isNetworkAvailable = true
+            val isNewNetwork = previousNetwork == null || previousNetwork != network
+            Log.i(TAG, "Network available: $network (isNewNetwork=$isNewNetwork)")
+            if (isNewNetwork) {
+                scheduleDebouncedNetworkProbe(network, isNew = true)
             }
-            Log.i(TAG, "Network available ($network, activeNetworks=$activeCount), triggering reconnection check.")
-            triggerReconnection(ignoreCooldown = true)
         }
 
         override fun onLost(network: Network) {
-            val remainingCount = synchronized(activeNetworks) {
-                activeNetworks.remove(network)
-                activeNetworks.size
+            Log.i(TAG, "Network lost: $network")
+            if (lastActiveNetwork == network || connectivityManager.activeNetwork == null) {
+                lastActiveNetwork = null
+                isNetworkAvailable = checkInternetAvailable()
+                if (!isNetworkAvailable) {
+                    Log.i(TAG, "All networks lost; marking network unavailable.")
+                } else {
+                    // Fallback to another active network if available
+                    scheduleDebouncedNetworkProbe(connectivityManager.activeNetwork, isNew = false)
+                }
             }
-            Log.i(TAG, "Network lost ($network), remaining activeNetworks=$remainingCount.")
+        }
+    }
+
+    private fun checkInternetAvailable(): Boolean {
+        return try {
+            val active = connectivityManager.activeNetwork ?: return false
+            val caps = connectivityManager.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -77,10 +102,14 @@ class XmppConnectionService(
 
     private fun registerNetworkCallback() {
         try {
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            connectivityManager.registerNetworkCallback(request, networkCallback)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connectivityManager.registerDefaultNetworkCallback(networkCallback)
+            } else {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                connectivityManager.registerNetworkCallback(request, networkCallback)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to register network callback: ${e.message}")
         }
@@ -90,12 +119,14 @@ class XmppConnectionService(
             val activeNetwork = connectivityManager.activeNetwork
             val caps = connectivityManager.getNetworkCapabilities(activeNetwork)
             if (activeNetwork != null && caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
-                synchronized(activeNetworks) {
-                    activeNetworks.add(activeNetwork)
-                }
+                lastActiveNetwork = activeNetwork
+                isNetworkAvailable = true
+            } else {
+                isNetworkAvailable = checkInternetAvailable()
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed checking initial network state: ${e.message}")
+            isNetworkAvailable = checkInternetAvailable()
         }
 
         startWatchdog()
@@ -108,6 +139,7 @@ class XmppConnectionService(
             while (true) {
                 delay(30000) // Check every 30 seconds
                 tickCount++
+                isNetworkAvailable = checkInternetAvailable()
                 if (isNetworkAvailable &&
                     (repository.connectionStatus.value == ConnectionStatus.DISCONNECTED ||
                      repository.connectionStatus.value == ConnectionStatus.ERROR)) {
@@ -128,6 +160,7 @@ class XmppConnectionService(
         statusObserverJob = scope.launch {
             repository.connectionStatus.collectLatest { status ->
                 if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) {
+                    isNetworkAvailable = checkInternetAvailable()
                     if (isNetworkAvailable) {
                         Log.d(TAG, "Connection lost but network is available, scheduled retry.")
                         triggerReconnection()
@@ -137,7 +170,40 @@ class XmppConnectionService(
         }
     }
 
+    private fun scheduleDebouncedNetworkProbe(network: Network?, isNew: Boolean) {
+        networkProbeDebounceJob?.cancel()
+        networkProbeDebounceJob = scope.launch(Dispatchers.IO) {
+            delay(NETWORK_DEBOUNCE_MS)
+            isNetworkAvailable = checkInternetAvailable()
+            if (!isNetworkAvailable) {
+                Log.d(TAG, "Skipping network probe: no internet capability.")
+                return@launch
+            }
+
+            // Do not probe or reconnect if authentication permanently failed or no account configured
+            val lastErrType = repository.connectionErrorType.value
+            if (lastErrType == ConnectionErrorType.AUTH_FAILED) {
+                Log.w(TAG, "Skipping network change probe because last error was AUTH_FAILED.")
+                return@launch
+            }
+
+            Log.i(TAG, "Executing network change probe for network $network (isNew=$isNew)")
+            val isAlive = repository.probeConnection(timeoutMs = 2500L)
+            if (!isAlive) {
+                Log.w(TAG, "Network change probe failed; triggering forced reconnection check.")
+                repository.performReconnectCheckIfNeeded(ignoreCooldown = true)
+            }
+        }
+    }
+
     private fun triggerReconnection(ignoreCooldown: Boolean = false) {
+        // Do not reconnect if AUTH_FAILED
+        val lastErrType = repository.connectionErrorType.value
+        if (lastErrType == ConnectionErrorType.AUTH_FAILED) {
+            Log.w(TAG, "Skipping triggerReconnection because last error was AUTH_FAILED.")
+            return
+        }
+
         if (reconnectMutex.isLocked && !isDelayingReconnect) {
             Log.d(TAG, "Reconnect check is already executing; skipping duplicate trigger.")
             return
@@ -158,7 +224,8 @@ class XmppConnectionService(
                 } finally {
                     isDelayingReconnect = false
                 }
-                if (isNetworkAvailable) {
+                isNetworkAvailable = checkInternetAvailable()
+                if (isNetworkAvailable && repository.connectionErrorType.value != ConnectionErrorType.AUTH_FAILED) {
                     Log.i(TAG, "Attempting to reconnect XMPP...")
                     repository.performReconnectCheckIfNeeded(ignoreCooldown = ignoreCooldown)
                 }
@@ -184,9 +251,9 @@ class XmppConnectionService(
         statusObserverJob = null
         connectionJob?.cancel()
         connectionJob = null
+        networkProbeDebounceJob?.cancel()
+        networkProbeDebounceJob = null
         isDelayingReconnect = false
-        synchronized(activeNetworks) {
-            activeNetworks.clear()
-        }
+        lastActiveNetwork = null
     }
 }

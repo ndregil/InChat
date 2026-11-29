@@ -845,6 +845,14 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val whisperTargetOccupant = MutableStateFlow<RoomOccupant?>(null)
     val replyingToMessage = MutableStateFlow<XmppMessage?>(null)
 
+    init {
+        viewModelScope.launch {
+            isStanzaConsoleOpen.collect { isOpen ->
+                repository.setStanzaLoggingEnabled(isOpen)
+            }
+        }
+    }
+
     // Theme state - observe persisted themePreferences and update DataStore
     val isDarkMode: StateFlow<Boolean?> = themePreferences.map { it.isDarkModeOverride }.stateIn(
         scope = viewModelScope,

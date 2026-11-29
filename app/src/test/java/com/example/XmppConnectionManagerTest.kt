@@ -458,4 +458,76 @@ class XmppConnectionManagerTest {
         assertNull(manager.lastErrorType.value)
         assertNull(manager.lastError.value)
     }
+
+    @Test
+    fun testStreamResumptionDefaultFalseD5() {
+        val manager = XmppConnectionManager()
+        assertFalse("streamResumptionEnabled must default to false", manager.streamResumptionEnabled)
+    }
+
+    @Test
+    fun testStanzaLoggingRingBufferAndSanitizationD6() {
+        val manager = XmppConnectionManager()
+        
+        // 1. Saat logging disabled (default), logStanza tidak boleh mengisi stanzaLogs atau melakukan serialisasi
+        manager.setStanzaLoggingEnabled(false)
+        val method = XmppConnectionManager::class.java.getDeclaredMethod(
+            "logStanza",
+            com.ndregil.inchat.data.model.StanzaDirection::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java
+        ).apply { isAccessible = true }
+
+        method.invoke(manager, com.ndregil.inchat.data.model.StanzaDirection.OUTGOING, "<message>hello</message>", "MESSAGE", null)
+        org.junit.Assert.assertTrue(manager.stanzaLogs.value.isEmpty())
+
+        // 2. Aktifkan logging stanza
+        manager.setStanzaLoggingEnabled(true)
+
+        // Uji penyamaran kredensial (password dalam element dan attribute auth/password)
+        val rawAuth = "<auth mechanism=\"PLAIN\">AGFsaWNlAHNlY3JldFBhc3N3b3Jk</auth>"
+        val rawPasswordTag = "<password>mySecretPass123</password>"
+        val rawAttr = "<iq type=\"set\" password=\"secret123\" />"
+
+        val sanitizedAuth = manager.sanitizeStanzaXml(rawAuth)
+        org.junit.Assert.assertFalse(sanitizedAuth.contains("AGFsaWNlAHNlY3JldFBhc3N3b3Jk"))
+        org.junit.Assert.assertTrue(sanitizedAuth.contains("*****"))
+
+        val sanitizedPwdTag = manager.sanitizeStanzaXml(rawPasswordTag)
+        org.junit.Assert.assertFalse(sanitizedPwdTag.contains("mySecretPass123"))
+        org.junit.Assert.assertEquals("<password>*****</password>", sanitizedPwdTag)
+
+        val sanitizedAttr = manager.sanitizeStanzaXml(rawAttr)
+        org.junit.Assert.assertFalse(sanitizedAttr.contains("secret123"))
+        org.junit.Assert.assertTrue(sanitizedAttr.contains("password=\"*****\""))
+
+        // 3. Uji batas ring buffer maksimum 200 dan urutan
+        for (i in 1..250) {
+            method.invoke(
+                manager,
+                com.ndregil.inchat.data.model.StanzaDirection.INCOMING,
+                "<message id=\"$i\">msg $i</message>",
+                "MESSAGE",
+                null
+            )
+        }
+
+        // Paksa flush buffer karena throttling 250ms
+        val bufferField = XmppConnectionManager::class.java.getDeclaredField("stanzaBuffer").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val deque = bufferField.get(manager) as java.util.ArrayDeque<com.ndregil.inchat.data.model.StanzaLog>
+        org.junit.Assert.assertTrue(deque.size <= 200)
+
+        // Set langsung _stanzaLogs untuk verifikasi snapshot
+        val stanzaLogsField = XmppConnectionManager::class.java.getDeclaredField("_stanzaLogs").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val logsFlow = stanzaLogsField.get(manager) as kotlinx.coroutines.flow.MutableStateFlow<List<com.ndregil.inchat.data.model.StanzaLog>>
+        logsFlow.value = deque.toList()
+
+        val logs = manager.stanzaLogs.value
+        org.junit.Assert.assertTrue("Logs size must not exceed 200, got ${logs.size}", logs.size <= 200)
+        // Stanza terbaru harus di indeks 0 (LIFO / Ring buffer addFirst)
+        org.junit.Assert.assertTrue(logs.first().rawXml.contains("id=\"250\""))
+    }
 }
