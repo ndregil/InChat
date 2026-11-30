@@ -1,7 +1,10 @@
 package com.ndregil.inchat.ui.components
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,6 +67,7 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -636,6 +640,52 @@ private fun WhisperExpandedCard(
     ) { uri ->
         uri?.let {
             pendingAttachment = resolvePendingAttachment(context = context, uri = it)
+        }
+    }
+
+    val sendWhisperContact: (ContactAttachmentData?) -> Unit = { contact ->
+        if (contact != null) {
+            onSendWhisper(ContactAttachmentHelper.formatContactMessage(contact))
+        } else {
+            Toast.makeText(
+                context,
+                context.getString(R.string.contact_read_failed_toast),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val pickContactLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickContact()
+    ) { contactUri ->
+        contactUri?.let { uri ->
+            sendWhisperContact(ContactAttachmentHelper.extractContactFromUri(context, uri))
+        }
+    }
+
+    val fallbackPhonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.data?.let { phoneUri ->
+                sendWhisperContact(ContactAttachmentHelper.extractContactFromPhoneUri(context, phoneUri))
+            }
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            pickContactLauncher.launch(null)
+        } else {
+            try {
+                fallbackPhonePickerLauncher.launch(
+                    Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+                )
+            } catch (_: Exception) {
+                pickContactLauncher.launch(null)
+            }
         }
     }
 
@@ -1246,6 +1296,21 @@ private fun WhisperExpandedCard(
                                         }
                                     )
                                     DropdownMenuItem(
+                                        text = { Text(strings.sendContact) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        modifier = Modifier.testTag("menu_attach_contact_whisper"),
+                                        onClick = {
+                                            showAttachMenu = false
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                                                pickContactLauncher.launch(null)
+                                            } else {
+                                                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text(strings.sendLocationTitle) },
                                         leadingIcon = {
                                             Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFFEF4444))
@@ -1559,22 +1624,31 @@ private fun WhisperMiniAirBubble(
                         )
                     }
                 }
-                LinkifiedText(
-                    text = if (isTranslated && !showOriginal) (msg.translatedBody ?: msg.body) else msg.body,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    ),
-                    color = textColor,
-                    linkColor = linkColor,
-                    enableRichFormatting = true
-                )
-                InlineUrlImagePreviews(
-                    text = msg.body,
-                    extraUrls = listOfNotNull(msg.fileUrl),
-                    mimeTypeHint = msg.fileMimeType,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
+                if (ContactAttachmentHelper.isContactMessage(msg.body)) {
+                    ContactMessageBubbleContent(
+                        message = msg,
+                        textColor = textColor,
+                        accentColor = linkColor,
+                        isCompact = true
+                    )
+                } else {
+                    LinkifiedText(
+                        text = if (isTranslated && !showOriginal) (msg.translatedBody ?: msg.body) else msg.body,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        ),
+                        color = textColor,
+                        linkColor = linkColor,
+                        enableRichFormatting = true
+                    )
+                    InlineUrlImagePreviews(
+                        text = msg.body,
+                        extraUrls = listOfNotNull(msg.fileUrl),
+                        mimeTypeHint = msg.fileMimeType,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

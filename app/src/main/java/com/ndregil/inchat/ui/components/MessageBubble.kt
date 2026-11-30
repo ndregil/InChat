@@ -429,6 +429,12 @@ fun MessageBubble(
                             else -> {
                                 if (message.body.contains("geo:") || message.body.contains("Berbagi Lokasi")) {
                                     LocationMessageBubbleContent(message = message, textColor = textColor)
+                                } else if (ContactAttachmentHelper.isContactMessage(message.body)) {
+                                    ContactMessageBubbleContent(
+                                        message = message,
+                                        textColor = textColor,
+                                        accentColor = effectiveAccentColor
+                                    )
                                 } else {
                                     var showOriginal by remember(message.id) { mutableStateOf(false) }
                                     val isTranslated = !message.translatedBody.isNullOrBlank()
@@ -518,7 +524,8 @@ fun MessageBubble(
                         message.messageType != MessageType.CALL_SIGNALLING &&
                         !OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body) &&
                         !message.body.contains("geo:") &&
-                        !message.body.contains("Berbagi Lokasi")
+                        !message.body.contains("Berbagi Lokasi") &&
+                        !ContactAttachmentHelper.isContactMessage(message.body)
                     ) {
                         InlineUrlImagePreviews(
                             text = message.body,

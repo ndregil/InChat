@@ -159,4 +159,15 @@
     <string name="debug_last_crash_copy">Salin</string>
     <string name="debug_last_crash_close">Tutup</string>
     <string name="debug_last_crash_copied">Laporan crash disalin</string>
+
+    <!-- Contact Attachments -->
+    <string name="contact_card_label">Kontak Telepon</string>
+    <string name="save_to_contacts_btn">Simpan ke Kontak</string>
+    <string name="contact_copy_btn">Salin Kontak</string>
+    <string name="contact_copied_toast">Detail kontak disalin</string>
+    <string name="contact_open_save_failed_toast">Tidak dapat membuka aplikasi Kontak</string>
+    <string name="contact_read_failed_toast">Gagal membaca detail kontak</string>
+    <string name="contact_dial_failed_toast">Tidak dapat membuka aplikasi Telepon</string>
+    <string name="contact_email_failed_toast">Tidak dapat membuka aplikasi Email</string>
+    <string name="contact_no_details_label">Tidak ada nomor telepon atau email</string>
 </resources>
