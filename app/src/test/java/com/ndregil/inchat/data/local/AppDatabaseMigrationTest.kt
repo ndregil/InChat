@@ -300,4 +300,198 @@ class AppDatabaseMigrationTest {
 
         migratedDb.close()
     }
+
+    @Test
+    fun migrate23To24_preservesAvatarsStoriesStoryViewersClientCapabilities_andIndices() {
+        val db = helper.createDatabase(TEST_DB, 23)
+
+        db.execSQL("""
+            INSERT INTO avatars (jid, avatarBytes, timestamp)
+            VALUES ('buddy@example.com', X'89504E47', 1700000000000)
+        """)
+        db.execSQL("""
+            INSERT INTO stories (id, senderJid, senderName, text, mediaUrl, mediaType, backgroundColorHex, timestamp, isMine, isViewed)
+            VALUES ('story-1', 'buddy@example.com', 'Buddy', 'Halo Story', NULL, 'TEXT', '#0284C7', 1700000001000, 0, 0)
+        """)
+        db.execSQL("""
+            INSERT INTO story_viewers (id, storyId, viewerJid, viewerName, viewedAt)
+            VALUES ('sv-1', 'story-1', 'user@example.com', 'UserOne', 1700000002000)
+        """)
+        db.execSQL("""
+            INSERT INTO client_capabilities (jid, clientName, version, os, platform, nodeUri, hash, ver, iconResId, rawNode, updatedTimestamp)
+            VALUES ('buddy@example.com/mobile', 'InChat', '1.6.1', 'Android', 'ANDROID', 'https://inchat.app', 'sha-1', 'abc123', NULL, 'https://inchat.app', 1700000003000)
+        """)
+        db.close()
+
+        val migratedDb = helper.runMigrationsAndValidate(TEST_DB, 24, true, AppDatabase.MIGRATION_23_24)
+
+        val avatarCursor = migratedDb.query("SELECT jid, length(avatarBytes), timestamp FROM avatars WHERE jid = 'buddy@example.com'")
+        assertTrue(avatarCursor.moveToFirst())
+        assertEquals(4, avatarCursor.getInt(1))
+        assertEquals(1700000000000L, avatarCursor.getLong(2))
+        avatarCursor.close()
+
+        val storyCursor = migratedDb.query("SELECT id, senderJid, text, mediaType FROM stories WHERE id = 'story-1'")
+        assertTrue(storyCursor.moveToFirst())
+        assertEquals("buddy@example.com", storyCursor.getString(1))
+        assertEquals("Halo Story", storyCursor.getString(2))
+        assertEquals("TEXT", storyCursor.getString(3))
+        storyCursor.close()
+
+        val viewerCursor = migratedDb.query("SELECT id, storyId, viewerJid, viewerName FROM story_viewers WHERE id = 'sv-1'")
+        assertTrue(viewerCursor.moveToFirst())
+        assertEquals("story-1", viewerCursor.getString(1))
+        assertEquals("user@example.com", viewerCursor.getString(2))
+        assertEquals("UserOne", viewerCursor.getString(3))
+        viewerCursor.close()
+
+        val capsCursor = migratedDb.query("SELECT jid, clientName, version, platform, ver FROM client_capabilities WHERE jid = 'buddy@example.com/mobile'")
+        assertTrue(capsCursor.moveToFirst())
+        assertEquals("InChat", capsCursor.getString(1))
+        assertEquals("1.6.1", capsCursor.getString(2))
+        assertEquals("ANDROID", capsCursor.getString(3))
+        assertEquals("abc123", capsCursor.getString(4))
+        capsCursor.close()
+
+        val expectedIndices = setOf(
+            "index_stories_senderJid",
+            "index_stories_timestamp",
+            "index_story_viewers_storyId",
+            "index_story_viewers_viewerJid",
+            "index_story_viewers_storyId_viewerJid"
+        )
+        val idxCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('stories', 'story_viewers')")
+        val foundIndices = mutableSetOf<String>()
+        while (idxCursor.moveToNext()) {
+            foundIndices.add(idxCursor.getString(0))
+        }
+        idxCursor.close()
+        assertTrue("Expected indices $expectedIndices, found $foundIndices", foundIndices.containsAll(expectedIndices))
+
+        migratedDb.close()
+    }
+
+    @Test
+    fun migrate18To24_fullChain_validatesSchemaAndPreservesCoreData() {
+        val db = helper.createDatabase(TEST_DB, 18)
+        db.execSQL("""
+            INSERT INTO accounts (jid, username, domain, nickname, host, port, useTls, statusMessage, password, isActive, lastActiveTime)
+            VALUES ('alice@example.com', 'alice', 'example.com', 'Alice', 'example.com', 5222, 1, 'Hi', 'pw', 1, 1700000000000)
+        """)
+        db.execSQL("""
+            INSERT INTO avatars (jid, avatarBytes, timestamp)
+            VALUES ('alice@example.com', X'010203', 1700000000000)
+        """)
+        db.execSQL("""
+            INSERT INTO client_capabilities (jid, clientName, version, os, platform, nodeUri, hash, ver, iconResId, rawNode, updatedTimestamp)
+            VALUES ('alice@example.com/res', 'InChat', '1.6.1', 'Android', 'ANDROID', 'https://inchat.app', 'sha-1', 'v1', NULL, 'https://inchat.app', 1700000000000)
+        """)
+        db.close()
+
+        val migratedDb = helper.runMigrationsAndValidate(
+            TEST_DB,
+            24,
+            true,
+            AppDatabase.MIGRATION_18_19,
+            AppDatabase.MIGRATION_19_20,
+            AppDatabase.MIGRATION_20_21,
+            AppDatabase.MIGRATION_21_22,
+            AppDatabase.MIGRATION_22_23,
+            AppDatabase.MIGRATION_23_24
+        )
+
+        val accCursor = migratedDb.query("SELECT jid FROM accounts WHERE jid = 'alice@example.com'")
+        assertTrue(accCursor.moveToFirst())
+        accCursor.close()
+
+        val avCursor = migratedDb.query("SELECT jid FROM avatars WHERE jid = 'alice@example.com'")
+        assertTrue(avCursor.moveToFirst())
+        avCursor.close()
+
+        val capCursor = migratedDb.query("SELECT clientName FROM client_capabilities WHERE jid = 'alice@example.com/res'")
+        assertTrue(capCursor.moveToFirst())
+        assertEquals("InChat", capCursor.getString(0))
+        capCursor.close()
+
+        migratedDb.close()
+    }
+
+    @Test
+    fun migrate14To24_manualSqliteSetup_passesRoomSchemaValidationAndPreservesData() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "manual_migration_14_to_24.db"
+        context.deleteDatabase(dbName)
+
+        val factory = FrameworkSQLiteOpenHelperFactory()
+        val config = androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(14) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`jid` TEXT NOT NULL, `username` TEXT NOT NULL, `domain` TEXT NOT NULL, `nickname` TEXT NOT NULL, `host` TEXT NOT NULL, `port` INTEGER NOT NULL, `useTls` INTEGER NOT NULL, `statusMessage` TEXT NOT NULL, `password` TEXT NOT NULL, `isActive` INTEGER NOT NULL, `lastActiveTime` INTEGER NOT NULL, PRIMARY KEY(`jid`))")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `rooms` (`jid` TEXT NOT NULL, `name` TEXT NOT NULL, `topic` TEXT NOT NULL, `myNickname` TEXT NOT NULL, `occupantCount` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `lastMessageText` TEXT NOT NULL, `lastMessageTime` INTEGER NOT NULL, `isJoined` INTEGER NOT NULL, `isBookmarked` INTEGER NOT NULL, `myRole` TEXT NOT NULL, `myAffiliation` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `password` TEXT, `isAutoJoin` INTEGER NOT NULL, `bubbleTheme` TEXT NOT NULL, `wallpaperStyle` TEXT NOT NULL, `isGroupChat` INTEGER NOT NULL, PRIMARY KEY(`jid`))")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_rooms_isJoined` ON `rooms` (`isJoined`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_rooms_lastMessageTime` ON `rooms` (`lastMessageTime`)")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `messages` (`id` TEXT NOT NULL, `roomJid` TEXT NOT NULL, `senderJid` TEXT NOT NULL, `senderNickname` TEXT NOT NULL, `body` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `isMine` INTEGER NOT NULL, `messageType` TEXT NOT NULL, `status` TEXT NOT NULL, `recipientNickname` TEXT, `serverMsgId` TEXT, `fileUrl` TEXT, `fileMimeType` TEXT, `fileName` TEXT, `fileSize` INTEGER, `replyToMessageId` TEXT, `replyToSender` TEXT, `replyToText` TEXT, `voiceDurationSeconds` INTEGER, `translatedBody` TEXT, `translationLanguage` TEXT, PRIMARY KEY(`id`))")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_roomJid` ON `messages` (`roomJid`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_roomJid_timestamp` ON `messages` (`roomJid`, `timestamp`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_timestamp` ON `messages` (`timestamp`)")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `room_configs` (`roomJid` TEXT NOT NULL, `roomName` TEXT NOT NULL, `nickname` TEXT NOT NULL, `password` TEXT, `isAutoJoin` INTEGER NOT NULL, `notificationsEnabled` INTEGER NOT NULL, `notificationMode` INTEGER NOT NULL, `subject` TEXT NOT NULL, `isBookmarked` INTEGER NOT NULL, `colorHex` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastJoinedAt` INTEGER NOT NULL, `bubbleTheme` TEXT NOT NULL, `wallpaperStyle` TEXT NOT NULL, `isGroupChat` INTEGER NOT NULL, PRIMARY KEY(`roomJid`))")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_room_configs_isAutoJoin` ON `room_configs` (`isAutoJoin`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_room_configs_isBookmarked` ON `room_configs` (`isBookmarked`)")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `contacts` (`jid` TEXT NOT NULL, `name` TEXT NOT NULL, `nickname` TEXT, `presence` TEXT NOT NULL, `statusMessage` TEXT NOT NULL, `groups` TEXT NOT NULL, `subscriptionType` TEXT NOT NULL, `isPendingApproval` INTEGER NOT NULL, `avatar` BLOB, `clientCapsNode` TEXT NOT NULL, `clientCapsVer` TEXT NOT NULL, `clientCapsName` TEXT NOT NULL, `pepActivity` TEXT, `pepMood` TEXT, `pepTune` TEXT, `pepStatus` TEXT, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`jid`))")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_subscriptionType` ON `contacts` (`subscriptionType`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_isPendingApproval` ON `contacts` (`isPendingApproval`)")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `avatars` (`jid` TEXT NOT NULL, `avatarBytes` BLOB NOT NULL, `timestamp` INTEGER NOT NULL, PRIMARY KEY(`jid`))")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `stories` (`id` TEXT NOT NULL, `senderJid` TEXT NOT NULL, `senderName` TEXT NOT NULL, `text` TEXT NOT NULL, `mediaUrl` TEXT, `mediaType` TEXT NOT NULL, `backgroundColorHex` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `isMine` INTEGER NOT NULL, `isViewed` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_stories_senderJid` ON `stories` (`senderJid`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_stories_timestamp` ON `stories` (`timestamp`)")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `client_capabilities` (`jid` TEXT NOT NULL, `clientName` TEXT NOT NULL, `version` TEXT NOT NULL, `os` TEXT NOT NULL, `platform` TEXT NOT NULL, `nodeUri` TEXT NOT NULL, `hash` TEXT NOT NULL, `ver` TEXT NOT NULL, `iconResId` INTEGER, `rawNode` TEXT NOT NULL, `updatedTimestamp` INTEGER NOT NULL, PRIMARY KEY(`jid`))")
+
+                    db.execSQL("INSERT INTO accounts VALUES ('u@ex.com', 'u', 'ex.com', 'U', 'ex.com', 5222, 1, 'Online', 'pw', 1, 1000)")
+                    db.execSQL("INSERT INTO messages (id, roomJid, senderJid, senderNickname, body, timestamp, isMine, messageType, status) VALUES ('m1', 'r@c.ex.com', 'u@ex.com', 'U', 'Pesan lama v14', 1000, 1, 'CHAT', 'SENT')")
+                    db.execSQL("INSERT INTO avatars VALUES ('b@ex.com', X'AABBCC', 1000)")
+                    db.execSQL("INSERT INTO stories VALUES ('s1', 'b@ex.com', 'B', 'Story v14', NULL, 'TEXT', '#000000', 1000, 0, 0)")
+                    db.execSQL("INSERT INTO client_capabilities VALUES ('b@ex.com/r', 'InChat', '1.0', 'Android', 'ANDROID', 'https://inchat.app', 'sha-1', 'v14', NULL, 'https://inchat.app', 1000)")
+                }
+
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+            })
+            .build()
+
+        val sqliteHelper = factory.create(config)
+        sqliteHelper.writableDatabase.close()
+        sqliteHelper.close()
+
+        val roomDb = androidx.room.Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .addMigrations(
+                AppDatabase.MIGRATION_14_15,
+                AppDatabase.MIGRATION_15_16,
+                AppDatabase.MIGRATION_16_17,
+                AppDatabase.MIGRATION_17_18,
+                AppDatabase.MIGRATION_18_19,
+                AppDatabase.MIGRATION_19_20,
+                AppDatabase.MIGRATION_20_21,
+                AppDatabase.MIGRATION_21_22,
+                AppDatabase.MIGRATION_22_23,
+                AppDatabase.MIGRATION_23_24
+            )
+            .build()
+
+        kotlinx.coroutines.runBlocking {
+            val acc = roomDb.accountDao().getActiveAccountSync()
+            assertEquals("u@ex.com", acc?.jid)
+            val msg = roomDb.messageDao().getMessageByIdSync("m1")
+            assertEquals("Pesan lama v14", msg?.body)
+            assertEquals(false, msg?.isEncrypted)
+            val avatar = roomDb.avatarDao().getAvatarByJid("b@ex.com")
+            assertEquals(3, avatar?.avatarBytes?.size)
+            val cap = roomDb.clientCapabilityDao().getCapability("b@ex.com/r")
+            assertEquals("InChat", cap?.clientName)
+            val viewers = roomDb.storyDao().getViewersForStoryList("s1")
+            assertTrue(viewers.isEmpty())
+        }
+        roomDb.close()
+        context.deleteDatabase(dbName)
+    }
 }
