@@ -624,7 +624,7 @@ object IndonesianStrings : AppStrings {
     override val roomJidMucLabel = "JID Ruangan (MUC Conference)"
     override val roomTopicOptionalLabel = "Topik Ruangan (Opsional)"
     override val chatRoomJidLabel = "JID Ruang Obrolan"
-    override val chatRoomJidPlaceholder = "contoh: lounge@conference.xmpp.today"
+    override val chatRoomJidPlaceholder = "contoh: inchat@conference.siacs.eu"
     override val recommendedPublicMuc = "Rekomendasi server MUC publik:"
     override val yourRoomNicknameLabel = "Nickname Anda di Room"
     override val roomPasswordOptionalLabel = "Kata Sandi Room (Jika Room Privat)"

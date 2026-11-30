@@ -624,7 +624,7 @@ object RussianStrings : AppStrings {
     override val roomJidMucLabel = "JID комнаты (MUC Conference)"
     override val roomTopicOptionalLabel = "Тема комнаты (необязательно)"
     override val chatRoomJidLabel = "JID чат-комнаты"
-    override val chatRoomJidPlaceholder = "напр.: lounge@conference.xmpp.today"
+    override val chatRoomJidPlaceholder = "напр.: inchat@conference.siacs.eu"
     override val recommendedPublicMuc = "Рекомендуемые публичные MUC:"
     override val yourRoomNicknameLabel = "Ваш никнейм в комнате"
     override val roomPasswordOptionalLabel = "Пароль комнаты (если приватная)"

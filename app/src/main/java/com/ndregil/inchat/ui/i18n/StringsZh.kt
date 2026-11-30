@@ -624,7 +624,7 @@ object ChineseStrings : AppStrings {
     override val roomJidMucLabel = "房间 JID (MUC 会议)"
     override val roomTopicOptionalLabel = "房间主题 (可选)"
     override val chatRoomJidLabel = "聊天室 JID"
-    override val chatRoomJidPlaceholder = "例如 lounge@conference.xmpp.today"
+    override val chatRoomJidPlaceholder = "例如 inchat@conference.siacs.eu"
     override val recommendedPublicMuc = "推荐公共 MUC 房间:"
     override val yourRoomNicknameLabel = "您在房间内的昵称"
     override val roomPasswordOptionalLabel = "房间密码 (如为私密)"

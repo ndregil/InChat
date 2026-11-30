@@ -624,7 +624,7 @@ object EnglishStrings : AppStrings {
     override val roomJidMucLabel = "Room JID (MUC Conference)"
     override val roomTopicOptionalLabel = "Room Topic (Optional)"
     override val chatRoomJidLabel = "Chat Room JID"
-    override val chatRoomJidPlaceholder = "e.g. lounge@conference.xmpp.today"
+    override val chatRoomJidPlaceholder = "e.g. inchat@conference.siacs.eu"
     override val recommendedPublicMuc = "Recommended public MUC rooms:"
     override val yourRoomNicknameLabel = "Your Nickname in Room"
     override val roomPasswordOptionalLabel = "Room Password (If Private)"

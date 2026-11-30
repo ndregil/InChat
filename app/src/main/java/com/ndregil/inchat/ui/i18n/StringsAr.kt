@@ -624,7 +624,7 @@ object ArabicStrings : AppStrings {
     override val roomJidMucLabel = "معرف الغرفة (MUC JID)"
     override val roomTopicOptionalLabel = "موضوع الغرفة (اختياري)"
     override val chatRoomJidLabel = "معرف غرفة الدردشة (JID)"
-    override val chatRoomJidPlaceholder = "مثال: lounge@conference.xmpp.today"
+    override val chatRoomJidPlaceholder = "مثال: inchat@conference.siacs.eu"
     override val recommendedPublicMuc = "غرف MUC عامة موصى بها:"
     override val yourRoomNicknameLabel = "اسمك المستعار في الغرفة"
     override val roomPasswordOptionalLabel = "كلمة مرور الغرفة (للغرف الخاصة)"

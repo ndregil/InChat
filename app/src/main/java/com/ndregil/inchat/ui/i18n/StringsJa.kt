@@ -624,7 +624,7 @@ object JapaneseStrings : AppStrings {
     override val roomJidMucLabel = "ルーム JID (MUC 会議室)"
     override val roomTopicOptionalLabel = "ルームトピック (任意)"
     override val chatRoomJidLabel = "チャットルーム JID"
-    override val chatRoomJidPlaceholder = "例: lounge@conference.xmpp.today"
+    override val chatRoomJidPlaceholder = "例: inchat@conference.siacs.eu"
     override val recommendedPublicMuc = "おすすめの公開 MUC ルーム:"
     override val yourRoomNicknameLabel = "ルーム内のニックネーム"
     override val roomPasswordOptionalLabel = "ルームパスワード (非公開の場合)"

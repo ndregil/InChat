@@ -1,29 +1,39 @@
 package com.ndregil.inchat.ui.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.GroupAdd
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,21 +41,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.Surface
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Switch
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
+private data class MucRoomPreset(
+    val room: String,
+    val server: String
+) {
+    val fullJid: String get() = "$room@$server"
+}
+
+private val RECOMMENDED_MUC_PRESETS = listOf(
+    MucRoomPreset(room = "inchat", server = "conference.siacs.eu"),
+    MucRoomPreset(room = "indonesia", server = "conference.conversations.im"),
+    MucRoomPreset(room = "xmpp-bot", server = "conference.conversations.im")
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun JoinCreateRoomDialog(
     defaultNickname: String,
     isLoading: Boolean = false,
     status: String? = null,
+    defaultMucDomain: String = "",
     onDismiss: () -> Unit,
     onJoinOrCreate: (roomJid: String, roomName: String, nickname: String, topic: String, password: String, saveToBookmarks: Boolean) -> Unit
 ) {
@@ -59,140 +86,212 @@ fun JoinCreateRoomDialog(
 
     var saveToBookmarks by remember { mutableStateOf(true) }
 
-    AlertDialog(
+    val fieldTextStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp)
+    val fieldShape = RoundedCornerShape(10.dp)
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (selectedTab == 0) Icons.Default.Add else Icons.Default.GroupAdd,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (selectedTab == 0) strings.createRoomDialogTitle else strings.joinMucDialogTitle)
-            }
-        },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 400.dp)
+                .clip(RoundedCornerShape(18.dp)),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TabRow(
-                    selectedTabIndex = selectedTab,
-                    modifier = Modifier.padding(bottom = 12.dp)
+                // Compact Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text(strings.createRoomTab) }
+                    Icon(
+                        imageVector = if (selectedTab == 0) Icons.Default.Add else Icons.Default.GroupAdd,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text(strings.joinRoomTab) }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (selectedTab == 0) strings.createRoomDialogTitle else strings.joinMucDialogTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                if (selectedTab == 0) {
-                    OutlinedTextField(
-                        value = roomName,
-                        onValueChange = {
-                            roomName = it
-                            if (roomJid.isBlank() || roomJid.endsWith("@conference.xmpp.today")) {
-                                val clean = it.lowercase().replace(" ", "-").replace("[^a-z0-9-]".toRegex(), "")
-                                roomJid = if (clean.isNotBlank()) "$clean@conference.xmpp.today" else ""
-                            }
-                        },
-                        label = { Text(strings.roomNameFieldLabel) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input_room_name"),
-                        singleLine = true
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedTextField(
-                        value = roomJid,
-                        onValueChange = { roomJid = it },
-                        label = { Text(strings.roomJidMucLabel) },
-                        placeholder = { Text("room-name@conference.domain.org") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input_room_jid"),
-                        singleLine = true
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedTextField(
-                        value = topic,
-                        onValueChange = { topic = it },
-                        label = { Text(strings.roomTopicOptionalLabel) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = roomJid,
-                        onValueChange = { roomJid = it },
-                        label = { Text(strings.chatRoomJidLabel) },
-                        placeholder = { Text(strings.chatRoomJidPlaceholder) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input_room_jid"),
-                        singleLine = true
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
-                        text = strings.recommendedPublicMuc,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
+                // Compact Segmented Tabs
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf("cyber-hub", "developer", "komunitas").forEach { preset ->
-                            FilterChip(
-                                selected = roomJid.startsWith(preset),
-                                onClick = {
-                                    roomJid = "$preset@conference.xmpp.today"
-                                    roomName = "# " + preset.replaceFirstChar { it.uppercase() }
-                                },
-                                label = { Text(preset, fontSize = 11.sp) }
-                            )
+                        val tabs = listOf(strings.createRoomTab, strings.joinRoomTab)
+                        tabs.forEachIndexed { index, label ->
+                            val isSelected = selectedTab == index
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                shadowElevation = if (isSelected) 1.dp else 0.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { selectedTab = index }
+                                    .testTag(if (index == 0) "tab_create_room" else "tab_join_room")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = nickname,
-                    onValueChange = { nickname = it },
-                    label = { Text(strings.yourRoomNicknameLabel) },
+                // Tab Content (Compact spacing)
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (selectedTab == 0) {
+                        OutlinedTextField(
+                            value = roomName,
+                            onValueChange = {
+                                roomName = it
+                                if (defaultMucDomain.isNotBlank() && (roomJid.isBlank() || roomJid.endsWith("@$defaultMucDomain"))) {
+                                    val clean = it.lowercase().replace(" ", "-").replace("[^a-z0-9-]".toRegex(), "")
+                                    roomJid = if (clean.isNotBlank()) "$clean@$defaultMucDomain" else ""
+                                }
+                            },
+                            label = { Text(strings.roomNameFieldLabel, fontSize = 12.sp) },
+                            textStyle = fieldTextStyle,
+                            shape = fieldShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_room_name"),
+                            singleLine = true
+                        )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = roomJid,
+                            onValueChange = { roomJid = it },
+                            label = { Text(strings.roomJidMucLabel, fontSize = 12.sp) },
+                            placeholder = { Text("room-name@conference.domain.org", fontSize = 12.5.sp) },
+                            textStyle = fieldTextStyle,
+                            shape = fieldShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_room_jid"),
+                            singleLine = true
+                        )
 
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text(strings.roomPasswordOptionalLabel) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                        OutlinedTextField(
+                            value = topic,
+                            onValueChange = { topic = it },
+                            label = { Text(strings.roomTopicOptionalLabel, fontSize = 12.sp) },
+                            textStyle = fieldTextStyle,
+                            shape = fieldShape,
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = roomJid,
+                            onValueChange = { roomJid = it },
+                            label = { Text(strings.chatRoomJidLabel, fontSize = 12.sp) },
+                            placeholder = { Text(strings.chatRoomJidPlaceholder, fontSize = 12.5.sp) },
+                            textStyle = fieldTextStyle,
+                            shape = fieldShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_room_jid"),
+                            singleLine = true
+                        )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = strings.recommendedPublicMuc,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
 
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                RECOMMENDED_MUC_PRESETS.forEach { preset ->
+                                    val targetJid = preset.fullJid
+                                    FilterChip(
+                                        selected = roomJid.trim().equals(targetJid, ignoreCase = true),
+                                        onClick = {
+                                            roomJid = targetJid
+                                            roomName = "# " + preset.room.replaceFirstChar { it.uppercase() }
+                                        },
+                                        label = {
+                                            Text(
+                                                text = preset.room,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .testTag("chip_preset_${preset.room}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = nickname,
+                        onValueChange = { nickname = it },
+                        label = { Text(strings.yourRoomNicknameLabel, fontSize = 12.sp) },
+                        textStyle = fieldTextStyle,
+                        shape = fieldShape,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(strings.roomPasswordOptionalLabel, fontSize = 12.sp) },
+                        textStyle = fieldTextStyle,
+                        shape = fieldShape,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                }
+
+                // Compact Bookmark Switch Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -201,11 +300,14 @@ fun JoinCreateRoomDialog(
                     Text(
                         text = strings.saveToFavoritesSwitch,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
                     )
                     Switch(
                         checked = saveToBookmarks,
-                        onCheckedChange = { saveToBookmarks = it }
+                        onCheckedChange = { saveToBookmarks = it },
+                        modifier = Modifier.scale(0.85f)
                     )
                 }
 
@@ -213,7 +315,6 @@ fun JoinCreateRoomDialog(
                     val isErrorStatus = status.contains("Gagal", ignoreCase = true) ||
                         status.contains("Fail", ignoreCase = true) ||
                         status.contains("Error", ignoreCase = true)
-                    Spacer(modifier = Modifier.height(12.dp))
                     Surface(
                         color = if (isErrorStatus) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(8.dp),
@@ -225,11 +326,11 @@ fun JoinCreateRoomDialog(
                         ) {
                             if (isLoading) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.primary
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                             }
                             Text(
                                 text = status,
@@ -239,34 +340,48 @@ fun JoinCreateRoomDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (roomJid.isNotBlank()) {
-                        val finalName = if (roomName.isNotBlank()) roomName else "# " + roomJid.substringBefore("@")
-                        onJoinOrCreate(roomJid.trim(), finalName.trim(), nickname.trim(), topic.trim(), password.trim(), saveToBookmarks)
+
+                // Compact Action Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("btn_cancel_room_dialog")
+                    ) {
+                        Text(strings.cancel, fontSize = 13.sp)
                     }
-                },
-                enabled = roomJid.isNotBlank() && !isLoading,
-                modifier = Modifier.testTag("btn_confirm_room_dialog")
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = {
+                            if (roomJid.isNotBlank()) {
+                                val finalName = if (roomName.isNotBlank()) roomName else "# " + roomJid.substringBefore("@")
+                                onJoinOrCreate(roomJid.trim(), finalName.trim(), nickname.trim(), topic.trim(), password.trim(), saveToBookmarks)
+                            }
+                        },
+                        enabled = roomJid.isNotBlank() && !isLoading,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("btn_confirm_room_dialog")
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = if (selectedTab == 0) strings.createAndJoinBtn else strings.joinRoomBtn,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
-                Text(if (selectedTab == 0) strings.createAndJoinBtn else strings.joinRoomBtn)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.cancel)
             }
         }
-    )
+    }
 }

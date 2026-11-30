@@ -2926,6 +2926,7 @@ fun MultiRoomMainScreen(
             defaultNickname = currentAccount.nickname,
             isLoading = isJoinLoading,
             status = joinStatus,
+            defaultMucDomain = currentAccount.domain.trim().takeIf { it.isNotBlank() }?.let { "conference.$it" } ?: "",
             onDismiss = { 
                 viewModel.isJoinCreateDialogOpen.value = false 
                 viewModel.clearJoinStatus()

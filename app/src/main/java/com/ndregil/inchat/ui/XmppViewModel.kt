@@ -1471,13 +1471,17 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                                       domain.contains("chat.", true) ||
                                       domain.contains("rooms.", true)
                     
-                    if (!looksLikeMuc && !trimmedJid.contains("conference.xmpp.today")) {
+                    if (!looksLikeMuc) {
                         Log.d("XmppViewModel", "JID $trimmedJid might not be a MUC service. Warning user.")
                         // We could show a specific warning UI here, but for now we'll just proceed and let the error handling catch it.
                     }
                     trimmedJid
                 }
-                else -> "$trimmedJid@conference.xmpp.today"
+                else -> {
+                    val accountDomain = currentAccount.value.domain.trim()
+                    val fallbackMucDomain = if (accountDomain.isNotBlank()) "conference.$accountDomain" else "conference.conversations.im"
+                    "$trimmedJid@$fallbackMucDomain"
+                }
             }
 
             val validNick = if (nickname.isNotBlank()) nickname.trim() else currentAccount.value.nickname
@@ -1539,7 +1543,13 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         password: String? = null
     ) {
         viewModelScope.launch {
-            val validJid = if (roomJid.contains("@")) roomJid else "$roomJid@conference.xmpp.today"
+            val validJid = if (roomJid.contains("@")) {
+                roomJid
+            } else {
+                val accountDomain = currentAccount.value.domain.trim()
+                val fallbackMucDomain = if (accountDomain.isNotBlank()) "conference.$accountDomain" else "conference.conversations.im"
+                "$roomJid@$fallbackMucDomain"
+            }
             val validNick = if (nickname.isNotBlank()) nickname else currentAccount.value.nickname
             repository.saveRoom(validJid, roomName, validNick, topic, password)
         }
