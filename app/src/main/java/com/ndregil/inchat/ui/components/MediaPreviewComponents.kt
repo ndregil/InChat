@@ -136,10 +136,24 @@ fun buildRichAnnotatedText(
     myNickname: String = "",
     enableMentions: Boolean = false,
     enableQuotes: Boolean = false,
+    enableRichFormatting: Boolean = false,
     onUrlClick: (String) -> Unit,
     onMentionClick: ((String) -> Unit)? = null
 ): AnnotatedString {
     if (text.isEmpty()) return AnnotatedString("")
+    if (enableRichFormatting) {
+        return buildFormattedRichAnnotatedText(
+            text = text,
+            linkColor = linkColor,
+            textColor = textColor,
+            accentColor = accentColor,
+            myNickname = myNickname,
+            enableMentions = enableMentions,
+            enableQuotes = enableQuotes,
+            onUrlClick = onUrlClick,
+            onMentionClick = onMentionClick
+        )
+    }
 
     val urlMatches = MediaUrlUtils.extractUrlMatches(text)
     val mentionMatches = if (enableMentions) {
@@ -258,17 +272,19 @@ fun LinkifiedText(
     linkColor: Color = if (color.luminance() > 0.5f) Color(0xFF60A5FA) else Color(0xFF2563EB),
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
-    textAlign: TextAlign? = null
+    textAlign: TextAlign? = null,
+    enableRichFormatting: Boolean = false
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
 
-    val annotated = remember(text, linkColor, color) {
+    val annotated = remember(text, linkColor, color, enableRichFormatting) {
         buildRichAnnotatedText(
             text = text,
             linkColor = linkColor,
             textColor = color,
+            enableRichFormatting = enableRichFormatting,
             onUrlClick = { url ->
                 MediaUrlUtils.openExternalUrl(context, uriHandler, url, strings.cannotOpenUrlToast)
             }

@@ -1566,7 +1566,8 @@ private fun WhisperMiniAirBubble(
                         lineHeight = 18.sp
                     ),
                     color = textColor,
-                    linkColor = linkColor
+                    linkColor = linkColor,
+                    enableRichFormatting = true
                 )
                 InlineUrlImagePreviews(
                     text = msg.body,

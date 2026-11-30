@@ -1039,6 +1039,7 @@ fun FormattedMessageText(
             myNickname = myNickname,
             enableMentions = true,
             enableQuotes = true,
+            enableRichFormatting = true,
             onUrlClick = { url ->
                 com.ndregil.inchat.util.MediaUrlUtils.openExternalUrl(
                     context = context,

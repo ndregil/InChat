@@ -80,6 +80,7 @@ fun FileMessageBubbleContent(
                     lineHeight = (fontSizeSp * 1.4f).sp
                 ),
                 color = textColor,
+                enableRichFormatting = true,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
         }
