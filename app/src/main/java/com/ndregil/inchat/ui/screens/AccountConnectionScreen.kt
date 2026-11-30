@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -44,7 +45,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ndregil.inchat.R
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.XmppAccount
-import com.ndregil.inchat.data.network.fcm.FcmPushManager
 import com.ndregil.inchat.ui.RegistrationState
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
@@ -85,11 +85,7 @@ fun AccountConnectionScreen(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var activeTabMode by remember(initialTab) {
-        mutableIntStateOf(
-            if (initialTab >= 0) initialTab
-            else if (connectionStatus != ConnectionStatus.CONNECTED && currentAccount.jid.isBlank()) 0
-            else 1
-        )
+        mutableIntStateOf(if (initialTab == 2) 2 else 1)
     }
 
     var jidInput by remember(currentAccount) { mutableStateOf(currentAccount.jid) }
@@ -123,7 +119,6 @@ fun AccountConnectionScreen(
 
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
-    val isPushEnabled by FcmPushManager.isPushEnabled.collectAsStateWithLifecycle()
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -428,45 +423,27 @@ fun AccountConnectionScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 8.dp),
-                shape = RoundedCornerShape(12.dp),
+                    .padding(top = 4.dp, bottom = 6.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
             ) {
+                val selectedTabIndex = if (activeTabMode == 2) 1 else 0
                 TabRow(
-                    selectedTabIndex = activeTabMode,
+                    selectedTabIndex = selectedTabIndex,
                     containerColor = Color.Transparent,
                     indicator = { tabPositions ->
                         SecondaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(tabPositions[activeTabMode]),
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
                             color = MaterialTheme.colorScheme.primary
                         )
                     },
                     divider = {}
                 ) {
                     Tab(
-                        selected = activeTabMode == 0,
-                        onClick = { activeTabMode = 0 },
-                        modifier = Modifier.height(38.dp),
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Home, null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = strings.tabWelcome,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (activeTabMode == 0) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
-                        }
-                    )
-                    Tab(
-                        selected = activeTabMode == 1,
+                        selected = activeTabMode != 2,
                         onClick = { activeTabMode = 1; onResetRegistrationState() },
-                        modifier = Modifier.height(38.dp),
+                        modifier = Modifier.height(34.dp).testTag("tab_account_login"),
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.AutoMirrored.Filled.Login, null, modifier = Modifier.size(14.dp))
@@ -477,7 +454,7 @@ fun AccountConnectionScreen(
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (activeTabMode == 1) FontWeight.Bold else FontWeight.Normal
+                                    fontWeight = if (activeTabMode != 2) FontWeight.Bold else FontWeight.Normal
                                 )
                             }
                         }
@@ -485,7 +462,7 @@ fun AccountConnectionScreen(
                     Tab(
                         selected = activeTabMode == 2,
                         onClick = { activeTabMode = 2; onResetRegistrationState() },
-                        modifier = Modifier.height(38.dp),
+                        modifier = Modifier.height(34.dp).testTag("tab_account_register"),
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.PersonAdd, null, modifier = Modifier.size(14.dp))
@@ -504,12 +481,7 @@ fun AccountConnectionScreen(
                 }
             }
 
-            if (activeTabMode == 0) {
-                WelcomeSplashScreen(
-                    onGoToLogin = { activeTabMode = 1 },
-                    onGoToRegister = { activeTabMode = 2 }
-                )
-            } else if (activeTabMode == 1) {
+            if (activeTabMode != 2) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -538,53 +510,40 @@ fun AccountConnectionScreen(
                         }
                     }
                 }
+                val compactFieldStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 2.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                 ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         OutlinedTextField(
                             value = jidInput,
                             onValueChange = { jidInput = it; loginValidationError = null },
-                            label = { Text(strings.jabberIdLabel) },
-                            leadingIcon = { Icon(Icons.Default.Person, null, tint = MaterialTheme.colorScheme.primary) },
+                            label = { Text(strings.jabberIdLabel, fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Default.Person, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) },
+                            textStyle = compactFieldStyle,
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.None,
                                 autoCorrectEnabled = false
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("input_login_jid"),
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp)
                         )
                         OutlinedTextField(
                             value = passwordInput,
                             onValueChange = { passwordInput = it; loginValidationError = null },
-                            label = { Text(strings.password) },
-                            leadingIcon = { Icon(Icons.Default.Key, null, tint = MaterialTheme.colorScheme.primary) },
+                            label = { Text(strings.password, fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Default.Key, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) },
+                            textStyle = compactFieldStyle,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        OutlinedTextField(
-                            value = nicknameInput,
-                            onValueChange = { nicknameInput = it; loginValidationError = null },
-                            label = { Text(strings.nicknameOptionalLabel) },
-                            leadingIcon = { Icon(Icons.Default.Badge, null, tint = MaterialTheme.colorScheme.primary) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        OutlinedTextField(
-                            value = statusMsgInput,
-                            onValueChange = { statusMsgInput = it; loginValidationError = null },
-                            label = { Text(strings.personalStatusLabel) },
-                            placeholder = { Text(strings.writeStatusPlaceholder) },
-                            leadingIcon = { Icon(Icons.Default.ChatBubbleOutline, null, tint = MaterialTheme.colorScheme.primary) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("input_login_password"),
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp)
                         )
@@ -595,8 +554,8 @@ fun AccountConnectionScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    shape = RoundedCornerShape(14.dp),
+                        .padding(top = 4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -604,7 +563,7 @@ fun AccountConnectionScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { showLoginAdvancedOptions = !showLoginAdvancedOptions }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -617,18 +576,20 @@ fun AccountConnectionScreen(
                                     Icons.Default.Lan,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Column {
                                     Text(
                                         text = strings.advancedConfig,
                                         style = MaterialTheme.typography.titleSmall,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     if (!showLoginAdvancedOptions) {
                                         Text(
                                             text = "${hostInput.ifBlank { strings.autoLabel }} • ${strings.portLabel} ${portInput.ifBlank { "5222" }} • ${if (useTls) strings.tlsActive else strings.noTls}",
                                             style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -639,22 +600,24 @@ fun AccountConnectionScreen(
                             Icon(
                                 imageVector = if (showLoginAdvancedOptions) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                 contentDescription = if (showLoginAdvancedOptions) strings.closeAdvancedConfig else strings.openAdvancedConfig,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
                         if (showLoginAdvancedOptions) {
                             Column(
-                                Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedTextField(
                                         value = hostInput,
                                         onValueChange = { hostInput = it; loginValidationError = null },
-                                        label = { Text(strings.hostLabel) },
-                                        placeholder = { Text(strings.autoLabel) },
-                                        leadingIcon = { Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary) },
+                                        label = { Text(strings.hostLabel, fontSize = 12.sp) },
+                                        placeholder = { Text(strings.autoLabel, fontSize = 12.5.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) },
+                                        textStyle = compactFieldStyle,
                                         keyboardOptions = KeyboardOptions(
                                             capitalization = KeyboardCapitalization.None,
                                             autoCorrectEnabled = false
@@ -666,7 +629,8 @@ fun AccountConnectionScreen(
                                     OutlinedTextField(
                                         value = portInput,
                                         onValueChange = { portInput = it; loginValidationError = null },
-                                        label = { Text(strings.portLabel) },
+                                        label = { Text(strings.portLabel, fontSize = 12.sp) },
+                                        textStyle = compactFieldStyle,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         modifier = Modifier.weight(1f),
                                         singleLine = true,
@@ -679,19 +643,24 @@ fun AccountConnectionScreen(
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(strings.tlsEncryptionTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                            Text(strings.tlsEncryptionTitle, style = MaterialTheme.typography.labelLarge, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                             Text(
                                                 strings.tlsEncryptionDesc,
                                                 style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 11.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Switch(checked = useTls, onCheckedChange = { useTls = it })
+                                        Switch(
+                                            checked = useTls,
+                                            onCheckedChange = { useTls = it },
+                                            modifier = Modifier.scale(0.85f)
+                                        )
                                     }
                                 }
                             }
@@ -700,7 +669,7 @@ fun AccountConnectionScreen(
                 }
 
                 loginValidationError?.let { err ->
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
@@ -710,13 +679,13 @@ fun AccountConnectionScreen(
                             text = err,
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(10.dp)
+                            modifier = Modifier.padding(8.dp)
                         )
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (connectionStatus == ConnectionStatus.CONNECTED) {
                         OutlinedButton(
                             onClick = {
@@ -732,13 +701,15 @@ fun AccountConnectionScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp),
-                            shape = RoundedCornerShape(12.dp),
+                                .height(40.dp)
+                                .testTag("btn_switch_account"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                         ) {
-                            Icon(Icons.Default.SwitchAccount, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.switchAccountBtn)
+                            Icon(Icons.Default.SwitchAccount, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.switchAccountBtn, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Button(
@@ -793,13 +764,20 @@ fun AccountConnectionScreen(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .height(40.dp)
+                            .testTag("btn_login_connect"),
                         enabled = connectionStatus != ConnectionStatus.CONNECTING && connectionStatus != ConnectionStatus.AUTHENTICATING,
-                        shape = RoundedCornerShape(12.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
-                        Icon(Icons.Default.Link, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (connectionStatus == ConnectionStatus.CONNECTED) strings.save else strings.login)
+                        Icon(Icons.Default.Link, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (connectionStatus == ConnectionStatus.CONNECTED) strings.save else strings.login,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             } else if (activeTabMode == 2) {
@@ -1367,31 +1345,7 @@ fun AccountConnectionScreen(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-
-            // FCM
-            SettingsCategoryHeader(strings.pushServiceHeader, Icons.Default.NotificationsActive)
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(strings.fcmPushTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                        Text(strings.fcmPushDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = isPushEnabled, onCheckedChange = { FcmPushManager.setPushEnabled(context, it) })
-                }
-            }
+            Spacer(Modifier.height(6.dp))
 
             // Backup
             SettingsCategoryHeader(strings.backupHeader, Icons.Default.Backup)
@@ -1399,15 +1353,19 @@ fun AccountConnectionScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 2.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
             ) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     OutlinedTextField(
                         value = backupPassphrase,
                         onValueChange = { backupPassphrase = it; backupValidationError = null },
-                        label = { Text(strings.aesKeyLabel) },
-                        leadingIcon = { Icon(Icons.Default.Key, null) },
+                        label = { Text(strings.aesKeyLabel, fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Default.Key, null, modifier = Modifier.size(18.dp)) },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -1423,7 +1381,7 @@ fun AccountConnectionScreen(
                                 text = err,
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(10.dp)
+                                modifier = Modifier.padding(8.dp)
                             )
                         }
                     }
@@ -1439,13 +1397,14 @@ fun AccountConnectionScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp),
+                                .height(38.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             enabled = !isBackupLoading,
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Icon(Icons.Default.SystemUpdateAlt, null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.SystemUpdateAlt, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(strings.exportBtn, fontSize = 13.sp)
+                            Text(strings.exportBtn, fontSize = 12.5.sp)
                         }
                         OutlinedButton(
                             onClick = {
@@ -1458,18 +1417,19 @@ fun AccountConnectionScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp),
+                                .height(38.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             enabled = !isBackupLoading,
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Icon(Icons.Default.Sync, null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Sync, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(strings.importBtn, fontSize = 13.sp)
+                            Text(strings.importBtn, fontSize = 12.5.sp)
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
         }
 
         // Native CAPTCHA Challenge Screen (XEP-0158 / XEP-0231 Bits of Binary)
