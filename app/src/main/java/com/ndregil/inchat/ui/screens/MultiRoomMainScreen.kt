@@ -3119,7 +3119,13 @@ fun MultiRoomMainScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("topic_detail_scroll_container"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(8.dp),
@@ -3156,11 +3162,14 @@ fun MultiRoomMainScreen(
                 val allowSubjectChange = roomAdminInfo?.isSubjectModifiable ?: false
                 val canChange = isOwner || isAdmin || allowSubjectChange
                 if (canChange) {
-                    Button(onClick = {
-                        showTopicDetailDialog = false
-                        editTopicText = currentTopic
-                        viewModel.isTopicModalOpen.value = true
-                    }) {
+                    Button(
+                        onClick = {
+                            showTopicDetailDialog = false
+                            editTopicText = currentTopic
+                            viewModel.isTopicModalOpen.value = true
+                        },
+                        modifier = Modifier.testTag("btn_topic_detail_edit")
+                    ) {
                         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(strings.editTopicDesc)
@@ -3168,7 +3177,10 @@ fun MultiRoomMainScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showTopicDetailDialog = false }) {
+                TextButton(
+                    onClick = { showTopicDetailDialog = false },
+                    modifier = Modifier.testTag("btn_topic_detail_close")
+                ) {
                     Text(strings.close)
                 }
             }
