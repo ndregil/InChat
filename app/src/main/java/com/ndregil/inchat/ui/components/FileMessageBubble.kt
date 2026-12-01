@@ -71,17 +71,28 @@ fun FileMessageBubbleContent(
     }
     var showVideoPlayer by remember(primaryUrl) { mutableStateOf(false) }
 
+    val displayBody = remember(message.body, primaryUrl, isImage, isVideo) {
+        stripHiddenMediaUrlsForDisplay(
+            body = message.body,
+            primaryUrl = primaryUrl,
+            isImage = isImage,
+            isVideo = isVideo
+        )
+    }
+
     Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        if (message.body.isNotBlank()) {
+        if (displayBody.isNotBlank()) {
             LinkifiedText(
-                text = message.body,
+                text = displayBody,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = fontSizeSp.sp,
                     lineHeight = (fontSizeSp * 1.4f).sp
                 ),
                 color = textColor,
                 enableRichFormatting = true,
-                modifier = Modifier.padding(bottom = 6.dp)
+                modifier = Modifier
+                    .padding(bottom = 6.dp)
+                    .testTag("file_message_body_text")
             )
         }
 
@@ -197,6 +208,74 @@ fun FileMessageBubbleContent(
             }
         }
     }
+}
+
+internal fun stripHiddenMediaUrlsForDisplay(
+    body: String,
+    primaryUrl: String?,
+    isImage: Boolean,
+    isVideo: Boolean
+): String {
+    if (body.isBlank() || (!isImage && !isVideo) || primaryUrl.isNullOrBlank()) {
+        return body
+    }
+    val matches = MediaUrlUtils.extractUrlMatches(body)
+    if (matches.isEmpty()) return body
+
+    val hiddenRanges = matches.filter { match ->
+        match.normalizedUrl.equals(primaryUrl, ignoreCase = true) ||
+            MediaUrlUtils.isKnownImageUrl(match.normalizedUrl) ||
+            MediaUrlUtils.isKnownVideoUrl(match.normalizedUrl)
+    }.map { it.range }
+
+    if (hiddenRanges.isEmpty()) return body
+
+    val lines = body.split('\n')
+    var offset = 0
+    val keptLines = mutableListOf<String>()
+
+    for (line in lines) {
+        val lineStart = offset
+        val lineEndExclusive = offset + line.length
+        offset = lineEndExclusive + 1
+
+        val lineMatches = hiddenRanges.filter { range ->
+            range.first >= lineStart && range.last < lineEndExclusive
+        }
+
+        if (lineMatches.isEmpty()) {
+            keptLines.add(line)
+        } else {
+            val sb = StringBuilder(line.length)
+            var cursor = 0
+            for (range in lineMatches.sortedBy { it.first }) {
+                val relStart = range.first - lineStart
+                val relEndExclusive = range.last - lineStart + 1
+                if (relStart > cursor) {
+                    sb.append(line, cursor, relStart)
+                }
+                cursor = maxOf(cursor, relEndExclusive)
+            }
+            if (cursor < line.length) {
+                sb.append(line, cursor, line.length)
+            }
+            val cleanedLine = sb.toString()
+                .replace(Regex("""[ \t]{2,}"""), " ")
+                .trim()
+            if (cleanedLine.isNotEmpty()) {
+                keptLines.add(cleanedLine)
+            }
+        }
+    }
+
+    while (keptLines.isNotEmpty() && keptLines.first().isBlank()) {
+        keptLines.removeAt(0)
+    }
+    while (keptLines.isNotEmpty() && keptLines.last().isBlank()) {
+        keptLines.removeAt(keptLines.lastIndex)
+    }
+
+    return keptLines.joinToString("\n")
 }
 
 private fun formatFileSize(size: Long): String {
