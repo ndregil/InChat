@@ -730,67 +730,32 @@ class XmppConnectionManager(
             }
 
             if (versionReply != null) {
-                val sanitizedName = ClientRegistryManager.sanitizeClientField(versionReply.name, 64)
-                val sanitizedVersion = ClientRegistryManager.sanitizeClientField(versionReply.version, 64)
-                val sanitizedOs = ClientRegistryManager.sanitizeClientField(versionReply.os, 64)
-
-                val vName = sanitizedName.ifBlank { "Unknown" }
-                val vVersion = sanitizedVersion.ifBlank { "Tidak diketahui" }
-                val vOs = sanitizedOs.ifBlank { "Tidak diketahui" }
-
-                val versionDef = if (sanitizedName.isNotBlank()) {
-                    ClientRegistryManager.resolveByName(vName)
-                } else null
-
-                val hasVerifiedNodeVer = existingNode.isNotBlank() &&
-                    existingVer.isNotBlank() &&
-                    existingVer != "kFwX23eY765qL90mN12aBcDeFgH=" &&
-                    existingVer.length >= 8
-                val existingVerifiedName = verifiedNodeDef?.clientName
-                    ?: existingPresenceCaps?.clientName?.takeIf { it.isNotBlank() && hasVerifiedNodeVer }
-
-                val isDifferentClientFromVerifiedNode = existingVerifiedName != null &&
-                    (versionDef == null || !versionDef.clientName.equals(existingVerifiedName, ignoreCase = true)) &&
-                    !vName.equals(existingVerifiedName, ignoreCase = true)
-
-                val finalCaps = if (isDifferentClientFromVerifiedNode &&
-                    (verifiedNodeDef != null || (existingPresenceCaps != null && existingPresenceCaps.platform != ClientPlatform.UNKNOWN))
-                ) {
-                    ClientCaps(
-                        clientName = if (sanitizedName.isNotBlank()) vName else (verifiedNodeDef?.clientName ?: existingPresenceCaps!!.clientName),
-                        version = vVersion,
-                        os = vOs,
-                        platform = verifiedNodeDef?.platform ?: existingPresenceCaps!!.platform,
-                        nodeUri = verifiedNodeDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri.orEmpty(),
-                        hash = existingHash,
-                        ver = existingVer,
-                        iconResId = verifiedNodeDef?.iconResId ?: existingPresenceCaps?.iconResId,
-                        rawNode = existingNode,
-                        features = existingPresenceCaps?.features.orEmpty(),
-                        source = ClientCapsSource.VERSION
-                    )
-                } else {
-                    val icon = versionDef?.iconResId
-                        ?: ClientRegistryManager.resolveExactIconRes(vName)
-                        ?: existingPresenceCaps?.iconResId
-                    val platform = versionDef?.platform
+                val rawSoftwareName = ClientRegistryManager.sanitizeClientField(versionReply.name, 512)
+                val rawVersion = ClientRegistryManager.sanitizeClientField(versionReply.version, 512)
+                val rawOs = ClientRegistryManager.sanitizeClientField(versionReply.os, 512)
+                val versionDef = if (rawSoftwareName.isNotBlank()) ClientRegistryManager.resolveByName(rawSoftwareName) else null
+                val capDef = verifiedNodeDef ?: versionDef
+                val capName = capDef?.clientName
+                    ?: existingPresenceCaps?.clientName?.takeIf { it.isNotBlank() }
+                    ?: rawSoftwareName.ifBlank { "Unknown" }
+                val finalCaps = ClientCaps(
+                    clientName = capName,
+                    softwareName = rawSoftwareName,
+                    version = rawVersion,
+                    os = rawOs,
+                    platform = capDef?.platform
                         ?: existingPresenceCaps?.platform?.takeIf { it != ClientPlatform.UNKNOWN }
-                        ?: ClientRegistryManager.inferPlatformFromIdentity(softwareName = vName)
-                    ClientCaps(
-                        clientName = versionDef?.clientName ?: vName,
-                        version = vVersion,
-                        os = vOs,
-                        platform = platform,
-                        nodeUri = existingNode.ifBlank { versionDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri ?: "" },
-                        hash = existingHash,
-                        ver = existingVer,
-                        iconResId = icon,
-                        rawNode = existingNode,
-                        features = existingPresenceCaps?.features.orEmpty(),
-                        source = ClientCapsSource.VERSION
-                    )
-                }
-
+                        ?: ClientRegistryManager.inferPlatformFromIdentity(softwareName = rawSoftwareName),
+                    nodeUri = existingNode.ifBlank { capDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri.orEmpty() },
+                    hash = existingHash,
+                    ver = existingVer,
+                    iconResId = capDef?.iconResId
+                        ?: ClientRegistryManager.resolveExactIconRes(capName)
+                        ?: existingPresenceCaps?.iconResId,
+                    rawNode = existingNode,
+                    features = existingPresenceCaps?.features.orEmpty(),
+                    source = ClientCapsSource.VERSION
+                )
                 saveCached(targetFullJid, finalCaps)
                 return Result.success(finalCaps)
             }
@@ -819,8 +784,8 @@ class XmppConnectionManager(
                 if (discoCaps != null && discoCaps.hasClientInfo()) {
                     val finalDisco = discoCaps.copy(
                         clientName = discoCaps.clientName.ifBlank { verifiedNodeDef?.clientName ?: "Tidak diketahui" },
-                        version = "Tidak diketahui",
-                        os = "Tidak diketahui",
+                        version = "",
+                        os = "",
                         platform = if (discoCaps.platform != ClientPlatform.UNKNOWN) discoCaps.platform else (verifiedNodeDef?.platform ?: ClientPlatform.UNKNOWN),
                         iconResId = discoCaps.iconResId ?: verifiedNodeDef?.iconResId,
                         nodeUri = discoCaps.nodeUri.ifBlank { verifiedNodeDef?.canonicalNodeUri ?: "" },
@@ -838,8 +803,8 @@ class XmppConnectionManager(
                 if (verifiedNodeDef != null || (existingPresenceCaps != null && existingPresenceCaps.hasClientInfo() && existingNode.isNotBlank())) {
                     val registryCaps = ClientCaps(
                         clientName = verifiedNodeDef?.clientName ?: existingPresenceCaps?.clientName?.takeIf { it.isNotBlank() } ?: "Tidak diketahui",
-                        version = "Tidak diketahui",
-                        os = "Tidak diketahui",
+                        version = "",
+                        os = "",
                         platform = verifiedNodeDef?.platform ?: existingPresenceCaps?.platform ?: ClientPlatform.UNKNOWN,
                         nodeUri = verifiedNodeDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri ?: existingNode,
                         hash = existingHash,

@@ -703,8 +703,9 @@ class ClientCapsTest {
             assertEquals(1, forbiddenAttempts)
             assertTrue(discoFallback.isSuccess)
             assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.DISCO, discoFallback.getOrNull()?.source)
-            assertEquals("Tidak diketahui", discoFallback.getOrNull()?.version)
-            assertEquals("Tidak diketahui", discoFallback.getOrNull()?.os)
+            assertEquals("", discoFallback.getOrNull()?.softwareName)
+            assertEquals("", discoFallback.getOrNull()?.version)
+            assertEquals("", discoFallback.getOrNull()?.os)
             assertEquals(com.ndregil.inchat.data.model.VersionQueryErrorReason.FORBIDDEN, discoFallback.getOrNull()?.fallbackErrorReason)
             assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.DISCO, savedDisco?.source)
 
@@ -721,7 +722,9 @@ class ClientCapsTest {
             assertTrue(registryFallback.isSuccess)
             assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.REGISTRY, registryFallback.getOrNull()?.source)
             assertEquals("Psi+", registryFallback.getOrNull()?.clientName)
-            assertEquals("Tidak diketahui", registryFallback.getOrNull()?.version)
+            assertEquals("", registryFallback.getOrNull()?.softwareName)
+            assertEquals("", registryFallback.getOrNull()?.version)
+            assertEquals("", registryFallback.getOrNull()?.os)
 
             var cachedFailure = false
             val failedResult = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
@@ -754,7 +757,8 @@ class ClientCapsTest {
             )
             assertTrue(spoofedNameRes.isSuccess)
             val spoofed = spoofedNameRes.getOrNull()!!
-            assertEquals("CustomFork", spoofed.clientName)
+            assertEquals("Gajim", spoofed.clientName)
+            assertEquals("CustomFork", spoofed.softwareName)
             assertEquals(ClientPlatform.DESKTOP, spoofed.platform)
             assertEquals(com.ndregil.inchat.R.drawable.ic_client_gajim, spoofed.iconResId)
 
@@ -798,7 +802,155 @@ class ClientCapsTest {
                 saveCached = { _, _ -> }
             ).getOrNull()!!
             assertEquals("Isida bot", isidaVersion.clientName)
+            assertEquals("Isida bot", isidaVersion.softwareName)
             assertEquals(com.ndregil.inchat.R.drawable.ic_client_isida_bot, isidaVersion.iconResId)
+        }
+    }
+
+    @Test
+    fun testXep0092SoftwareNameSeparationAndInvariants() {
+        kotlinx.coroutines.runBlocking {
+            // 1. IQ returns "Conversations Fork X" with registry node "Conversations" -> clientName stays "Conversations", softwareName is "Conversations Fork X"
+            val presenceConv = ClientCaps.resolveFor(
+                jid = "conv@xmpp.today/phone",
+                node = "https://conversations.im",
+                ver = "ConvVer12345"
+            )
+            val iqResult = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "conv@xmpp.today/phone",
+                forceRefresh = true,
+                existingPresenceCaps = presenceConv,
+                fetchCached = { null },
+                queryVersionIq = {
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply(
+                        name = "Conversations Fork X",
+                        version = "9.1.3",
+                        os = "Android 14"
+                    )
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            )
+            assertTrue(iqResult.isSuccess)
+            val convCaps = iqResult.getOrNull()!!
+            assertEquals("Conversations", convCaps.clientName)
+            assertEquals("Conversations Fork X", convCaps.softwareName)
+            assertEquals("9.1.3", convCaps.version)
+            assertEquals("Android 14", convCaps.os)
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.VERSION, convCaps.source)
+
+            // 2. IQ fails UNSUPPORTED + disco succeeds -> source == DISCO, softwareName == "", version == "", os == ""
+            val discoFallback = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "dino2@xmpp.today/pc",
+                forceRefresh = true,
+                existingPresenceCaps = ClientCaps(rawNode = "https://dino.im", ver = "DinoVer999", hash = "sha-1"),
+                fetchCached = { null },
+                queryVersionIq = { throw buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable) },
+                queryDiscoCaps = { _, _, _, _ ->
+                    ClientCaps(
+                        clientName = "Dino",
+                        platform = ClientPlatform.DESKTOP,
+                        source = com.ndregil.inchat.data.model.ClientCapsSource.DISCO
+                    )
+                },
+                saveCached = { _, _ -> }
+            )
+            assertTrue(discoFallback.isSuccess)
+            val discoCaps = discoFallback.getOrNull()!!
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.DISCO, discoCaps.source)
+            assertEquals("", discoCaps.softwareName)
+            assertEquals("", discoCaps.version)
+            assertEquals("", discoCaps.os)
+
+            // 3. IQ fails UNSUPPORTED + only registry -> source == REGISTRY, softwareName == "", version == "", os == ""
+            val registryFallback = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = "gajim2@xmpp.today/home",
+                forceRefresh = true,
+                existingPresenceCaps = ClientCaps.resolveFor(
+                    jid = "gajim2@xmpp.today/home",
+                    node = "http://gajim.org",
+                    ver = "GajimVer9999"
+                ),
+                fetchCached = { null },
+                queryVersionIq = { throw buildXmppError(org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable) },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { _, _ -> }
+            )
+            assertTrue(registryFallback.isSuccess)
+            val regCaps = registryFallback.getOrNull()!!
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.REGISTRY, regCaps.source)
+            assertEquals("", regCaps.softwareName)
+            assertEquals("", regCaps.version)
+            assertEquals("", regCaps.os)
+
+            // 4. ClientRegistryManager.putCachedCaps with PRESENCE caps must NOT overwrite fresh VERSION caps for the same JID
+            val testJid = "xep92cachetest@xmpp.today/mobile"
+            com.ndregil.inchat.data.network.ClientRegistryManager.clearAll(clearDatabase = false)
+            com.ndregil.inchat.data.network.ClientRegistryManager.putCachedCaps(
+                testJid,
+                ClientCaps(
+                    clientName = "Conversations",
+                    softwareName = "Conversations Fork X",
+                    version = "9.1.3",
+                    os = "Android 14",
+                    platform = ClientPlatform.ANDROID,
+                    rawNode = "https://conversations.im",
+                    ver = "ConvVer12345",
+                    source = com.ndregil.inchat.data.model.ClientCapsSource.VERSION
+                )
+            )
+            com.ndregil.inchat.data.network.ClientRegistryManager.putCachedCaps(
+                testJid,
+                ClientCaps(
+                    clientName = "Conversations",
+                    softwareName = "ShouldBeIgnored",
+                    version = "99.0",
+                    os = "FakeOS",
+                    platform = ClientPlatform.ANDROID,
+                    rawNode = "https://conversations.im",
+                    ver = "ConvVer12345",
+                    source = com.ndregil.inchat.data.model.ClientCapsSource.PRESENCE
+                )
+            )
+            val fresh = com.ndregil.inchat.data.network.ClientRegistryManager.getFreshVersionCachedCaps(testJid)
+            assertNotNull(fresh)
+            assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.VERSION, fresh?.source)
+            assertEquals("Conversations", fresh?.clientName)
+            assertEquals("Conversations Fork X", fresh?.softwareName)
+            assertEquals("9.1.3", fresh?.version)
+            assertEquals("Android 14", fresh?.os)
+
+            // 5. Long softwareName, version, and OS (> 64 chars) must NOT be truncated
+            val longName = "Conversations Custom Extended Build Fork Edition With Long Identifier Name"
+            val longVersion = "2.14.3+free-playstore-fcm-android15-arm64-v8a-build-20261201-release-signed-abcdef123456"
+            val longOs = "Android 15 (API 35) - Custom Kernel Linux 6.6.30-android15-8-g1234567890abcdef aarch64"
+            val longJid = "longver@xmpp.today/phone"
+            var savedLongCaps: ClientCaps? = null
+            val longResult = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
+                targetFullJid = longJid,
+                forceRefresh = true,
+                existingPresenceCaps = presenceConv,
+                fetchCached = { null },
+                queryVersionIq = {
+                    com.ndregil.inchat.data.network.XmppConnectionManager.Companion.VersionQueryReply(
+                        name = longName,
+                        version = longVersion,
+                        os = longOs
+                    )
+                },
+                queryDiscoCaps = { _, _, _, _ -> null },
+                saveCached = { jid, caps ->
+                    com.ndregil.inchat.data.network.ClientRegistryManager.putCachedCaps(jid, caps)
+                    savedLongCaps = com.ndregil.inchat.data.network.ClientRegistryManager.getFreshVersionCachedCaps(jid)
+                }
+            )
+            assertTrue(longResult.isSuccess)
+            assertEquals(longName, longResult.getOrNull()?.softwareName)
+            assertEquals(longVersion, longResult.getOrNull()?.version)
+            assertEquals(longOs, longResult.getOrNull()?.os)
+            assertEquals(longName, savedLongCaps?.softwareName)
+            assertEquals(longVersion, savedLongCaps?.version)
+            assertEquals(longOs, savedLongCaps?.os)
         }
     }
 }

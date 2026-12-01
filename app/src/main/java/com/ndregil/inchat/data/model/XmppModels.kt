@@ -153,7 +153,10 @@ class VersionQueryException(
 ) : Exception(message, cause)
 
 data class ClientCaps(
+    /** Nama capability dari registry, untuk badge. Bukan nama software XEP-0092. */
     val clientName: String = "",
+    /** Nama software asli dari XEP-0092. Hanya valid bila source == VERSION. JANGAN diisi dari clients.txt. */
+    val softwareName: String = "",
     val version: String = "",
     val os: String = "",
     val platform: ClientPlatform = ClientPlatform.UNKNOWN,

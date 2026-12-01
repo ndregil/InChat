@@ -216,21 +216,16 @@ object ClientRegistryManager {
                         return@forEach
                     }
 
-                    val sanitizedName = sanitizeClientField(entity.clientName, 64)
-                    val sanitizedVersion = sanitizeClientField(entity.version, 64)
-                    val sanitizedOs = sanitizeClientField(entity.os, 64)
-                    val effectiveVersion = if (isVersionExpired) "" else sanitizedVersion
-                    val effectiveOs = if (isVersionExpired) "" else sanitizedOs
-                    val inferredSource = when {
-                        effectiveVersion == "Tidak diketahui" && effectiveOs == "Tidak diketahui" ->
-                            if (entity.rawNode.isNotBlank() && entity.ver == PLACEHOLDER_VER) ClientCapsSource.REGISTRY else ClientCapsSource.DISCO
-                        effectiveVersion.isNotBlank() || effectiveOs.isNotBlank() -> ClientCapsSource.VERSION
-                        else -> ClientCapsSource.PRESENCE
-                    }
+                    val sanitizedName = sanitizeClientField(entity.clientName, 512)
+                    val sanitizedVersion = sanitizeClientField(entity.version, 512)
+                    val sanitizedOs = sanitizeClientField(entity.os, 512)
+                    val savedSource = runCatching { ClientCapsSource.valueOf(entity.source) }.getOrDefault(ClientCapsSource.PRESENCE)
+                    val isVersion = savedSource == ClientCapsSource.VERSION && !isVersionExpired
                     val caps = ClientCaps(
                         clientName = sanitizedName,
-                        version = effectiveVersion,
-                        os = effectiveOs,
+                        softwareName = if (isVersion) sanitizeClientField(entity.softwareName, 512) else "",
+                        version = if (isVersion) sanitizedVersion else "",
+                        os = if (isVersion) sanitizedOs else "",
                         platform = entity.platform,
                         nodeUri = entity.nodeUri,
                         hash = entity.hash.ifBlank { "sha-1" },
@@ -240,7 +235,7 @@ object ClientRegistryManager {
                         features = if (entity.rawNode.isNotBlank()) {
                             listOf("http://jabber.org/protocol/caps", "http://jabber.org/protocol/muc")
                         } else emptyList(),
-                        source = inferredSource
+                        source = if (isVersionExpired && savedSource == ClientCapsSource.VERSION) ClientCapsSource.PRESENCE else savedSource
                     )
                     if (caps.hasClientInfo()) {
                         globalCapsCache[cleanJid] = CachedCapsEntry(caps, entity.updatedTimestamp)
@@ -264,7 +259,7 @@ object ClientRegistryManager {
             clean.contains("@chat.") || clean.contains("@room.") || clean.contains("@group.")
     }
 
-    fun sanitizeClientField(raw: String?, maxLen: Int = 64): String {
+    fun sanitizeClientField(raw: String?, maxLen: Int = 512): String {
         if (raw.isNullOrBlank()) return ""
         val sb = StringBuilder(minOf(raw.length, maxLen))
         var prevSpace = false
@@ -303,8 +298,13 @@ object ClientRegistryManager {
 
     private fun applyVersionTtl(entry: CachedCapsEntry): ClientCaps {
         val expired = (System.currentTimeMillis() - entry.updatedTimestamp) > VERSION_TTL_MS
-        return if (expired && (entry.caps.version.isNotBlank() || entry.caps.os.isNotBlank())) {
-            entry.caps.copy(version = "", os = "")
+        return if (expired && (entry.caps.source == ClientCapsSource.VERSION || entry.caps.softwareName.isNotBlank() || entry.caps.version.isNotBlank() || entry.caps.os.isNotBlank())) {
+            entry.caps.copy(
+                softwareName = "",
+                version = "",
+                os = "",
+                source = if (entry.caps.source == ClientCapsSource.VERSION) ClientCapsSource.PRESENCE else entry.caps.source
+            )
         } else {
             entry.caps
         }
@@ -377,12 +377,7 @@ object ClientRegistryManager {
         val entry = globalCapsCache[cleanJid] ?: return null
         val isExpired = (System.currentTimeMillis() - entry.updatedTimestamp) > VERSION_TTL_MS
         if (isExpired) return null
-        val hasVersionResult = entry.caps.source == com.ndregil.inchat.data.model.ClientCapsSource.VERSION ||
-            entry.caps.source == com.ndregil.inchat.data.model.ClientCapsSource.DISCO ||
-            entry.caps.source == com.ndregil.inchat.data.model.ClientCapsSource.REGISTRY ||
-            entry.caps.version.isNotBlank() ||
-            entry.caps.os.isNotBlank()
-        return if (hasVersionResult) entry.caps else null
+        return if (entry.caps.source == ClientCapsSource.VERSION) entry.caps else null
     }
 
     fun invalidateJidIfCapsChanged(jid: String, newNode: String, newVer: String) {
@@ -416,22 +411,51 @@ object ClientRegistryManager {
         if (!caps.hasClientInfo()) return
         val now = System.currentTimeMillis()
         val cleanJid = jid.trim().lowercase()
+        val isVersion = caps.source == ClientCapsSource.VERSION
         val sanitizedCaps = caps.copy(
-            clientName = sanitizeClientField(caps.clientName, 64),
-            version = sanitizeClientField(caps.version, 64),
-            os = sanitizeClientField(caps.os, 64)
+            clientName = sanitizeClientField(caps.clientName, 512),
+            softwareName = if (isVersion) sanitizeClientField(caps.softwareName, 512) else "",
+            version = if (isVersion) sanitizeClientField(caps.version, 512) else "",
+            os = if (isVersion) sanitizeClientField(caps.os, 512) else ""
         )
 
         if (cleanJid.isNotBlank() && !isBareMucRoomJid(cleanJid)) {
-            val prev = globalCapsCache[cleanJid]?.caps
-            val merged = if (prev != null &&
+            val prevEntry = globalCapsCache[cleanJid]
+            val prev = prevEntry?.caps
+            val canMergeWithPrev = prev != null &&
                 (prev.rawNode.isBlank() || sanitizedCaps.rawNode.isBlank() || prev.rawNode.equals(sanitizedCaps.rawNode, ignoreCase = true)) &&
                 (!isValidCapsVer(sanitizedCaps.ver) || !isValidCapsVer(prev.ver) || prev.ver == sanitizedCaps.ver)
-            ) {
+            val keepPrevVersion = canMergeWithPrev && !isVersion && prev?.source == ClientCapsSource.VERSION &&
+                (now - prevEntry.updatedTimestamp) <= VERSION_TTL_MS
+            val entryTimestamp = if (keepPrevVersion) prevEntry!!.updatedTimestamp else now
+            val merged = if (canMergeWithPrev && prev != null) {
+                val mergedSoftwareName = when {
+                    isVersion -> sanitizedCaps.softwareName
+                    keepPrevVersion -> prev.softwareName
+                    else -> ""
+                }
+                val mergedVersion = when {
+                    isVersion -> sanitizedCaps.version
+                    keepPrevVersion -> prev.version
+                    else -> ""
+                }
+                val mergedOs = when {
+                    isVersion -> sanitizedCaps.os
+                    keepPrevVersion -> prev.os
+                    else -> ""
+                }
+                val mergedSource = when {
+                    isVersion -> ClientCapsSource.VERSION
+                    keepPrevVersion -> prev.source
+                    sanitizedCaps.source != ClientCapsSource.PRESENCE -> sanitizedCaps.source
+                    prev.source == ClientCapsSource.VERSION -> ClientCapsSource.PRESENCE
+                    else -> prev.source
+                }
                 sanitizedCaps.copy(
                     clientName = sanitizedCaps.clientName.ifBlank { prev.clientName },
-                    version = sanitizedCaps.version.ifBlank { prev.version },
-                    os = sanitizedCaps.os.ifBlank { prev.os },
+                    softwareName = mergedSoftwareName,
+                    version = mergedVersion,
+                    os = mergedOs,
                     platform = if (sanitizedCaps.platform != ClientPlatform.UNKNOWN) sanitizedCaps.platform else prev.platform,
                     nodeUri = sanitizedCaps.nodeUri.ifBlank { prev.nodeUri },
                     rawNode = sanitizedCaps.rawNode.ifBlank { prev.rawNode },
@@ -439,13 +463,13 @@ object ClientRegistryManager {
                     ver = if (isValidCapsVer(sanitizedCaps.ver)) sanitizedCaps.ver else prev.ver,
                     iconResId = sanitizedCaps.iconResId ?: prev.iconResId,
                     features = if (sanitizedCaps.features.isNotEmpty()) sanitizedCaps.features else prev.features,
-                    source = if (sanitizedCaps.source != com.ndregil.inchat.data.model.ClientCapsSource.PRESENCE) sanitizedCaps.source else prev.source
+                    source = mergedSource
                 )
             } else {
                 sanitizedCaps
             }
 
-            globalCapsCache[cleanJid] = CachedCapsEntry(merged, now)
+            globalCapsCache[cleanJid] = CachedCapsEntry(merged, entryTimestamp)
 
             val dao = capabilityDao
             val scope = persistenceScope
@@ -456,6 +480,8 @@ object ClientRegistryManager {
                             ClientCapabilityEntity(
                                 jid = cleanJid,
                                 clientName = merged.clientName,
+                                softwareName = merged.softwareName,
+                                source = merged.source.name,
                                 version = merged.version,
                                 os = merged.os,
                                 platform = merged.platform,
@@ -464,7 +490,7 @@ object ClientRegistryManager {
                                 ver = merged.ver,
                                 iconResId = merged.iconResId,
                                 rawNode = merged.rawNode,
-                                updatedTimestamp = now
+                                updatedTimestamp = entryTimestamp
                             )
                         )
                     } catch (e: Exception) {
@@ -1402,7 +1428,7 @@ object ClientRegistryManager {
             ?: discoInfo.identities.firstOrNull { it.category.equals("client", ignoreCase = true) }
             ?: discoInfo.identities.firstOrNull()
 
-        val identityName = sanitizeClientField(primaryIdentity?.name, 64)
+        val identityName = sanitizeClientField(primaryIdentity?.name, 512)
         val identityCategory = primaryIdentity?.category?.trim()?.lowercase() ?: ""
         val identityType = primaryIdentity?.type?.trim()?.lowercase() ?: ""
         val features = try {
@@ -1423,7 +1449,7 @@ object ClientRegistryManager {
             versionName = ""
         )
 
-        val effectiveName = sanitizeClientField(definition?.clientName ?: identityName, 64)
+        val effectiveName = sanitizeClientField(definition?.clientName ?: identityName, 512)
         val effectivePlatform = definition?.platform
             ?: inferPlatformFromIdentity(identityCategory, identityType, identityName)
         val effectiveIcon = definition?.iconResId

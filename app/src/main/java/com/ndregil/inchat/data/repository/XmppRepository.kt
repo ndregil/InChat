@@ -642,7 +642,10 @@ class XmppRepository(
                             }
                             database.contactDao().insertOrUpdateContacts(entities)
                             if (smackRosterManager.isLoaded.value && smackConnectionManager.isAuthenticated()) {
-                                database.contactDao().deleteContactsNotIn(contactsList.map { it.jid })
+                                val activeJids = contactsList.map { it.jid }
+                                if (activeJids.isNotEmpty()) {
+                                    database.contactDao().deleteContactsNotIn(activeJids)
+                                }
                             }
                             val contactByBareJid = contactsList.associateBy {
                                 it.jid.trim().substringBefore("/").lowercase()

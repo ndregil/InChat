@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import androidx.room.withTransaction
 import com.ndregil.inchat.data.local.AppDatabase
 import com.ndregil.inchat.data.local.entity.AccountEntity
 import com.ndregil.inchat.data.local.entity.MessageEntity
@@ -35,7 +36,8 @@ data class EncryptedBackupEnvelope(
     val iv: String,
     val ciphertext: String,
     val algorithm: String = "AES/GCM/NoPadding",
-    val keyDerivation: String = "PBKDF2WithHmacSHA256"
+    val keyDerivation: String = "PBKDF2WithHmacSHA256",
+    val iterations: Int = 10000
 )
 
 /**
@@ -49,7 +51,7 @@ class ChatBackupManager(
         private const val TAG = "ChatBackupManager"
         private const val DEFAULT_PASSPHRASE = "InChat-Default-Encrypted-Key-2026"
         private const val KEY_LENGTH_BITS = 256
-        private const val PBKDF2_ITERATIONS = 10000
+        private const val PBKDF2_ITERATIONS = 600000
         private const val GCM_TAG_LENGTH_BITS = 128
         private const val GCM_IV_LENGTH_BYTES = 12
         private const val SALT_LENGTH_BYTES = 16
@@ -70,12 +72,15 @@ class ChatBackupManager(
         passphraseInput: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val passphrase = passphraseInput.ifBlank { DEFAULT_PASSPHRASE }
+            if (passphraseInput.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Kata sandi cadangan wajib diisi."))
+            }
+            val passphrase = passphraseInput
 
             // 1. Fetch data from Room DB
-            val accounts = database.accountDao().getAllAccountsList()
-            val rooms = database.roomDao().getAllRoomsList()
-            val roomConfigs = database.roomConfigDao().getAllRoomConfigsList()
+            val accounts = database.accountDao().getAllAccountsList().map { it.copy(password = "") }
+            val rooms = database.roomDao().getAllRoomsList().map { it.copy(password = "") }
+            val roomConfigs = database.roomConfigDao().getAllRoomConfigsList().map { it.copy(password = "") }
             val messages = database.messageDao().getAllMessagesList()
 
             val payload = ChatBackupPayload(
@@ -95,7 +100,7 @@ class ChatBackupManager(
 
             // 3. Save to target Uri or internal storage
             if (targetUri != null) {
-                context.contentResolver.openOutputStream(targetUri)?.use { outStream ->
+                context.contentResolver.openOutputStream(targetUri, "wt")?.use { outStream ->
                     outStream.write(encryptedJson.toByteArray(Charsets.UTF_8))
                 }
                 Log.i(TAG, "Backup exported successfully to Uri: $targetUri (${messages.size} messages)")
@@ -137,17 +142,46 @@ class ChatBackupManager(
                 ?: return@withContext Result.failure(IllegalStateException("Format isi cadangan tidak dapat diproses"))
 
             // 3. Restore data into Room DB
-            if (payload.accounts.isNotEmpty()) {
-                payload.accounts.forEach { database.accountDao().saveAccount(it) }
-            }
-            if (payload.rooms.isNotEmpty()) {
-                database.roomDao().insertRooms(payload.rooms)
-            }
-            if (payload.roomConfigs.isNotEmpty()) {
-                database.roomConfigDao().insertOrUpdateConfigs(payload.roomConfigs)
-            }
-            if (payload.messages.isNotEmpty()) {
-                database.messageDao().insertMessages(payload.messages)
+            database.withTransaction {
+                if (payload.accounts.isNotEmpty()) {
+                    val existingAccounts = database.accountDao().getAllAccountsList().associateBy { it.jid }
+                    payload.accounts.forEach { account ->
+                        val restoredAccount = if (account.password.isEmpty()) {
+                            val localPassword = existingAccounts[account.jid]?.password
+                            if (!localPassword.isNullOrEmpty()) account.copy(password = localPassword) else account
+                        } else {
+                            account
+                        }
+                        database.accountDao().saveAccount(restoredAccount)
+                    }
+                }
+                if (payload.rooms.isNotEmpty()) {
+                    val existingRooms = database.roomDao().getAllRoomsList().associateBy { it.jid.lowercase() }
+                    val restoredRooms = payload.rooms.map { room ->
+                        if (room.password.isNullOrEmpty()) {
+                            val localPassword = existingRooms[room.jid.lowercase()]?.password
+                            if (!localPassword.isNullOrEmpty()) room.copy(password = localPassword) else room
+                        } else {
+                            room
+                        }
+                    }
+                    database.roomDao().insertRooms(restoredRooms)
+                }
+                if (payload.roomConfigs.isNotEmpty()) {
+                    val existingConfigs = database.roomConfigDao().getAllRoomConfigsList().associateBy { it.roomJid.lowercase() }
+                    val restoredConfigs = payload.roomConfigs.map { config ->
+                        if (config.password.isNullOrEmpty()) {
+                            val localPassword = existingConfigs[config.roomJid.lowercase()]?.password
+                            if (!localPassword.isNullOrEmpty()) config.copy(password = localPassword) else config
+                        } else {
+                            config
+                        }
+                    }
+                    database.roomConfigDao().insertOrUpdateConfigs(restoredConfigs)
+                }
+                if (payload.messages.isNotEmpty()) {
+                    database.messageDao().insertMessages(payload.messages)
+                }
             }
 
             val summary = "Pemulihan berhasil! Berhasil memulihkan ${payload.messages.size} pesan, ${payload.rooms.size} ruangan, dan ${payload.accounts.size} akun."
@@ -180,7 +214,8 @@ class ChatBackupManager(
         return EncryptedBackupEnvelope(
             salt = Base64.encodeToString(salt, Base64.NO_WRAP),
             iv = Base64.encodeToString(iv, Base64.NO_WRAP),
-            ciphertext = Base64.encodeToString(cipherBytes, Base64.NO_WRAP)
+            ciphertext = Base64.encodeToString(cipherBytes, Base64.NO_WRAP),
+            iterations = PBKDF2_ITERATIONS
         )
     }
 
@@ -189,7 +224,7 @@ class ChatBackupManager(
         val iv = Base64.decode(envelope.iv, Base64.NO_WRAP)
         val cipherBytes = Base64.decode(envelope.ciphertext, Base64.NO_WRAP)
 
-        val keySpec = PBEKeySpec(passphrase.toCharArray(), salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS)
+        val keySpec = PBEKeySpec(passphrase.toCharArray(), salt, envelope.iterations, KEY_LENGTH_BITS)
         val keyFactory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         val secretKey = SecretKeySpec(keyFactory.generateSecret(keySpec).encoded, "AES")
 

@@ -87,7 +87,7 @@ class Converters {
         com.ndregil.inchat.data.local.entity.StoryViewerEntity::class,
         com.ndregil.inchat.data.local.entity.ClientCapabilityEntity::class
     ],
-    version = 24,
+    version = 25,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -331,6 +331,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_24_25 = object : androidx.room.migration.Migration(24, 25) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE client_capabilities ADD COLUMN softwareName TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE client_capabilities ADD COLUMN source TEXT NOT NULL DEFAULT 'PRESENCE'")
+                database.execSQL("UPDATE client_capabilities SET version = '', os = ''")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -348,7 +356,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_20_21,
                         MIGRATION_21_22,
                         MIGRATION_22_23,
-                        MIGRATION_23_24
+                        MIGRATION_23_24,
+                        MIGRATION_24_25
                     )
                     .build()
                 INSTANCE = instance

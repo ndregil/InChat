@@ -347,31 +347,31 @@ interface RoomConfigDao {
     @Query("UPDATE room_configs SET isAutoJoin = :isAutoJoin WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateAutoJoin(roomJid: String, isAutoJoin: Boolean)
 
-    @Query("UPDATE room_configs SET nickname = :nickname WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET nickname = :nickname WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateNickname(roomJid: String, nickname: String)
 
-    @Query("UPDATE room_configs SET password = :password WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET password = :password WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updatePassword(roomJid: String, password: String?)
 
-    @Query("UPDATE room_configs SET subject = :subject WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET subject = :subject WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateSubject(roomJid: String, subject: String)
 
-    @Query("UPDATE room_configs SET notificationsEnabled = :enabled WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET notificationsEnabled = :enabled WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateNotifications(roomJid: String, enabled: Boolean)
 
-    @Query("UPDATE room_configs SET isBookmarked = :isBookmarked WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET isBookmarked = :isBookmarked WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateBookmark(roomJid: String, isBookmarked: Boolean)
 
-    @Query("UPDATE room_configs SET lastJoinedAt = :time WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET lastJoinedAt = :time WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateLastJoinedAt(roomJid: String, time: Long)
 
-    @Query("UPDATE room_configs SET bubbleTheme = :bubbleTheme, wallpaperStyle = :wallpaperStyle WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET bubbleTheme = :bubbleTheme, wallpaperStyle = :wallpaperStyle WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateThemeAndWallpaper(roomJid: String, bubbleTheme: String, wallpaperStyle: String)
 
-    @Query("UPDATE room_configs SET colorHex = :colorHex WHERE roomJid = :roomJid")
+    @Query("UPDATE room_configs SET colorHex = :colorHex WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun updateColor(roomJid: String, colorHex: String)
 
-    @Query("DELETE FROM room_configs WHERE roomJid = :roomJid")
+    @Query("DELETE FROM room_configs WHERE LOWER(roomJid) = LOWER(:roomJid)")
     suspend fun deleteConfig(roomJid: String)
 
     @Query("DELETE FROM room_configs")

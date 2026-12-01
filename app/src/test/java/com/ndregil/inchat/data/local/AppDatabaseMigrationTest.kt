@@ -417,6 +417,27 @@ class AppDatabaseMigrationTest {
     }
 
     @Test
+    fun migrate24To25_addsSoftwareNameSourceAndClearsLegacyVersionOs() {
+        val db = helper.createDatabase(TEST_DB, 24)
+        db.execSQL("""
+            INSERT INTO client_capabilities (jid, clientName, version, os, platform, nodeUri, hash, ver, iconResId, rawNode, updatedTimestamp)
+            VALUES ('peer@example.com/pc', 'Gajim', '1.0', 'Linux', 'DESKTOP', 'http://gajim.org', 'sha-1', 'abc123', NULL, 'http://gajim.org', 1700000003000)
+        """)
+        db.close()
+
+        val migratedDb = helper.runMigrationsAndValidate(TEST_DB, 25, true, AppDatabase.MIGRATION_24_25)
+        val cursor = migratedDb.query("SELECT clientName, softwareName, source, version, os FROM client_capabilities WHERE jid = 'peer@example.com/pc'")
+        assertTrue(cursor.moveToFirst())
+        assertEquals("Gajim", cursor.getString(0))
+        assertEquals("", cursor.getString(1))
+        assertEquals("PRESENCE", cursor.getString(2))
+        assertEquals("", cursor.getString(3))
+        assertEquals("", cursor.getString(4))
+        cursor.close()
+        migratedDb.close()
+    }
+
+    @Test
     fun migrate14To24_manualSqliteSetup_passesRoomSchemaValidationAndPreservesData() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbName = "manual_migration_14_to_24.db"
@@ -474,7 +495,8 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_20_21,
                 AppDatabase.MIGRATION_21_22,
                 AppDatabase.MIGRATION_22_23,
-                AppDatabase.MIGRATION_23_24
+                AppDatabase.MIGRATION_23_24,
+                AppDatabase.MIGRATION_24_25
             )
             .build()
 
@@ -488,6 +510,10 @@ class AppDatabaseMigrationTest {
             assertEquals(3, avatar?.avatarBytes?.size)
             val cap = roomDb.clientCapabilityDao().getCapability("b@ex.com/r")
             assertEquals("InChat", cap?.clientName)
+            assertEquals("", cap?.softwareName)
+            assertEquals("PRESENCE", cap?.source)
+            assertEquals("", cap?.version)
+            assertEquals("", cap?.os)
             val viewers = roomDb.storyDao().getViewersForStoryList("s1")
             assertTrue(viewers.isEmpty())
         }

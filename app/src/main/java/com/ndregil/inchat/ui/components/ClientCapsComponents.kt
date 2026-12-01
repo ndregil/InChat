@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -393,6 +394,7 @@ fun ClientCapsDialog(
                 if (liveVersionResult != null) {
                     val ver = liveVersionResult!!
                     val showAsValidVersion = ver.source == ClientCapsSource.VERSION
+                    val softwareNameText = if (showAsValidVersion) ver.softwareName.ifBlank { strings.unknownLabel } else strings.unknownLabel
                     val versionValueText = if (showAsValidVersion) {
                         ver.version.ifBlank { strings.unknownLabel }
                     } else {
@@ -409,28 +411,38 @@ fun ClientCapsDialog(
                         border = BorderStroke(1.dp, platformColor.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "${strings.softwareNameLabel}: ${ver.clientName.ifBlank { strings.unknownLabel }}",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = platformColor
-                            )
-                            Text(
-                                text = "${strings.softwareVersionLabel}: $versionValueText",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (showAsValidVersion) FontWeight.Bold else FontWeight.Normal,
-                                color = if (showAsValidVersion) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "${strings.operatingSystemLabel}: $osValueText",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (showAsValidVersion) FontWeight.Medium else FontWeight.Normal,
-                                color = if (showAsValidVersion) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        SelectionContainer {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "${strings.softwareNameLabel}: $softwareNameText",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = platformColor,
+                                    softWrap = true,
+                                    maxLines = Int.MAX_VALUE
+                                )
+                                Text(
+                                    text = "${strings.softwareVersionLabel}: $versionValueText",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (showAsValidVersion) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (showAsValidVersion) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                    maxLines = Int.MAX_VALUE
+                                )
+                                Text(
+                                    text = "${strings.operatingSystemLabel}: $osValueText",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (showAsValidVersion) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (showAsValidVersion) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                    maxLines = Int.MAX_VALUE
+                                )
+                            }
                         }
                     }
                 }
