@@ -17,14 +17,17 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +43,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -731,152 +735,59 @@ fun InteractiveMapPickerDialog(
                     .fillMaxSize()
                     .imePadding()
             ) {
-                // Top Header, Mode Switcher & Search Bar
+                // Slim Single-Row Top Header
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 4.dp,
+                    shadowElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
+                        }
+                        Text(
+                            text = strings.sendLocationTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (locationMode == LocationPickerMode.AUTO_GPS) {
                             IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.sendLocationTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (locationMode == LocationPickerMode.AUTO_GPS) {
-                                TextButton(
-                                    onClick = { checkAndFetchGps(requestIfMissing = true) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("btn_refresh_gps")
-                                ) {
-                                    if (isFetchingGps) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    } else {
-                                        Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                    Text(strings.refreshGpsBtn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-
-                        // Auto GPS vs Manual Mode Segmented Switch
-                        SingleChoiceSegmentedButtonRow(
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            SegmentedButton(
-                                selected = locationMode == LocationPickerMode.AUTO_GPS,
-                                onClick = {
-                                    locationMode = LocationPickerMode.AUTO_GPS
-                                    showManualCoordsEditor = false
-                                    checkAndFetchGps(requestIfMissing = true)
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                                icon = {
-                                    SegmentedButtonDefaults.Icon(active = locationMode == LocationPickerMode.AUTO_GPS) {
-                                        Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    }
-                                },
+                                onClick = { checkAndFetchGps(requestIfMissing = true) },
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("mode_location_auto")
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("btn_refresh_gps")
                             ) {
-                                Text(strings.locationModeAutoGps, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            SegmentedButton(
-                                selected = locationMode == LocationPickerMode.MANUAL,
-                                onClick = {
-                                    cancelActiveGpsRequest()
-                                    isFetchingGps = false
-                                    locationMode = LocationPickerMode.MANUAL
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                                icon = {
-                                    SegmentedButtonDefaults.Icon(active = locationMode == LocationPickerMode.MANUAL) {
-                                        Icon(Icons.Default.EditLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    }
-                                },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("mode_location_manual")
-                            ) {
-                                Text(strings.locationModeManual, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-
-                        // Search Input Field
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                placeholder = { Text(strings.searchStreetOrCityPlaceholder, fontSize = 13.sp) },
-                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                trailingIcon = {
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = { searchQuery = "" },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(Icons.Default.Close, contentDescription = strings.clearInputDesc, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { searchPlace(searchQuery) }),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("input_search_location"),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-
-                            Button(
-                                onClick = { searchPlace(searchQuery) },
-                                enabled = searchQuery.isNotBlank() && !isSearching,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                if (isSearching) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                                if (isFetchingGps) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 } else {
-                                    Text(strings.searchAction, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        Icons.Default.MyLocation,
+                                        contentDescription = strings.refreshGpsBtn,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                // Native Compose Interactive OpenStreetMap Tile Map (Zero WebView)
+                // Expanded Native Compose Interactive OpenStreetMap Tile Map (Zero WebView)
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 160.dp)
+                        .heightIn(min = 100.dp)
                         .fillMaxWidth()
                 ) {
                     NativeOsmMapCanvas(
@@ -894,60 +805,244 @@ fun InteractiveMapPickerDialog(
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Mode & GPS status badge overlay
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(10.dp),
-                        tonalElevation = 2.dp,
-                        shadowElevation = 2.dp,
+                    // Floating Compact Top Controls Over Map (Search Pill + Mode Switcher + Status + Zoom)
+                    Column(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp)
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        // Floating Compact Search Pill
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                            tonalElevation = 3.dp,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .fillMaxWidth()
+                                .widthIn(max = 560.dp)
                         ) {
-                            if (locationMode == LocationPickerMode.AUTO_GPS) {
-                                if (isFetchingGps) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                    Text(strings.acquiringGpsToast, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                } else if (gpsPermissionMissing) {
-                                    Icon(Icons.Default.LocationOff, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
-                                    Text(strings.gpsNeedPermissionHint, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                                } else if (hasGpsFix) {
-                                    Icon(Icons.Default.GpsFixed, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                    val accText = gpsAccuracyMeters?.let { " (±${it}m)" } ?: ""
-                                    Text("${strings.gpsLockReadyLabel}$accText", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .padding(start = 14.dp, end = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = strings.searchStreetOrCityPlaceholder,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 13.sp
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { searchPlace(searchQuery) }),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("input_search_location")
+                                    )
                                 }
-                            } else {
-                                Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                Text(strings.tapOrDragMapHint, fontSize = 12.sp)
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = strings.clearInputDesc,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { searchPlace(searchQuery) },
+                                    enabled = searchQuery.isNotBlank() && !isSearching,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    if (isSearching) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = strings.searchAction,
+                                            tint = if (searchQuery.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    // Zoom Controls (Top Right)
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = { zoomLevel = (zoomLevel + 1).coerceAtMost(19) },
-                            enabled = zoomLevel < 19,
-                            modifier = Modifier.size(48.dp)
+                        // Mode Toggle + Status Badge (Left) & Compact Zoom Controls (Right)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Zoom in")
-                        }
-                        FilledTonalIconButton(
-                            onClick = { zoomLevel = (zoomLevel - 1).coerceAtLeast(3) },
-                            enabled = zoomLevel > 3,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.Remove, contentDescription = "Zoom out")
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                    tonalElevation = 2.dp,
+                                    shadowElevation = 3.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val isAuto = locationMode == LocationPickerMode.AUTO_GPS
+                                        Surface(
+                                            shape = RoundedCornerShape(22.dp),
+                                            color = if (isAuto) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                            contentColor = if (isAuto) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(22.dp))
+                                                .clickable {
+                                                    locationMode = LocationPickerMode.AUTO_GPS
+                                                    showManualCoordsEditor = false
+                                                    checkAndFetchGps(requestIfMissing = true)
+                                                }
+                                                .testTag("mode_location_auto")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    text = strings.locationModeAutoGps,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(22.dp),
+                                            color = if (!isAuto) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                            contentColor = if (!isAuto) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(22.dp))
+                                                .clickable {
+                                                    cancelActiveGpsRequest()
+                                                    isFetchingGps = false
+                                                    locationMode = LocationPickerMode.MANUAL
+                                                }
+                                                .testTag("mode_location_manual")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Icon(Icons.Default.EditLocationAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    text = strings.locationModeManual,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Compact GPS / Manual Status Badge
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    tonalElevation = 2.dp,
+                                    shadowElevation = 2.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (locationMode == LocationPickerMode.AUTO_GPS) {
+                                            if (isFetchingGps) {
+                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                                                Text(strings.acquiringGpsToast, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            } else if (gpsPermissionMissing) {
+                                                Icon(Icons.Default.LocationOff, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
+                                                Text(strings.gpsNeedPermissionHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            } else if (hasGpsFix) {
+                                                Icon(Icons.Default.GpsFixed, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                                val accText = gpsAccuracyMeters?.let { " (±${it}m)" } ?: ""
+                                                Text("${strings.gpsLockReadyLabel}$accText", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        } else {
+                                            Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Text(strings.tapOrDragMapHint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Compact Zoom Controls Pill
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                tonalElevation = 2.dp,
+                                shadowElevation = 3.dp
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = { zoomLevel = (zoomLevel + 1).coerceAtMost(19) },
+                                        enabled = zoomLevel < 19,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "Zoom in", modifier = Modifier.size(20.dp))
+                                    }
+                                    HorizontalDivider(
+                                        modifier = Modifier.width(28.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                    )
+                                    IconButton(
+                                        onClick = { zoomLevel = (zoomLevel - 1).coerceAtLeast(3) },
+                                        enabled = zoomLevel > 3,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Remove, contentDescription = "Zoom out", modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -963,202 +1058,235 @@ fun InteractiveMapPickerDialog(
                         shape = CircleShape,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(12.dp)
+                            .padding(10.dp)
                             .size(48.dp)
                             .testTag("btn_gps_my_location")
                     ) {
-                        Icon(Icons.Default.MyLocation, contentDescription = strings.myLocationGpsDesc)
+                        Icon(Icons.Default.MyLocation, contentDescription = strings.myLocationGpsDesc, modifier = Modifier.size(22.dp))
                     }
                 }
 
-                // Bottom Selected Location & Manual Description Card
+                // Compact Bottom Selected Location & Note Card
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
                     shadowElevation = 8.dp,
-                    tonalElevation = 3.dp,
+                    tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp)
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 240.dp)
+                                .widthIn(max = 600.dp)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                                 .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444).copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Place,
+                                    contentDescription = null,
+                                    tint = Color(0xFFEF4444),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = locationName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isGeocoding) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                                    }
+                                }
+
+                                val compactDetails = buildString {
+                                    if (locationAddress.isNotBlank()) {
+                                        append(locationAddress)
+                                        append(" • ")
+                                    }
+                                    append(String.format(Locale.US, "%.5f, %.5f", selectedLat, selectedLng))
+                                }
+                                Text(
+                                    text = compactDetails,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 11.sp
+                                )
+                            }
+
+                            if (locationMode == LocationPickerMode.MANUAL) {
+                                FilterChip(
+                                    selected = showManualCoordsEditor,
+                                    onClick = {
+                                        showManualCoordsEditor = !showManualCoordsEditor
+                                        coordError = null
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    },
+                                    label = { Text(strings.manualCoordinatesBtn, fontSize = 11.sp, maxLines = 1) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("btn_toggle_manual_coords")
+                                )
+                            }
+                        }
+
+                        // Optional Manual Coordinate Input Panel
+                        AnimatedVisibility(visible = locationMode == LocationPickerMode.MANUAL && showManualCoordsEditor) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = manualLatInput,
+                                        onValueChange = {
+                                            manualLatInput = it
+                                            coordError = null
+                                        },
+                                        label = { Text(strings.latitudeLabel, fontSize = 11.sp) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        isError = coordError != null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("input_manual_lat")
+                                    )
+                                    OutlinedTextField(
+                                        value = manualLngInput,
+                                        onValueChange = {
+                                            manualLngInput = it
+                                            coordError = null
+                                        },
+                                        label = { Text(strings.longitudeLabel, fontSize = 11.sp) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        isError = coordError != null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("input_manual_lng")
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val parsed = parseManualCoordinates(manualLatInput, manualLngInput)
+                                            if (parsed == null) {
+                                                coordError = strings.invalidCoordinatesError
+                                            } else {
+                                                moveMapTo(parsed.first, parsed.second, 17)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("btn_apply_manual_coords"),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text(strings.applyCoordinatesBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                if (coordError != null) {
+                                    Text(
+                                        text = coordError!!,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        // Compact Description / Note Input
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFEF4444).copy(alpha = 0.15f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Place,
-                                        contentDescription = null,
-                                        tint = Color(0xFFEF4444),
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = locationName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (isGeocoding) {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp)
-                                        }
-                                    }
-
-                                    if (locationAddress.isNotBlank()) {
-                                        Text(
-                                            text = locationAddress,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-
-                                    Text(
-                                        text = "${strings.coordinatesPrefix} %.6f, %.6f".format(Locale.US, selectedLat, selectedLng),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontSize = 12.sp
-                                    )
-                                }
-
-                                if (locationMode == LocationPickerMode.MANUAL) {
-                                    FilterChip(
-                                        selected = showManualCoordsEditor,
-                                        onClick = {
-                                            showManualCoordsEditor = !showManualCoordsEditor
-                                            coordError = null
-                                        },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        },
-                                        label = { Text(strings.manualCoordinatesBtn, fontSize = 12.sp) },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("btn_toggle_manual_coords")
-                                    )
-                                }
-                            }
-
-                            // Optional Manual Coordinate Input Panel
-                            AnimatedVisibility(visible = locationMode == LocationPickerMode.MANUAL && showManualCoordsEditor) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        OutlinedTextField(
-                                            value = manualLatInput,
-                                            onValueChange = {
-                                                manualLatInput = it
-                                                coordError = null
-                                            },
-                                            label = { Text(strings.latitudeLabel, fontSize = 12.sp) },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            isError = coordError != null,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("input_manual_lat")
-                                        )
-                                        OutlinedTextField(
-                                            value = manualLngInput,
-                                            onValueChange = {
-                                                manualLngInput = it
-                                                coordError = null
-                                            },
-                                            label = { Text(strings.longitudeLabel, fontSize = 12.sp) },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            isError = coordError != null,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("input_manual_lng")
-                                        )
-                                        Button(
-                                            onClick = {
-                                                val parsed = parseManualCoordinates(manualLatInput, manualLngInput)
-                                                if (parsed == null) {
-                                                    coordError = strings.invalidCoordinatesError
-                                                } else {
-                                                    moveMapTo(parsed.first, parsed.second, 17)
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("btn_apply_manual_coords"),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Text(strings.applyCoordinatesBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    if (coordError != null) {
-                                        Text(
-                                            text = coordError!!,
-                                            color = MaterialTheme.colorScheme.error,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Manual Description / Note Input
-                            OutlinedTextField(
-                                value = manualDescription,
-                                onValueChange = { manualDescription = it },
-                                label = { Text(strings.locationDescriptionLabel, fontSize = 12.sp) },
-                                placeholder = { Text(strings.locationDescriptionPlaceholder, fontSize = 13.sp) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.EditNote, contentDescription = null)
-                                },
-                                trailingIcon = {
-                                    if (manualDescription.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = { manualDescription = "" },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(Icons.Default.Close, contentDescription = strings.clearInputDesc, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                },
-                                maxLines = 3,
-                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("input_location_description")
-                            )
+                                    .heightIn(min = 44.dp)
+                                    .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.EditNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (manualDescription.isEmpty()) {
+                                        Text(
+                                            text = strings.locationDescriptionPlaceholder,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = manualDescription,
+                                        onValueChange = { manualDescription = it },
+                                        maxLines = 2,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 13.sp
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("input_location_description")
+                                    )
+                                }
+                                if (manualDescription.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { manualDescription = "" },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = strings.clearInputDesc,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // Send / Share Selected Location Button
+                        // Compact Send / Share Selected Location Button
                         Button(
                             onClick = {
                                 val resolvedLabel = if (locationMode == LocationPickerMode.AUTO_GPS &&
@@ -1178,15 +1306,16 @@ fun InteractiveMapPickerDialog(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 52.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("btn_send_selected_location"),
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(strings.sendSelectedLocationBtn, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(strings.sendSelectedLocationBtn, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         }
                     }
                 }
