@@ -1081,6 +1081,19 @@ class XmppRepository(
         }
     }
 
+    private fun getOrCreateAccountResource(bareJid: String): String {
+        val normalizedJid = bareJid.trim().substringBefore("/").lowercase(java.util.Locale.ROOT)
+        val key = "res_${normalizedJid.ifBlank { "default" }}"
+        val prefs = context.getSharedPreferences("inchat_xmpp_resources", android.content.Context.MODE_PRIVATE)
+        val existing = prefs.getString(key, null)?.trim()
+        if (!existing.isNullOrBlank() && existing.matches(Regex("^InChat\\.[0-9a-z]{6}$"))) {
+            return existing
+        }
+        val generated = com.ndregil.inchat.data.network.XmppCredentials.generateUniqueResource()
+        prefs.edit().putString(key, generated).apply()
+        return generated
+    }
+
     suspend fun connect(account: XmppAccount, password: String = "") = connectionMutex.withLock {
         // If there is an active AUTH_FAILED error and no NEW password was provided in this call, abort to prevent infinite loop
         val currentErrorType = smackConnectionManager.lastErrorType.value
@@ -1147,8 +1160,15 @@ class XmppRepository(
         }
         
         // 1. Connect via Smack (Real XMPP)
+        val targetResource = getOrCreateAccountResource(
+            sanitizedAccount.jid.ifBlank { "${sanitizedAccount.username}@${sanitizedAccount.domain}" }
+        )
         val smackResult = smackConnectionManager.connectAndLogin(
-            com.ndregil.inchat.data.network.XmppCredentials.fromAccount(sanitizedAccount, pwdToSave)
+            com.ndregil.inchat.data.network.XmppCredentials.fromAccount(
+                account = sanitizedAccount,
+                password = pwdToSave,
+                resource = targetResource
+            )
         )
         lastConnectCompletedAtMs = System.currentTimeMillis()
         lastConnectSucceeded = smackResult.isSuccess

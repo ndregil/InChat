@@ -274,6 +274,18 @@ class ClientCapsTest {
 
         val directResourceInChat = ClientCaps.resolveFor("", "peer@domain.org/InChat-Android", node = "")
         assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, directResourceInChat.iconResId)
+
+        val directGeneratedResourceInChat = ClientCaps.resolveFor("", "peer@domain.org/InChat.a1b2c3", node = "")
+        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, directGeneratedResourceInChat.iconResId)
+
+        val mucNickGeneratedInChat = ClientCaps.resolveFor("", "room@conference.domain.org/InChat.a1b2c3", node = "")
+        assertTrue(mucNickGeneratedInChat.iconResId == null)
+
+        val generated1 = com.ndregil.inchat.data.network.XmppCredentials.generateUniqueResource()
+        val generated2 = com.ndregil.inchat.data.network.XmppCredentials.generateUniqueResource()
+        assertTrue(generated1.matches(Regex("^InChat\\.[0-9a-z]{6}$")))
+        assertTrue(generated2.matches(Regex("^InChat\\.[0-9a-z]{6}$")))
+        assertTrue(generated1 != generated2)
     }
 
     @Test

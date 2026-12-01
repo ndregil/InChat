@@ -1070,7 +1070,8 @@ object ClientRegistryManager {
             clean == "https://ndregil.inchat" ||
             clean == "ndregil.inchat" ||
             clean == "inchat" ||
-            clean == "inchat-android"
+            clean == "inchat-android" ||
+            (clean.startsWith("inchat.") && clean.length > "inchat.".length)
     }
 
     /**

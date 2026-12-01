@@ -60,7 +60,7 @@ data class XmppCredentials(
     val password: String = "",
     val host: String = "",
     val port: Int = 5222,
-    val resource: String = "InChat",
+    val resource: String = generateUniqueResource(),
     val nickname: String = "InChatUser",
     val useTls: Boolean = true
 ) {
@@ -115,10 +115,32 @@ data class XmppCredentials(
             return "$user@$cleanDom$res"
         }
 
-        fun fromAccount(account: XmppAccount, password: String = ""): XmppCredentials {
+        private const val RESOURCE_PREFIX = "InChat."
+        private const val RESOURCE_CODE_LENGTH = 6
+        private const val RESOURCE_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
+        private val resourceRandom = java.security.SecureRandom()
+
+        fun generateUniqueResource(): String {
+            val suffix = buildString(RESOURCE_CODE_LENGTH) {
+                repeat(RESOURCE_CODE_LENGTH) {
+                    val idx = synchronized(resourceRandom) {
+                        resourceRandom.nextInt(RESOURCE_ALPHABET.length)
+                    }
+                    append(RESOURCE_ALPHABET[idx])
+                }
+            }
+            return "$RESOURCE_PREFIX$suffix"
+        }
+
+        fun fromAccount(
+            account: XmppAccount,
+            password: String = "",
+            resource: String = generateUniqueResource()
+        ): XmppCredentials {
             val cleanDom = sanitizeDomain(account.domain)
             val cleanHost = sanitizeHost(account.host)
             val cleanJid = sanitizeJid(account.jid)
+            val effectiveResource = resource.trim().ifBlank { generateUniqueResource() }
             return XmppCredentials(
                 jid = cleanJid,
                 username = account.username,
@@ -126,7 +148,7 @@ data class XmppCredentials(
                 password = password,
                 host = cleanHost,
                 port = account.port,
-                resource = "InChat-Android",
+                resource = effectiveResource,
                 nickname = account.nickname,
                 useTls = account.useTls
             )
@@ -1030,9 +1052,14 @@ class XmppConnectionManager(
         }
     }
 
-    fun updateCredentialsFromAccount(account: XmppAccount, password: String = "") {
+    fun updateCredentialsFromAccount(
+        account: XmppAccount,
+        password: String = "",
+        resource: String = _credentials.value.resource.takeIf { it.startsWith("InChat.") }
+            ?: XmppCredentials.generateUniqueResource()
+    ) {
         val previousPassword = _credentials.value.password
-        _credentials.value = XmppCredentials.fromAccount(account, password)
+        _credentials.value = XmppCredentials.fromAccount(account, password, resource)
         if (password.isNotBlank() && password != previousPassword) {
             clearLastError()
         }
@@ -1201,7 +1228,7 @@ class XmppConnectionManager(
             Log.i(TAG, "Initializing XMPP connection to ${cleanHost.ifBlank { "SRV($cleanDomain)" }}:${creds.port} (domain=$cleanDomain)")
 
             val domainJid = JidCreate.domainBareFrom(cleanDomain)
-            val resource = creds.resource.ifBlank { "InChat" }
+            val resource = creds.resource.ifBlank { XmppCredentials.generateUniqueResource() }
             // Smack 4.4.8 belum memiliki XMPPTCPConnectionConfiguration.Builder.setDirectTls (tersedia di Smack 4.5+).
             // Untuk Direct TLS (XEP-0368) di port 5223, enkripsi dilakukan langsung di level SSLSocket via setSocketFactory,
             // sehingga SecurityMode harus disabled agar Smack tidak mencoba negosiasi STARTTLS lagi di atas stream yang sudah terenkripsi.
