@@ -1800,6 +1800,11 @@ fun SavedRoomsInternalContent(
     // Color picker dialog
     if (roomToColorPick != null && onUpdateRoomColor != null) {
         val targetRoom = roomToColorPick!!
+        var showHsvColorPicker by remember(targetRoom.jid) { mutableStateOf(false) }
+        val isPresetRoomColor = ROOM_PRESET_COLORS.any { it.first.equals(targetRoom.colorHex, ignoreCase = true) }
+        val currentRoomColor = remember(targetRoom.colorHex) {
+            parseHexColorOrDefault(targetRoom.colorHex, Color(0xFF6366F1))
+        }
         AlertDialog(
             onDismissRequest = { roomToColorPick = null },
             icon = {
@@ -1854,6 +1859,14 @@ fun SavedRoomsInternalContent(
                             }
                         }
                     }
+
+                    com.ndregil.inchat.ui.components.ColorPickerOptionCard(
+                        isCustomSelected = !isPresetRoomColor,
+                        selectedColor = currentRoomColor,
+                        selectedHex = targetRoom.colorHex,
+                        onClick = { showHsvColorPicker = true },
+                        modifier = Modifier.testTag("room_color_picker_option")
+                    )
                 }
             },
             confirmButton = {
@@ -1862,6 +1875,18 @@ fun SavedRoomsInternalContent(
                 }
             }
         )
+
+        if (showHsvColorPicker) {
+            com.ndregil.inchat.ui.components.HsvColorPickerDialog(
+                initialColor = currentRoomColor,
+                onDismiss = { showHsvColorPicker = false },
+                onColorSelected = { hexColor ->
+                    showHsvColorPicker = false
+                    onUpdateRoomColor(targetRoom.jid, hexColor)
+                    roomToColorPick = null
+                }
+            )
+        }
     }
 
     // Delete bookmark confirmation dialog

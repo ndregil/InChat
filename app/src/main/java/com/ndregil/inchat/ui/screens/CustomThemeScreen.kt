@@ -592,6 +592,11 @@ fun SimpleColorPickerDialog(
     val presets = remember {
         PRESET_COLOR_HEXES.map { hex -> ColorPreset(hex = hex, color = parseHexColorOrGray(hex)) }
     }
+    val isPresetSelected = presets.any { it.hex.equals(initialColorHex, ignoreCase = true) }
+    val currentCustomColor = remember(initialColorHex) {
+        com.ndregil.inchat.ui.components.parseHexColorOrNull(initialColorHex) ?: parseHexColorOrGray(initialColorHex)
+    }
+    var showHsvPicker by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     AlertDialog(
@@ -648,6 +653,18 @@ fun SimpleColorPickerDialog(
                         }
                     }
                 }
+
+                Spacer(Modifier.height(16.dp))
+
+                com.ndregil.inchat.ui.components.ColorPickerOptionCard(
+                    isCustomSelected = !isPresetSelected,
+                    selectedColor = currentCustomColor,
+                    selectedHex = initialColorHex,
+                    onClick = { showHsvPicker = true },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Color Picker"
+                    }
+                )
             }
         },
         confirmButton = {
@@ -656,4 +673,15 @@ fun SimpleColorPickerDialog(
             }
         }
     )
+
+    if (showHsvPicker) {
+        com.ndregil.inchat.ui.components.HsvColorPickerDialog(
+            initialColor = currentCustomColor,
+            onDismiss = { showHsvPicker = false },
+            onColorSelected = { hexColor ->
+                showHsvPicker = false
+                onColorSelected(hexColor)
+            }
+        )
+    }
 }

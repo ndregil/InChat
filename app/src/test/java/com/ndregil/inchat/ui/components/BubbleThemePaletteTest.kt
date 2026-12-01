@@ -53,4 +53,13 @@ class BubbleThemePaletteTest {
         val invalidLight = getBubblePalette("#NOTHEX", isDark = false)
         assertEquals(defaultLight, invalidLight)
     }
+
+    @Test
+    fun colorPickerHelpers_parseAndFormatHex6Correctly() {
+        val parsed = parseHexColorOrNull(" #2563eb ")
+        assertEquals(Color(0xFF2563EB), parsed)
+        assertEquals("#2563EB", colorToHex6(parsed!!))
+        assertEquals(null, parseHexColorOrNull("2563EB"))
+        assertEquals(null, parseHexColorOrNull("#XYZ"))
+    }
 }

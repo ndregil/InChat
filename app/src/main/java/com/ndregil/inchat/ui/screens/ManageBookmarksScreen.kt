@@ -54,6 +54,7 @@ fun ManageBookmarksScreen(
 ) {
     BackHandler { onBack() }
     val strings = LocalAppStrings.current
+    var colorPickerRoom by remember { mutableStateOf<XmppRoom?>(null) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -211,10 +212,34 @@ fun ManageBookmarksScreen(
                                     }
                                 }
                             }
+
+                            Spacer(Modifier.height(10.dp))
+
+                            val isPresetRoomColor = ROOM_PRESET_COLORS.any { it.first.equals(room.colorHex, ignoreCase = true) }
+                            com.ndregil.inchat.ui.components.ColorPickerOptionCard(
+                                isCustomSelected = !isPresetRoomColor,
+                                selectedColor = roomColor,
+                                selectedHex = room.colorHex,
+                                onClick = { colorPickerRoom = room },
+                                modifier = Modifier.testTag("bookmark_color_picker_${room.jid}")
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    colorPickerRoom?.let { targetRoom ->
+        val initialRoomColor = com.ndregil.inchat.ui.components.parseHexColorOrNull(targetRoom.colorHex)
+            ?: MaterialTheme.colorScheme.primary
+        com.ndregil.inchat.ui.components.HsvColorPickerDialog(
+            initialColor = initialRoomColor,
+            onDismiss = { colorPickerRoom = null },
+            onColorSelected = { hexColor ->
+                onUpdateRoomColor(targetRoom.jid, hexColor)
+                colorPickerRoom = null
+            }
+        )
     }
 }
