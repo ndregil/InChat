@@ -647,7 +647,7 @@ object ArabicStrings : AppStrings {
     override val changePhotoBtn = "تغيير الصورة"
     override val messageBubbleColorHeader = "لون فقاعة الرسائل"
     override val backgroundWallpaperHeader = "خلفية المحادثة"
-    override val themeDregilViolet = "Dregil Violet"
+    override val themeDregilViolet = "Violet"
     override val themePurple = "أرجواني"
     override val themeEmerald = "زمردي"
     override val themeOrange = "برتقالي"

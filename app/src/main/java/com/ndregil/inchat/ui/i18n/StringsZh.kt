@@ -647,7 +647,7 @@ object ChineseStrings : AppStrings {
     override val changePhotoBtn = "更换图片"
     override val messageBubbleColorHeader = "消息气泡颜色"
     override val backgroundWallpaperHeader = "背景壁纸"
-    override val themeDregilViolet = "Dregil 紫罗兰"
+    override val themeDregilViolet = "紫罗兰"
     override val themePurple = "紫色"
     override val themeEmerald = "祖母绿"
     override val themeOrange = "橙色"

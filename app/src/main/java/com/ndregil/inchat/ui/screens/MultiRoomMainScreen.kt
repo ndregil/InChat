@@ -362,16 +362,6 @@ fun MultiRoomMainScreen(
         }
     }
 
-    val roomAvatarPicker = rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
-    ) { uri ->
-        uri?.let {
-            activeRoom?.let { room ->
-                viewModel.updateRoomAvatar(room.jid, room.name, it)
-            }
-        }
-    }
-
     val profileAvatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -2992,15 +2982,9 @@ fun MultiRoomMainScreen(
     }
 
     if (isThemeWallpaperOpen) {
-        val themeAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-        val activeRoomAvatar = remember(activeRoom?.jid, themeAvatarRev) { activeRoom?.jid?.let { viewModel.getRoomAvatar(it) } }
         com.ndregil.inchat.ui.components.ChatThemeSettingsDialog(
             currentTheme = activeRoom?.bubbleTheme ?: "dregil-theme",
             currentWallpaper = activeRoom?.wallpaperStyle ?: "default",
-            roomJid = activeRoom?.jid,
-            roomName = activeRoom?.name,
-            roomAvatar = activeRoomAvatar,
-            onSelectRoomAvatar = { roomAvatarPicker.launch("image/*") },
             onSave = { theme: String, wallpaper: String ->
                 activeRoom?.let { room ->
                     viewModel.updateRoomThemeAndWallpaper(room.jid, theme, wallpaper)

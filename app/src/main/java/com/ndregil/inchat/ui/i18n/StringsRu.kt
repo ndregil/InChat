@@ -647,7 +647,7 @@ object RussianStrings : AppStrings {
     override val changePhotoBtn = "Сменить фото"
     override val messageBubbleColorHeader = "Цвет пузырей сообщений"
     override val backgroundWallpaperHeader = "Фоновые обои"
-    override val themeDregilViolet = "Dregil Violet"
+    override val themeDregilViolet = "Violet"
     override val themePurple = "Пурпурный"
     override val themeEmerald = "Изумруд"
     override val themeOrange = "Оранжевый"

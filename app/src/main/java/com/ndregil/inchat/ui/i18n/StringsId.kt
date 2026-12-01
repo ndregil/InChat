@@ -647,7 +647,7 @@ object IndonesianStrings : AppStrings {
     override val changePhotoBtn = "Ubah Foto"
     override val messageBubbleColorHeader = "Warna Bubble Pesan"
     override val backgroundWallpaperHeader = "Wallpaper Latar Belakang"
-    override val themeDregilViolet = "Dregil Violet"
+    override val themeDregilViolet = "Violet"
     override val themePurple = "Purple"
     override val themeEmerald = "Emerald"
     override val themeOrange = "Orange"

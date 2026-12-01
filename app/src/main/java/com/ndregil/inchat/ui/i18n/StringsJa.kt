@@ -647,7 +647,7 @@ object JapaneseStrings : AppStrings {
     override val changePhotoBtn = "写真を変更"
     override val messageBubbleColorHeader = "メッセージバブルカラー"
     override val backgroundWallpaperHeader = "背景壁紙"
-    override val themeDregilViolet = "Dregil バイオレット"
+    override val themeDregilViolet = "バイオレット"
     override val themePurple = "パープル"
     override val themeEmerald = "エメラルド"
     override val themeOrange = "オレンジ"

@@ -71,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -102,8 +103,61 @@ data class BubbleColorPalette(
     val accentColor: Color
 )
 
+private fun contrastRatio(a: Color, b: Color): Float {
+    val l1 = maxOf(a.luminance(), b.luminance())
+    val l2 = minOf(a.luminance(), b.luminance())
+    return (l1 + 0.05f) / (l2 + 0.05f)
+}
+
+private fun bestContrastText(
+    bg: Color,
+    darkText: Color = Color(0xFF0F172A),
+    lightText: Color = Color(0xFFF8FAFC)
+): Color {
+    return if (contrastRatio(bg, darkText) >= contrastRatio(bg, lightText)) darkText else lightText
+}
+
+private fun customBubblePalette(baseColor: Color, isDark: Boolean): BubbleColorPalette {
+    return if (isDark) {
+        val mineBg = lerp(baseColor, Color(0xFF0F172A), 0.18f)
+        val mineText = bestContrastText(mineBg)
+        val otherBg = lerp(Color(0xFF0F172A), baseColor, 0.25f)
+        val tintedLight = lerp(baseColor, Color.White, 0.86f)
+        val otherText = bestContrastText(otherBg, lightText = tintedLight)
+        val accentColor = lerp(baseColor, Color.White, 0.25f)
+        BubbleColorPalette(
+            mineBg = mineBg,
+            mineText = mineText,
+            otherBg = otherBg,
+            otherText = otherText,
+            accentColor = accentColor
+        )
+    } else {
+        val mineBg = lerp(Color.White, baseColor, 0.22f)
+        val tintedDark = lerp(baseColor, Color.Black, 0.65f)
+        val mineText = bestContrastText(mineBg, darkText = tintedDark)
+        val otherBg = lerp(Color.White, baseColor, 0.09f)
+        val otherTintedDark = lerp(baseColor, Color.Black, 0.58f)
+        val otherText = bestContrastText(otherBg, darkText = otherTintedDark)
+        BubbleColorPalette(
+            mineBg = mineBg,
+            mineText = mineText,
+            otherBg = otherBg,
+            otherText = otherText,
+            accentColor = baseColor
+        )
+    }
+}
+
 fun getBubblePalette(theme: String, isDark: Boolean): BubbleColorPalette {
-    return when (theme.lowercase()) {
+    val trimmed = theme.trim()
+    if (trimmed.startsWith("#")) {
+        val parsed = runCatching { Color(android.graphics.Color.parseColor(trimmed)) }.getOrNull()
+        if (parsed != null) {
+            return customBubblePalette(parsed, isDark)
+        }
+    }
+    return when (trimmed.lowercase()) {
         "purple" -> BubbleColorPalette(
             mineBg = if (isDark) Color(0xFF7E22CE) else Color(0xFFF3E8FF),
             mineText = if (isDark) Color(0xFFFAF5FF) else Color(0xFF581C87),

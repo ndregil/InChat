@@ -647,7 +647,7 @@ object EnglishStrings : AppStrings {
     override val changePhotoBtn = "Change Photo"
     override val messageBubbleColorHeader = "Message Bubble Color"
     override val backgroundWallpaperHeader = "Background Wallpaper"
-    override val themeDregilViolet = "Dregil Violet"
+    override val themeDregilViolet = "Violet"
     override val themePurple = "Purple"
     override val themeEmerald = "Emerald"
     override val themeOrange = "Orange"
