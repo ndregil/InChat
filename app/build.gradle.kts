@@ -20,8 +20,8 @@ android {
     applicationId = "com.ndregil.inchat"
     minSdk = 24
     targetSdk = 35
-    versionCode = 8
-    versionName = "1.6.2"
+    versionCode = 9
+    versionName = "1.6.3-feed"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     multiDexEnabled = true

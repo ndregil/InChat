@@ -404,13 +404,86 @@ fun MultiRoomMainScreen(
 
     var lastWhisperCheckRoomJid by remember { mutableStateOf<String?>(null) }
     var roomChangedAtMs by remember { mutableStateOf(0L) }
+    var previousActiveRoomJid by remember { mutableStateOf<String?>(null) }
 
-    // Reset whisper target when active room changes
+    // Reset whisper target only when actively switching between different rooms
     LaunchedEffect(activeRoom?.jid) {
+        val currentJid = activeRoom?.jid
         roomChangedAtMs = System.currentTimeMillis()
-        lastWhisperCheckRoomJid = activeRoom?.jid
-        viewModel.setWhisperTarget(null)
-        isWhisperBubbleExpanded = false
+        lastWhisperCheckRoomJid = currentJid
+
+        val isDifferentRoom = previousActiveRoomJid != null &&
+            !previousActiveRoomJid.equals(currentJid, ignoreCase = true)
+        previousActiveRoomJid = currentJid
+
+        val pendingToken = viewModel.whisperNotificationToken.value
+        val isPendingForCurrentRoom = pendingToken != null &&
+            currentJid != null &&
+            pendingToken.roomJid.equals(currentJid, ignoreCase = true)
+
+        if (isDifferentRoom && !isPendingForCurrentRoom) {
+            viewModel.setWhisperTarget(null)
+            isWhisperBubbleExpanded = false
+        }
+    }
+
+    // Automatically expand whisper bubble when whisper target is set
+    LaunchedEffect(whisperTarget) {
+        if (whisperTarget != null) {
+            isWhisperBubbleExpanded = true
+        }
+    }
+
+    // Handle token-based navigation for whispered notifications from status bar
+    val whisperNotificationToken by viewModel.whisperNotificationToken.collectAsStateWithLifecycle()
+    LaunchedEffect(whisperNotificationToken) {
+        val token = whisperNotificationToken ?: return@LaunchedEffect
+        val targetRoomJid = token.roomJid.trim()
+        val senderNick = token.senderNickname.trim()
+        if (targetRoomJid.isBlank() || senderNick.isBlank()) return@LaunchedEffect
+
+        // 1. Switch immediately to the room chat tab
+        activeNavIndex = 0
+        showBookmarksScreen = false
+        showCustomThemeScreen = false
+        showAccountSettingsDirectly = false
+        isDirectConversationOpen = false
+
+        // 2. Resolve occupant
+        val found = viewModel.activeRoomOccupants.value.find {
+            it.nickname.equals(senderNick, ignoreCase = true)
+        } ?: viewModel.allRoomOccupants.value[targetRoomJid]?.find {
+            it.nickname.equals(senderNick, ignoreCase = true)
+        } ?: com.ndregil.inchat.data.model.RoomOccupant(
+            nickname = senderNick,
+            jid = "$targetRoomJid/$senderNick"
+        )
+
+        // 3. Set whisper target and expand the floating bubble
+        viewModel.setWhisperTarget(found)
+        isWhisperBubbleExpanded = true
+
+        // 4. Scroll HorizontalPager to target room page if already in activeWindows
+        val targetIdx = activeWindows.indexOfFirst { it.jid.equals(targetRoomJid, ignoreCase = true) }
+        val targetPage = if (targetIdx >= 0) targetIdx + 1 else 0
+        if (targetPage in 0 until roomPagerState.pageCount) {
+            roomPagerState.scrollToPage(targetPage)
+        }
+
+        // 5. Consume token
+        viewModel.consumeWhisperNotificationToken()
+    }
+
+    // Update whisperTarget with real occupant once activeRoomOccupants finishes loading
+    val currentOccupantsList by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
+    LaunchedEffect(currentOccupantsList, whisperTarget?.nickname) {
+        val target = whisperTarget ?: return@LaunchedEffect
+        if (target.jid.isBlank() || target.jid.endsWith("/${target.nickname}")) {
+            val matched = currentOccupantsList.find { it.nickname.equals(target.nickname, ignoreCase = true) }
+            if (matched != null && matched.jid.isNotBlank()) {
+                viewModel.setWhisperTarget(matched)
+            }
+        }
     }
 
     // Automatically maintain continuous whisper session when incoming whisper arrives
@@ -525,6 +598,10 @@ fun MultiRoomMainScreen(
     val roomConfigs by viewModel.roomConfigs.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var isFeedOverlayOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(activeNavIndex) {
+        if (activeNavIndex != 5) isFeedOverlayOpen = false
+    }
     val directChatsList by viewModel.directChats.collectAsStateWithLifecycle()
     val roomUnread = remember(groupRoomsList) { groupRoomsList.sumOf { it.unreadCount } }
     val directUnread = remember(directChatsList) { directChatsList.sumOf { it.unreadCount } }
@@ -569,6 +646,33 @@ fun MultiRoomMainScreen(
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+
+                    NavigationDrawerItem(
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.Forum,
+                                contentDescription = strings.feedMenuTitle
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = strings.feedMenuTitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        selected = activeNavIndex == 5,
+                        onClick = {
+                            activeNavIndex = 5
+                            showBookmarksScreen = false
+                            showCustomThemeScreen = false
+                            viewModel.refreshFeed()
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier
+                            .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .testTag("nav_tab_feed")
+                    )
 
                     val totalChatUnread = roomUnread + directUnread
                     NavigationDrawerItem(
@@ -1277,6 +1381,7 @@ fun MultiRoomMainScreen(
 
 
 
+                    Box(modifier = Modifier.fillMaxSize()) {
                         HorizontalPager(
                             state = roomPagerState,
                             modifier = Modifier.fillMaxSize(),
@@ -1639,36 +1744,37 @@ fun MultiRoomMainScreen(
                                         )
                                     }
                                 }
-
-                                // Floating Air Bubble ("Gelembung Udara") for room whispers (full-area when expanded)
-                                if (whisperTarget != null) {
-                                    com.ndregil.inchat.ui.components.WhisperFloatingBubbleOverlay(
-                                        targetOccupant = whisperTarget,
-                                        allWhisperMessages = messages,
-                                        availableOccupants = viewModel.activeRoomOccupants.value,
-                                        unreadCount = whisperUnreadCount,
-                                        isExpanded = isWhisperBubbleExpanded,
-                                        onExpand = { isWhisperBubbleExpanded = true },
-                                        onMinimize = { isWhisperBubbleExpanded = false },
-                                        onClose = {
-                                            isWhisperBubbleExpanded = false
-                                            viewModel.setWhisperTarget(null)
-                                        },
-                                        onSelectPartner = { occ -> viewModel.setWhisperTarget(occ) },
-                                        onSendWhisper = { targetNick, text ->
-                                            viewModel.sendWhisper(targetNick, text)
-                                        },
-                                        onTranslateClick = { translateMsg ->
-                                            viewModel.translateMessage(translateMsg.id)
-                                        },
-                                        isDark = isDarkMode
-                                    )
-                                }
                                 }
                             }
                         }
                     }
+
+                    // Floating Air Bubble ("Gelembung Udara") for room whispers (full-area when expanded)
+                    if (whisperTarget != null) {
+                        com.ndregil.inchat.ui.components.WhisperFloatingBubbleOverlay(
+                            targetOccupant = whisperTarget,
+                            allWhisperMessages = messages,
+                            availableOccupants = viewModel.activeRoomOccupants.value,
+                            unreadCount = whisperUnreadCount,
+                            isExpanded = isWhisperBubbleExpanded,
+                            onExpand = { isWhisperBubbleExpanded = true },
+                            onMinimize = { isWhisperBubbleExpanded = false },
+                            onClose = {
+                                isWhisperBubbleExpanded = false
+                                viewModel.setWhisperTarget(null)
+                            },
+                            onSelectPartner = { occ -> viewModel.setWhisperTarget(occ) },
+                            onSendWhisper = { targetNick, text ->
+                                viewModel.sendWhisper(targetNick, text)
+                            },
+                            onTranslateClick = { translateMsg ->
+                                viewModel.translateMessage(translateMsg.id)
+                            },
+                            isDark = isDarkMode
+                        )
+                    }
                 }
+            }
 
                 1 -> {
                     // Direct Chats (1-on-1) View - Swipeable Dual Mode (List View / Active Conversation Screen)
@@ -2628,6 +2734,19 @@ fun MultiRoomMainScreen(
                         }
                     }
                 }
+
+                5 -> {
+                    FeedScreen(
+                        viewModel = viewModel,
+                        themePrefs = themePrefs,
+                        onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                        onOverlayOpenChanged = { isFeedOverlayOpen = it },
+                        onStartDirectChat = { jid, name ->
+                            viewModel.startDirectChat(jid, name)
+                            activeNavIndex = 1
+                        }
+                    )
+                }
             }
         }
     }
@@ -2641,7 +2760,7 @@ fun MultiRoomMainScreen(
         (activeNavIndex == 0 && roomPagerState.currentPage > 0) ||
         ((activeNavIndex == 0 || activeNavIndex == 1) && isDirectConversationOpen) ||
         ((activeNavIndex == 0 || activeNavIndex == 1) && activeRoom != null) ||
-        activeNavIndex != 0
+        (activeNavIndex != 0 && !(activeNavIndex == 5 && isFeedOverlayOpen))
 
     BackHandler(enabled = canHandleBack) {
         coroutineScope.launch {

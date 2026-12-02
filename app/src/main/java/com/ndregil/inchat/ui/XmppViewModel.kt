@@ -65,6 +65,12 @@ sealed class RegistrationState {
     ) : RegistrationState()
 }
 
+data class WhisperNotificationToken(
+    val token: Long = System.nanoTime(),
+    val roomJid: String,
+    val senderNickname: String
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -2080,6 +2086,40 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         isRosterSheetOpen.value = false
     }
 
+    fun setWhisperTargetByNickname(roomJid: String, nickname: String) {
+        val cleanJid = roomJid.trim()
+        val cleanNick = nickname.trim()
+        val occupants = allRoomOccupants.value[cleanJid] ?: emptyList()
+        val occupant = occupants.find { it.nickname.equals(cleanNick, ignoreCase = true) }
+            ?: RoomOccupant(nickname = cleanNick, jid = "$cleanJid/$cleanNick")
+        setWhisperTarget(occupant)
+    }
+
+    private val _whisperNotificationToken = MutableStateFlow<WhisperNotificationToken?>(null)
+    val whisperNotificationToken: StateFlow<WhisperNotificationToken?> = _whisperNotificationToken.asStateFlow()
+
+    fun openWhisperFromNotification(roomJid: String, senderNickname: String) {
+        val cleanJid = roomJid.trim()
+        val cleanNick = senderNickname.trim()
+        selectRoom(cleanJid)
+
+        val occupants = allRoomOccupants.value[cleanJid] ?: emptyList()
+        val occupant = occupants.find { it.nickname.equals(cleanNick, ignoreCase = true) }
+            ?: RoomOccupant(nickname = cleanNick, jid = "$cleanJid/$cleanNick")
+        whisperTargetOccupant.value = occupant
+        isRosterSheetOpen.value = false
+
+        _whisperNotificationToken.value = WhisperNotificationToken(
+            token = System.nanoTime(),
+            roomJid = cleanJid,
+            senderNickname = cleanNick
+        )
+    }
+
+    fun consumeWhisperNotificationToken() {
+        _whisperNotificationToken.value = null
+    }
+
     /**
      * Hooks a custom MessageListener callback to receive incoming MUC messages directly in UI.
      */
@@ -2460,6 +2500,294 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun onUnknownAppsSettingsReturned() {
         updateManager.onUnknownAppsSettingsReturned(getApplication())
     }
+
+    // --- PubSub Feed (Beranda = Stories + PEP Contacts, Jelajah = Public XMPP PubSub) ---
+    val isRefreshingFeed: StateFlow<Boolean> = repository.isRefreshingFeed
+    val exploreFeedStatus: StateFlow<String?> = repository.exploreFeedStatus
+    val isSendingFeedComment: StateFlow<Boolean> = repository.isSendingFeedComment
+    val feedCommentError: StateFlow<String?> = repository.feedCommentError
+
+    fun clearFeedCommentError() {
+        repository.clearFeedCommentError()
+    }
+
+    val isPublishingFeed: StateFlow<Boolean> = combine(
+        isPublishingStory,
+        repository.isPublishingExplorePost
+    ) { storyBusy, exploreBusy -> storyBusy || exploreBusy }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = false
+    )
+    private val _feedPublishError = MutableStateFlow<String?>(null)
+    val feedPublishError: StateFlow<String?> = _feedPublishError.asStateFlow()
+
+    fun clearFeedPublishError() {
+        _feedPublishError.value = null
+    }
+
+    private data class FeedContextSnapshot(
+        val myJid: String,
+        val contacts: List<com.ndregil.inchat.data.model.RosterContact>,
+        val followedJids: Set<String>,
+        val interactions: Map<String, com.ndregil.inchat.data.network.FeedEngagement>,
+        val avatarRev: Int
+    )
+
+    private val feedContextSnapshot = combine(
+        currentAccount,
+        rosterContacts,
+        repository.followedFeedJids,
+        repository.feedInteractions,
+        avatarRevision
+    ) { account, contacts, followed, interactions, avatarRev ->
+        FeedContextSnapshot(
+            myJid = account.jid.trim().substringBefore("/").lowercase(),
+            contacts = contacts,
+            followedJids = followed,
+            interactions = interactions,
+            avatarRev = avatarRev
+        )
+    }
+
+    val berandaFeedPosts: StateFlow<List<com.ndregil.inchat.ui.model.FeedPost>> = combine(
+        stories,
+        repository.pepFeedPosts,
+        feedContextSnapshot
+    ) { activeStories, pepPosts, ctx ->
+        val rosterJids = ctx.contacts.map { it.jid.trim().substringBefore("/").lowercase() }.toSet()
+
+        fun resolveDisplayName(cleanJid: String, fallback: String): String {
+            val contact = ctx.contacts.find { it.jid.trim().substringBefore("/").equals(cleanJid, ignoreCase = true) }
+            return contact?.displayName?.takeIf { it.isNotBlank() }
+                ?: fallback.ifBlank { cleanJid.substringBefore("@") }
+        }
+
+        // 1. All real active Stories updates (own + contacts)
+        val storyFeedItems = activeStories.map { story ->
+            val cleanSender = story.senderJid.trim().substringBefore("/").lowercase()
+            val eng = ctx.interactions[story.id]
+            val mediaType = when (story.mediaType) {
+                com.ndregil.inchat.data.model.StoryMediaType.IMAGE -> com.ndregil.inchat.ui.model.FeedMediaType.IMAGE
+                com.ndregil.inchat.data.model.StoryMediaType.VIDEO -> com.ndregil.inchat.ui.model.FeedMediaType.VIDEO
+                com.ndregil.inchat.data.model.StoryMediaType.TEXT -> com.ndregil.inchat.ui.model.FeedMediaType.TEXT
+            }
+            com.ndregil.inchat.ui.model.FeedPost(
+                id = story.id,
+                authorJid = cleanSender,
+                authorName = resolveDisplayName(cleanSender, story.senderName),
+                authorAvatar = story.senderAvatar ?: repository.smackAvatarManager.getAvatar(cleanSender),
+                text = story.text,
+                timestamp = story.timestamp,
+                mediaUrl = story.mediaUrl,
+                mediaType = mediaType,
+                backgroundColorHex = if (mediaType == com.ndregil.inchat.ui.model.FeedMediaType.TEXT) story.backgroundColorHex else null,
+                source = com.ndregil.inchat.ui.model.FeedSource.STORY,
+                storyRef = story,
+                likesCount = eng?.likesCount ?: 0,
+                isLiked = eng?.isLiked ?: false,
+                isFollowing = rosterJids.contains(cleanSender) || ctx.followedJids.contains(cleanSender),
+                comments = eng?.comments ?: emptyList(),
+                sharesCount = eng?.sharesCount ?: 0
+            )
+        }
+
+        val storyIds = storyFeedItems.map { it.id }.toSet()
+
+        // 2. Older/historical PEP posts from contacts, followed authors, or self not already in activeStories
+        val olderPepItems = pepPosts
+            .filter { post ->
+                val cleanAuthor = post.authorJid.trim().substringBefore("/").lowercase()
+                !storyIds.contains(post.id) && (
+                    cleanAuthor == ctx.myJid ||
+                        rosterJids.contains(cleanAuthor) ||
+                        ctx.followedJids.contains(cleanAuthor)
+                    )
+            }
+            .map { post ->
+                val cleanAuthor = post.authorJid.trim().substringBefore("/").lowercase()
+                val eng = ctx.interactions[post.id]
+                post.copy(
+                    authorJid = cleanAuthor,
+                    authorName = resolveDisplayName(cleanAuthor, post.authorName),
+                    authorAvatar = repository.smackAvatarManager.getAvatar(cleanAuthor),
+                    source = com.ndregil.inchat.ui.model.FeedSource.STORY,
+                    likesCount = eng?.likesCount ?: post.likesCount,
+                    isLiked = eng?.isLiked ?: post.isLiked,
+                    isFollowing = rosterJids.contains(cleanAuthor) || ctx.followedJids.contains(cleanAuthor),
+                    comments = eng?.comments ?: post.comments,
+                    sharesCount = eng?.sharesCount ?: post.sharesCount
+                )
+            }
+
+        (storyFeedItems + olderPepItems)
+            .distinctBy { it.id }
+            .sortedByDescending { it.timestamp }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val jelajahFeedPosts: StateFlow<List<com.ndregil.inchat.ui.model.FeedPost>> = combine(
+        repository.exploreFeedPosts,
+        feedContextSnapshot
+    ) { explorePosts, ctx ->
+        val rosterJids = ctx.contacts.map { it.jid.trim().substringBefore("/").lowercase() }.toSet()
+        explorePosts.map { post ->
+            val cleanAuthor = post.authorJid.trim().substringBefore("/").lowercase()
+            val contact = ctx.contacts.find { it.jid.trim().substringBefore("/").equals(cleanAuthor, ignoreCase = true) }
+            val resolvedName = contact?.displayName?.takeIf { it.isNotBlank() }
+                ?: post.authorName.ifBlank { cleanAuthor.substringBefore("@") }
+            val eng = ctx.interactions[post.id]
+            post.copy(
+                authorJid = cleanAuthor,
+                authorName = resolvedName,
+                authorAvatar = repository.smackAvatarManager.getAvatar(cleanAuthor),
+                source = com.ndregil.inchat.ui.model.FeedSource.PUBSUB,
+                likesCount = eng?.likesCount ?: post.likesCount,
+                isLiked = eng?.isLiked ?: post.isLiked,
+                isFollowing = rosterJids.contains(cleanAuthor) || ctx.followedJids.contains(cleanAuthor),
+                comments = eng?.comments ?: post.comments,
+                sharesCount = eng?.sharesCount ?: post.sharesCount
+            )
+        }.sortedByDescending { it.timestamp }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    fun refreshFeed() {
+        viewModelScope.launch {
+            repository.refreshFeed()
+        }
+    }
+
+    fun publishFeedPost(
+        text: String,
+        mediaUri: android.net.Uri? = null,
+        backgroundColorHex: String = "#0284C7",
+        targetTab: Int = 0,
+        alsoShareToOther: Boolean = false
+    ) {
+        viewModelScope.launch {
+            _feedPublishError.value = null
+            if (targetTab == 0) {
+                // Posting in Beranda is identical to creating a Story (+ PEP sync)
+                isPublishingStory.value = true
+                storyPublishError.value = null
+                val storyRes = repository.publishStory(text, mediaUri, backgroundColorHex)
+                if (storyRes.isFailure) {
+                    val msg = storyRes.exceptionOrNull()?.message ?: "Gagal membagikan story"
+                    storyPublishError.value = msg
+                    _feedPublishError.value = msg
+                }
+                isPublishingStory.value = false
+
+                if (alsoShareToOther) {
+                    val exploreRes = repository.publishExplorePost(text, mediaUri, backgroundColorHex)
+                    if (exploreRes.isFailure) {
+                        _feedPublishError.value = exploreRes.exceptionOrNull()?.message ?: "Gagal menerbitkan ke Jelajah PubSub"
+                    }
+                }
+            } else {
+                // Posting in Jelajah publishes to XMPP PubSub explore node
+                val exploreRes = repository.publishExplorePost(text, mediaUri, backgroundColorHex)
+                if (exploreRes.isFailure) {
+                    _feedPublishError.value = exploreRes.exceptionOrNull()?.message ?: "Gagal menerbitkan ke Jelajah PubSub"
+                }
+                if (alsoShareToOther) {
+                    isPublishingStory.value = true
+                    val storyRes = repository.publishStory(text, mediaUri, backgroundColorHex)
+                    if (storyRes.isFailure) {
+                        val msg = storyRes.exceptionOrNull()?.message ?: "Gagal membagikan story"
+                        storyPublishError.value = msg
+                        if (_feedPublishError.value == null) _feedPublishError.value = msg
+                    }
+                    isPublishingStory.value = false
+                }
+            }
+        }
+    }
+
+    fun toggleLikePost(post: com.ndregil.inchat.ui.model.FeedPost) {
+        repository.toggleLikeFeedPost(post)
+    }
+
+    fun toggleFollowAuthor(authorJid: String) {
+        repository.toggleFollowFeedAuthor(authorJid)
+    }
+
+    // --- XEP-0055 Temukan Pengguna ---
+    val xep0055State: StateFlow<com.ndregil.inchat.data.network.Xep0055SearchState> = repository.xep0055State
+    val followedFeedJids: StateFlow<Set<String>> = repository.followedFeedJids
+
+    fun discoverXep0055Services() {
+        viewModelScope.launch {
+            repository.discoverXep0055Services()
+        }
+    }
+
+    fun searchUsersXep0055(query: String, serviceDomain: String? = null) {
+        viewModelScope.launch {
+            repository.searchUsersXep0055(query, serviceDomain)
+        }
+    }
+
+    fun selectXep0055Service(serviceDomain: String) {
+        repository.selectXep0055Service(serviceDomain)
+    }
+
+    fun clearXep0055Error() {
+        repository.clearXep0055Error()
+    }
+
+    fun addComment(
+        post: com.ndregil.inchat.ui.model.FeedPost,
+        text: String,
+        mediaUri: android.net.Uri? = null,
+        parentCommentId: String? = null,
+        replyToAuthorName: String? = null,
+        replyTargetJid: String? = null
+    ) {
+        repository.addFeedComment(post, text, mediaUri, parentCommentId, replyToAuthorName, replyTargetJid)
+    }
+
+    fun toggleLikeComment(
+        post: com.ndregil.inchat.ui.model.FeedPost,
+        comment: com.ndregil.inchat.ui.model.FeedComment
+    ) {
+        repository.toggleLikeFeedComment(post, comment)
+    }
+
+    fun sharePost(context: android.content.Context, post: com.ndregil.inchat.ui.model.FeedPost) {
+        viewModelScope.launch {
+            repository.incrementShareFeedPost(post.id)
+            val shareBody = buildString {
+                append(post.authorName)
+                if (post.text.isNotBlank()) {
+                    append(": \"")
+                    append(post.text)
+                    append("\"")
+                }
+                if (!post.mediaUrl.isNullOrBlank() && post.mediaUrl.startsWith("http", ignoreCase = true)) {
+                    append("\n")
+                    append(post.mediaUrl)
+                }
+                append("\n\nDibagikan melalui InChat Feed")
+            }
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_SUBJECT, "Postingan oleh ${post.authorName}")
+                putExtra(android.content.Intent.EXTRA_TEXT, shareBody)
+            }
+            val chooser = android.content.Intent.createChooser(intent, "Bagikan Postingan")
+            chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+        }
+    }
 }
+
 
 

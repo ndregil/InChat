@@ -321,10 +321,21 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNotificationIntent(intent: Intent?) {
         val targetRoomJid = intent?.getStringExtra(FcmPushManager.EXTRA_ROOM_JID)
+        val isWhisper = intent?.action == FcmPushManager.ACTION_OPEN_WHISPER ||
+            intent?.getBooleanExtra(FcmPushManager.EXTRA_IS_WHISPER, false) == true
+        val senderNickname = intent?.getStringExtra(FcmPushManager.EXTRA_SENDER_NICKNAME).orEmpty()
         if (!targetRoomJid.isNullOrBlank()) {
             intent.removeExtra(FcmPushManager.EXTRA_ROOM_JID)
+            intent.removeExtra(FcmPushManager.EXTRA_IS_WHISPER)
+            intent.removeExtra(FcmPushManager.EXTRA_IS_DIRECT)
+            intent.removeExtra(FcmPushManager.EXTRA_SENDER_NICKNAME)
+            intent.removeExtra(FcmPushManager.EXTRA_WHISPER_TOKEN)
             FcmPushManager.clearRoomNotificationHistory(this, targetRoomJid)
-            viewModel.selectRoom(targetRoomJid)
+            if (isWhisper && senderNickname.isNotBlank()) {
+                viewModel.openWhisperFromNotification(targetRoomJid, senderNickname)
+            } else {
+                viewModel.selectRoom(targetRoomJid)
+            }
         }
         val openUpdate = intent?.getBooleanExtra(
             UpdateCheckWorker.EXTRA_OPEN_UPDATE_DIALOG,

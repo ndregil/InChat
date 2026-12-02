@@ -1033,6 +1033,45 @@ interface AppStrings {
     val viewFullLicenseBtn: String
     val messagePresenceTitle: String
     val messagePresenceDesc: String
+
+    val feedMenuTitle: String get() = "Feed"
+    val feedTabBeranda: String get() = "Beranda"
+    val feedTabJelajah: String get() = "Jelajah"
+    val feedTabTemukan: String get() = "Temukan"
+    val createPostAction: String get() = "Buat Postingan"
+    val writePostPlaceholder: String get() = "Tulis postingan baru..."
+    val publishPostBtn: String get() = "Kirim"
+    val noFeedPostsYet: String get() = "Belum ada postingan."
+    val followAction: String get() = "Ikuti"
+    val unfollowAction: String get() = "Mengikuti"
+    val commentAction: String get() = "Komentar"
+    val shareAction: String get() = "Bagikan"
+    val writeCommentPlaceholder: String get() = "Tulis komentar..."
+    val sendCommentBtn: String get() = "Kirim"
+    val noCommentsYet: String get() = "Belum ada komentar."
+    val likeAction: String get() = "Suka"
+
+    val feedDiscoveringText: String get() = "Memeriksa layanan pencarian XEP-0055..."
+    val feedUnsupportedServerText: String get() = "Server yang anda gunakan tidak mendukung fitur ini"
+    val feedRedetectBtn: String get() = "Coba Deteksi Ulang"
+    val feedUsersNotFoundText: String get() = "Pengguna tidak ditemukan"
+    val feedSearchUsersTitle: String get() = "Temukan Pengguna XMPP (XEP-0055)"
+    val feedQuickHomePlaceholder: String get() = "Bagikan Story atau postingan ke Beranda..."
+    val feedQuickExplorePlaceholder: String get() = "Tulis postingan publik ke Jelajah PubSub..."
+    val feedEmptyHomeDesc: String get() = "Belum ada update Stories atau postingan dari kontak Anda. Buat Story pertama Anda di atas!"
+    val feedEmptyExploreDesc: String get() = "Belum ada postingan publik di node XMPP PubSub server ini."
+    val feedCreateHomeTitle: String get() = "Buat Story / Postingan"
+    val feedCreateExploreTitle: String get() = "Postingan Jelajah (PubSub)"
+    val feedCreateHomeSubtitle: String get() = "Tampil di Feed Beranda & Stories kontak"
+    val feedCreateExploreSubtitle: String get() = "Diterbitkan ke node XMPP PubSub publik"
+    val feedStoryBgColorLabel: String get() = "Warna Latar Story"
+    val feedCrosspostExploreText: String get() = "Terbitkan juga ke tab Jelajah (PubSub Publik)"
+    val feedCrosspostHomeText: String get() = "Juga bagikan sebagai Story (Beranda)"
+    val feedSearchXmppTitle: String get() = "Cari Pengguna XMPP"
+    val feedSearchQueryPlaceholder: String get() = "Nama, username, email, atau JID..."
+    val feedAddContactBtn: String get() = "Tambah"
+    val feedContactBadge: String get() = "Kontak"
+    val feedChatBtn: String get() = "Chat"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

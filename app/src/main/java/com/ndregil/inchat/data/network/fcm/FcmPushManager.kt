@@ -61,9 +61,12 @@ object FcmPushManager {
     const val EXTRA_IS_DIRECT = "extra_is_direct"
     const val EXTRA_IS_WHISPER = "extra_is_whisper"
     const val EXTRA_SENDER_NICKNAME = "extra_sender_nickname"
+    const val EXTRA_WHISPER_TOKEN = "extra_whisper_token"
     const val EXTRA_REPLY_TEXT = "extra_reply_text"
     const val ACTION_MARK_AS_READ = "com.ndregil.inchat.ACTION_MARK_AS_READ"
     const val ACTION_REPLY = "com.ndregil.inchat.ACTION_REPLY"
+    const val ACTION_OPEN_WHISPER = "com.ndregil.inchat.ACTION_OPEN_WHISPER"
+    const val ACTION_OPEN_ROOM = "com.ndregil.inchat.ACTION_OPEN_ROOM"
 
     private const val PREFS_NAME = "xmpp_fcm_prefs"
     private const val KEY_FCM_TOKEN = "fcm_token"
@@ -701,8 +704,15 @@ object FcmPushManager {
         subTextOverride: String? = null
     ): Notification {
         val contentIntent = Intent(appContext, MainActivity::class.java).apply {
+            action = if (snapshot.isWhisper) ACTION_OPEN_WHISPER else ACTION_OPEN_ROOM
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_ROOM_JID, snapshot.roomJid)
+            putExtra(EXTRA_IS_WHISPER, snapshot.isWhisper)
+            putExtra(EXTRA_IS_DIRECT, snapshot.isDirect)
+            putExtra(EXTRA_SENDER_NICKNAME, snapshot.lastSenderNickname)
+            if (snapshot.isWhisper) {
+                putExtra(EXTRA_WHISPER_TOKEN, System.currentTimeMillis())
+            }
         }
         val contentPendingIntent = PendingIntent.getActivity(
             appContext,
