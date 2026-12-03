@@ -702,7 +702,10 @@ class MultiUserChatManager(
         roomJid: String,
         body: String,
         stanzaId: String? = null,
-        oobUrl: String? = null
+        oobUrl: String? = null,
+        replyToMessageId: String? = null,
+        replyToTargetJid: String? = null,
+        replyFallbackEnd: Int? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(
             IllegalStateException("Ruangan $roomJid belum dimasuki / tidak aktif.")
@@ -721,6 +724,12 @@ class MultiUserChatManager(
                             .build()
                     )
                 }
+                Xep0461ReplyHelper.attachReplyExtensions(
+                    message = this,
+                    replyToMessageId = replyToMessageId,
+                    replyToTargetJid = replyToTargetJid,
+                    fallbackEndCodePoints = replyFallbackEnd
+                )
                 org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
             }
             muc.sendMessage(message)
@@ -1128,6 +1137,17 @@ class MultiUserChatManager(
     }
 
     /**
+     * Returns the current live subject/topic of a joined MUC room if known.
+     */
+    fun getRoomSubject(roomJid: String): String? {
+        return try {
+            getMultiUserChat(roomJid)?.subject?.trim()?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Attaches a [MessageListener] implementation to a joined MUC room.
      *
      * @param roomJid Room bare JID
@@ -1433,6 +1453,40 @@ class MultiUserChatManager(
      * @param onMessageReceived Callback receiving parsed [XmppMessage] stanzas
      * @return The configured [MucMessageListener], or null if room is not joined
      */
+    private fun resolveRealSenderJid(roomJid: String, muc: MultiUserChat, xmppMessage: XmppMessage): String {
+        val roomBare = roomJid.trim().substringBefore("/").lowercase()
+        val currentSender = xmppMessage.senderJid.trim()
+        val isAlreadyReal = currentSender.contains("@") &&
+            !currentSender.equals(roomBare, ignoreCase = true) &&
+            !currentSender.substringBefore("/").equals(roomBare, ignoreCase = true)
+        if (isAlreadyReal) return currentSender
+
+        val nick = xmppMessage.senderNickname.trim()
+        if (nick.isNotBlank()) {
+            try {
+                val occFullJid = JidCreate.entityFullFrom("$roomBare/$nick")
+                val occupantRealJid = muc.getOccupant(occFullJid)?.jid?.toString()?.trim()
+                if (!occupantRealJid.isNullOrBlank() &&
+                    occupantRealJid.contains("@") &&
+                    !occupantRealJid.substringBefore("/").equals(roomBare, ignoreCase = true)
+                ) {
+                    return occupantRealJid
+                }
+            } catch (_: Exception) {
+            }
+            val cachedOcc = getOccupants(roomBare).firstOrNull {
+                it.nickname.equals(nick, ignoreCase = true)
+            }?.jid?.trim()
+            if (!cachedOcc.isNullOrBlank() &&
+                cachedOcc.contains("@") &&
+                !cachedOcc.substringBefore("/").equals(roomBare, ignoreCase = true)
+            ) {
+                return cachedOcc
+            }
+        }
+        return currentSender
+    }
+
     fun hookMessageListener(
         roomJid: String,
         onMessageReceived: (XmppMessage) -> Unit
@@ -1442,10 +1496,11 @@ class MultiUserChatManager(
             roomJid = roomJid,
             myNicknameProvider = { roomNicknames[roomJid] ?: roomNicknames[roomJid.trim().lowercase()] ?: "" },
             onMessageProcessed = { msg ->
-                val senderJid = msg.senderJid
-                avatarManager.getAvatar(senderJid)
+                val resolvedSenderJid = resolveRealSenderJid(roomJid, muc, msg)
+                avatarManager.getAvatar(resolvedSenderJid)
                 val cachedCaps = getOccupantCaps(roomJid, msg.senderNickname)
-                    ?: ClientRegistryManager.getCachedCaps(senderJid)
+                    ?: ClientRegistryManager.getCachedCaps(resolvedSenderJid)
+                    ?: ClientRegistryManager.getCachedCaps(msg.senderJid)
                 val finalCaps = if (cachedCaps != null && cachedCaps.hasClientInfo()) {
                     cachedCaps
                 } else if (msg.senderClientCaps.hasClientInfo()) {
@@ -1453,10 +1508,16 @@ class MultiUserChatManager(
                 } else {
                     com.ndregil.inchat.data.model.ClientCaps.resolveFor(
                         name = "",
-                        jid = senderJid
+                        jid = resolvedSenderJid
                     )
                 }
-                onMessageReceived(msg.copy(avatarKey = senderJid, senderClientCaps = finalCaps))
+                onMessageReceived(
+                    msg.copy(
+                        senderJid = resolvedSenderJid,
+                        avatarKey = resolvedSenderJid,
+                        senderClientCaps = finalCaps
+                    )
+                )
             }
         )
         if (muc.addMessageListener(listener)) {
@@ -1505,9 +1566,15 @@ class MultiUserChatManager(
                 if (xmppMessage.isHistory) {
                     joinHistoryCounts.computeIfAbsent(norm) { AtomicInteger(0) }.incrementAndGet()
                 }
-                val senderJid = xmppMessage.senderJid
+                val resolvedSenderJid = resolveRealSenderJid(roomJid, muc, xmppMessage)
+                if (resolvedSenderJid.contains("@") &&
+                    !resolvedSenderJid.substringBefore("/").equals(norm, ignoreCase = true)
+                ) {
+                    avatarManager.getAvatar(resolvedSenderJid)
+                }
                 val cachedCaps = getOccupantCaps(roomJid, xmppMessage.senderNickname)
-                    ?: ClientRegistryManager.getCachedCaps(senderJid)
+                    ?: ClientRegistryManager.getCachedCaps(resolvedSenderJid)
+                    ?: ClientRegistryManager.getCachedCaps(xmppMessage.senderJid)
                 val finalCaps = if (cachedCaps != null && cachedCaps.hasClientInfo()) {
                     cachedCaps
                 } else if (xmppMessage.senderClientCaps.hasClientInfo()) {
@@ -1515,11 +1582,15 @@ class MultiUserChatManager(
                 } else {
                     com.ndregil.inchat.data.model.ClientCaps.resolveFor(
                         name = "",
-                        jid = senderJid
+                        jid = resolvedSenderJid
                     )
                 }
                 val emitted = _incomingMessages.tryEmit(
-                    xmppMessage.copy(avatarKey = senderJid, senderClientCaps = finalCaps)
+                    xmppMessage.copy(
+                        senderJid = resolvedSenderJid,
+                        avatarKey = resolvedSenderJid,
+                        senderClientCaps = finalCaps
+                    )
                 )
                 if (!emitted) {
                     Log.w(TAG, "MUC [$roomJid] _incomingMessages buffer full; dropped message id=${xmppMessage.id}")

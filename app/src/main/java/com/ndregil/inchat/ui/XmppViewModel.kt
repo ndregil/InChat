@@ -2629,29 +2629,265 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
+    val jelajahTopic: StateFlow<String> = repository.jelajahRoom
+        .map { room ->
+            val raw = room?.topic?.trim().orEmpty()
+            val defaultMucTopic = getApplication<Application>().getString(com.ndregil.inchat.R.string.default_room_topic_muc)
+            when {
+                raw.isBlank() -> ""
+                raw.equals("Ruangan MUC", ignoreCase = true) -> ""
+                raw.equals("Baru saja bergabung", ignoreCase = true) -> ""
+                raw.equals("Sinkronisasi Favorit", ignoreCase = true) -> ""
+                raw.equals(defaultMucTopic, ignoreCase = true) -> ""
+                else -> raw
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ""
+        )
+
+    private data class JelajahParsedNode(
+        val msg: XmppMessage,
+        val stableId: String,
+        val aliases: List<String>,
+        val authorJid: String,
+        val authorName: String,
+        val senderNickname: String,
+        val authorAvatar: ByteArray?,
+        val hasRealUserJid: Boolean,
+        val displayBody: String,
+        val effectiveUrl: String?,
+        val feedMediaType: com.ndregil.inchat.ui.model.FeedMediaType
+    )
+
     val jelajahFeedPosts: StateFlow<List<com.ndregil.inchat.ui.model.FeedPost>> = combine(
-        repository.exploreFeedPosts,
+        repository.getMessagesForRoom(XmppRepository.JELAJAH_MUC_JID, maxCount = 500),
+        allRoomOccupants,
         feedContextSnapshot
-    ) { explorePosts, ctx ->
+    ) { roomMessages, occupantsMap, ctx ->
+        val mucBare = XmppRepository.JELAJAH_MUC_JID
+        val mucOccupants = occupantsMap[mucBare]
+            ?: occupantsMap.entries.firstOrNull { it.key.equals(mucBare, ignoreCase = true) }?.value
+            ?: emptyList()
         val rosterJids = ctx.contacts.map { it.jid.trim().substringBefore("/").lowercase() }.toSet()
-        explorePosts.map { post ->
-            val cleanAuthor = post.authorJid.trim().substringBefore("/").lowercase()
-            val contact = ctx.contacts.find { it.jid.trim().substringBefore("/").equals(cleanAuthor, ignoreCase = true) }
-            val resolvedName = contact?.displayName?.takeIf { it.isNotBlank() }
-                ?: post.authorName.ifBlank { cleanAuthor.substringBefore("@") }
-            val eng = ctx.interactions[post.id]
-            post.copy(
-                authorJid = cleanAuthor,
-                authorName = resolvedName,
-                authorAvatar = repository.smackAvatarManager.getAvatar(cleanAuthor),
-                source = com.ndregil.inchat.ui.model.FeedSource.PUBSUB,
-                likesCount = eng?.likesCount ?: post.likesCount,
-                isLiked = eng?.isLiked ?: post.isLiked,
-                isFollowing = rosterJids.contains(cleanAuthor) || ctx.followedJids.contains(cleanAuthor),
-                comments = eng?.comments ?: post.comments,
-                sharesCount = eng?.sharesCount ?: post.sharesCount
+
+        val rawNodes = roomMessages
+            .filter { msg ->
+                msg.messageType != MessageType.SYSTEM_JOIN &&
+                    msg.messageType != MessageType.SYSTEM_LEAVE &&
+                    msg.messageType != MessageType.SYSTEM_STATUS &&
+                    msg.messageType != MessageType.SYSTEM_TOPIC &&
+                    msg.messageType != MessageType.MODERATION &&
+                    msg.messageType != MessageType.CALL_SIGNALLING &&
+                    msg.messageType != MessageType.WHISPER &&
+                    msg.messageType != MessageType.OMEMO_DECRYPT_FAILED &&
+                    (msg.body.isNotBlank() || !msg.fileUrl.isNullOrBlank())
+            }
+            .map { msg ->
+                val rawSender = msg.senderJid.trim()
+                val rawBare = rawSender.substringBefore("/").lowercase()
+                val isRealSenderJid = rawBare.contains("@") && !rawBare.equals(mucBare, ignoreCase = true)
+                val occupantRealJid = if (!isRealSenderJid) {
+                    mucOccupants.firstOrNull {
+                        it.nickname.equals(msg.senderNickname, ignoreCase = true)
+                    }?.jid?.trim()?.takeIf { occJid ->
+                        val occBare = occJid.substringBefore("/").lowercase()
+                        occBare.contains("@") && !occBare.equals(mucBare, ignoreCase = true)
+                    }
+                } else null
+
+                val resolvedAuthorJid = when {
+                    msg.isMine && ctx.myJid.isNotBlank() -> ctx.myJid
+                    isRealSenderJid -> rawBare
+                    occupantRealJid != null -> occupantRealJid.substringBefore("/").lowercase()
+                    else -> rawSender.ifBlank { "${mucBare}/${msg.senderNickname}" }
+                }
+                val hasRealUserJid = resolvedAuthorJid.contains("@") &&
+                    !resolvedAuthorJid.substringBefore("/").equals(mucBare, ignoreCase = true)
+
+                val contact = if (hasRealUserJid) {
+                    ctx.contacts.find {
+                        it.jid.trim().substringBefore("/").equals(resolvedAuthorJid, ignoreCase = true)
+                    }
+                } else null
+                val resolvedName = contact?.displayName?.takeIf { it.isNotBlank() }
+                    ?: msg.senderNickname.ifBlank { resolvedAuthorJid.substringBefore("@") }
+
+                val avatarBytes = if (hasRealUserJid) {
+                    repository.smackAvatarManager.getAvatar(resolvedAuthorJid)
+                        ?: repository.smackAvatarManager.getAvatar("${mucBare}/${msg.senderNickname}")
+                } else {
+                    repository.smackAvatarManager.getAvatar("${mucBare}/${msg.senderNickname}")
+                }
+
+                val urls = com.ndregil.inchat.util.MediaUrlUtils.extractUrls(msg.body)
+                val effectiveUrl = msg.fileUrl?.takeIf { it.isNotBlank() }
+                    ?: urls.firstOrNull {
+                        com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(it, msg.fileMimeType) ||
+                            com.ndregil.inchat.util.MediaUrlUtils.isKnownVideoUrl(it, msg.fileMimeType)
+                    }
+                    ?: if (msg.messageType == MessageType.FILE || msg.messageType == MessageType.VOICE) {
+                        urls.firstOrNull()
+                    } else null
+
+                val feedMediaType = when {
+                    effectiveUrl != null && com.ndregil.inchat.util.MediaUrlUtils.isKnownVideoUrl(effectiveUrl, msg.fileMimeType) ->
+                        com.ndregil.inchat.ui.model.FeedMediaType.VIDEO
+                    effectiveUrl != null && com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(effectiveUrl, msg.fileMimeType) ->
+                        com.ndregil.inchat.ui.model.FeedMediaType.IMAGE
+                    effectiveUrl != null && (msg.messageType == MessageType.FILE || msg.messageType == MessageType.VOICE) ->
+                        com.ndregil.inchat.ui.model.FeedMediaType.FILE
+                    else -> com.ndregil.inchat.ui.model.FeedMediaType.TEXT
+                }
+
+                val displayBody = if (effectiveUrl != null) {
+                    val trimmedBody = msg.body.trim()
+                    when {
+                        trimmedBody == effectiveUrl.trim() -> ""
+                        trimmedBody.endsWith("\n${effectiveUrl.trim()}") ->
+                            trimmedBody.removeSuffix("\n${effectiveUrl.trim()}").trim()
+                        else -> msg.body
+                    }
+                } else {
+                    msg.body
+                }
+
+                val stableId = msg.serverMsgId?.takeIf { it.isNotBlank() }
+                    ?: msg.stanzaId?.takeIf { it.isNotBlank() }
+                    ?: msg.id
+                val aliases = listOfNotNull(
+                    stableId,
+                    msg.serverMsgId?.takeIf { it.isNotBlank() },
+                    msg.stanzaId?.takeIf { it.isNotBlank() },
+                    msg.id.takeIf { it.isNotBlank() }
+                ).distinct()
+
+                JelajahParsedNode(
+                    msg = msg,
+                    stableId = stableId,
+                    aliases = aliases,
+                    authorJid = resolvedAuthorJid,
+                    authorName = resolvedName,
+                    senderNickname = msg.senderNickname.trim(),
+                    authorAvatar = avatarBytes,
+                    hasRealUserJid = hasRealUserJid,
+                    displayBody = displayBody,
+                    effectiveUrl = effectiveUrl,
+                    feedMediaType = feedMediaType
+                )
+            }
+            .distinctBy { it.stableId }
+
+        val idToNode = LinkedHashMap<String, JelajahParsedNode>()
+        rawNodes.forEach { node ->
+            node.aliases.forEach { alias ->
+                idToNode.putIfAbsent(alias, node)
+            }
+        }
+
+        val replyNodeIds = HashSet<String>()
+        val commentsByPostId = LinkedHashMap<String, MutableList<com.ndregil.inchat.ui.model.FeedComment>>()
+
+        rawNodes.forEach { node ->
+            val initialReplyId = node.msg.replyToMessageId?.trim()?.takeIf { it.isNotBlank() }
+                ?: node.msg.replyToSender?.let { senderName ->
+                    idToNode.values.firstOrNull { parent ->
+                        parent.senderNickname.equals(senderName.trim(), ignoreCase = true) ||
+                            parent.authorName.equals(senderName.trim(), ignoreCase = true)
+                    }?.stableId
+                }
+                ?: return@forEach
+            val firstParent = idToNode[initialReplyId] ?: return@forEach
+            if (firstParent.stableId == node.stableId) return@forEach
+
+            val chain = mutableListOf(firstParent)
+            val visited = HashSet<String>().apply {
+                add(node.stableId)
+                add(firstParent.stableId)
+            }
+            var cursor = firstParent
+            var depth = 0
+            while (depth < 50) {
+                val nextReplyId = cursor.msg.replyToMessageId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: cursor.msg.replyToSender?.let { sName ->
+                        idToNode.values.firstOrNull { parent ->
+                            parent.senderNickname.equals(sName.trim(), ignoreCase = true) ||
+                                parent.authorName.equals(sName.trim(), ignoreCase = true)
+                        }?.stableId
+                    }
+                    ?: break
+                val nextParent = idToNode[nextReplyId] ?: break
+                if (!visited.add(nextParent.stableId)) break
+                chain.add(nextParent)
+                cursor = nextParent
+                depth++
+            }
+
+            val rootPost = chain.last()
+            val directParent = chain.first()
+            val isReplyToComment = chain.size >= 2
+            val rootCommentChildId = if (isReplyToComment) chain[chain.size - 2].stableId else null
+            val replyToAuthor = if (isReplyToComment) directParent.authorName else null
+
+            val postEng = rootPost.aliases.firstNotNullOfOrNull { ctx.interactions[it] }
+            val savedCommentEng = postEng?.comments?.find { saved ->
+                node.aliases.contains(saved.id)
+            }
+
+            val feedComment = com.ndregil.inchat.ui.model.FeedComment(
+                id = node.stableId,
+                authorJid = node.authorJid,
+                authorName = node.authorName,
+                text = node.displayBody,
+                timestamp = node.msg.timestamp,
+                mediaUrl = node.effectiveUrl,
+                mediaType = node.feedMediaType,
+                fileName = node.msg.fileName,
+                fileMimeType = node.msg.fileMimeType,
+                likesCount = savedCommentEng?.likesCount ?: 0,
+                isLiked = savedCommentEng?.isLiked ?: false,
+                parentCommentId = rootCommentChildId,
+                replyToAuthorName = replyToAuthor,
+                senderNickname = node.senderNickname.takeIf { it.isNotBlank() }
             )
-        }.sortedByDescending { it.timestamp }
+
+            replyNodeIds.add(node.stableId)
+            commentsByPostId.getOrPut(rootPost.stableId) { mutableListOf() }.add(feedComment)
+        }
+
+        rawNodes
+            .filter { !replyNodeIds.contains(it.stableId) }
+            .map { node ->
+                val eng = node.aliases.firstNotNullOfOrNull { ctx.interactions[it] }
+                val groupedComments = commentsByPostId[node.stableId]
+                    .orEmpty()
+                    .sortedBy { it.timestamp }
+                com.ndregil.inchat.ui.model.FeedPost(
+                    id = node.stableId,
+                    authorJid = node.authorJid,
+                    authorName = node.authorName,
+                    authorAvatar = node.authorAvatar,
+                    text = node.displayBody,
+                    timestamp = node.msg.timestamp,
+                    mediaUrl = node.effectiveUrl,
+                    mediaType = node.feedMediaType,
+                    fileName = node.msg.fileName,
+                    fileMimeType = node.msg.fileMimeType,
+                    backgroundColorHex = null,
+                    source = com.ndregil.inchat.ui.model.FeedSource.PUBSUB,
+                    likesCount = eng?.likesCount ?: 0,
+                    isLiked = eng?.isLiked ?: false,
+                    isFollowing = node.hasRealUserJid && (rosterJids.contains(node.authorJid) || ctx.followedJids.contains(node.authorJid)),
+                    comments = groupedComments,
+                    sharesCount = eng?.sharesCount ?: 0,
+                    roomJid = mucBare,
+                    idAliases = node.aliases,
+                    senderNickname = node.senderNickname.takeIf { it.isNotBlank() }
+                )
+            }
+            .sortedByDescending { it.timestamp }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -2661,6 +2897,18 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshFeed() {
         viewModelScope.launch {
             repository.refreshFeed()
+        }
+    }
+
+    fun onJelajahTabSelected() {
+        viewModelScope.launch {
+            repository.ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = false)
+        }
+    }
+
+    fun refreshJelajahMuc() {
+        viewModelScope.launch {
+            repository.refreshJelajahMuc()
         }
     }
 
@@ -2686,16 +2934,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 isPublishingStory.value = false
 
                 if (alsoShareToOther) {
-                    val exploreRes = repository.publishExplorePost(text, mediaUri, backgroundColorHex)
+                    val exploreRes = repository.publishJelajahMucPost(text, mediaUri)
                     if (exploreRes.isFailure) {
-                        _feedPublishError.value = exploreRes.exceptionOrNull()?.message ?: "Gagal menerbitkan ke Jelajah PubSub"
+                        _feedPublishError.value = exploreRes.exceptionOrNull()?.message ?: "Gagal menerbitkan postingan ke Jelajah"
                     }
                 }
             } else {
-                // Posting in Jelajah publishes to XMPP PubSub explore node
-                val exploreRes = repository.publishExplorePost(text, mediaUri, backgroundColorHex)
+                val exploreRes = repository.publishJelajahMucPost(text, mediaUri)
                 if (exploreRes.isFailure) {
-                    _feedPublishError.value = exploreRes.exceptionOrNull()?.message ?: "Gagal menerbitkan ke Jelajah PubSub"
+                    _feedPublishError.value = exploreRes.exceptionOrNull()?.message ?: "Gagal menerbitkan postingan ke Jelajah"
                 }
                 if (alsoShareToOther) {
                     isPublishingStory.value = true
@@ -2743,15 +2990,34 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         repository.clearXep0055Error()
     }
 
+    fun getFeedAvatar(jid: String): ByteArray? {
+        val clean = jid.trim()
+        if (clean.isBlank()) return null
+        val bare = clean.substringBefore("/").lowercase()
+        return repository.smackAvatarManager.getAvatar(clean)
+            ?: (if (bare != clean.lowercase()) repository.smackAvatarManager.getAvatar(bare) else null)
+    }
+
     fun addComment(
         post: com.ndregil.inchat.ui.model.FeedPost,
         text: String,
         mediaUri: android.net.Uri? = null,
         parentCommentId: String? = null,
         replyToAuthorName: String? = null,
-        replyTargetJid: String? = null
+        replyTargetJid: String? = null,
+        replyTargetMessageId: String? = null,
+        replyToTargetNick: String? = null
     ) {
-        repository.addFeedComment(post, text, mediaUri, parentCommentId, replyToAuthorName, replyTargetJid)
+        repository.addFeedComment(
+            post = post,
+            text = text,
+            mediaUri = mediaUri,
+            parentCommentId = parentCommentId,
+            replyToAuthorName = replyToAuthorName,
+            replyTargetJid = replyTargetJid,
+            replyTargetMessageId = replyTargetMessageId,
+            replyToTargetNick = replyToTargetNick
+        )
     }
 
     fun toggleLikeComment(

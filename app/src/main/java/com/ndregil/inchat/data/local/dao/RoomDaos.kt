@@ -267,6 +267,9 @@ interface MessageDao {
     @Query("UPDATE messages SET status = :status WHERE id = :id AND status = 'SENDING'")
     suspend fun updateMessageStatusIfSending(id: String, status: DeliveryStatus)
 
+    @Query("UPDATE messages SET serverMsgId = :serverMsgId WHERE id = :id AND (serverMsgId IS NULL OR serverMsgId = '')")
+    suspend fun updateServerMsgIdIfAbsent(id: String, serverMsgId: String)
+
     @Query("UPDATE messages SET status = :status, isEncrypted = :isEncrypted WHERE id = :id")
     suspend fun updateMessageStatusAndEncrypted(id: String, status: DeliveryStatus, isEncrypted: Boolean)
 

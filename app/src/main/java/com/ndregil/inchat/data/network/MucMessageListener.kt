@@ -75,21 +75,38 @@ class MucMessageListener(
             val oobUrl = if (xml.isNotEmpty()) OOB_REGEX.find(xml)?.groupValues?.get(1)?.trim() else null
 
             var isOmemoDecryptPlaceholder = false
-            var body = message.body
-            if (body.isNullOrBlank()) {
+            val rawBody = message.body
+            var body = if (rawBody.isNullOrBlank()) {
                 if (!oobUrl.isNullOrBlank()) {
-                    body = oobUrl
+                    oobUrl
                 } else if (hasOmemo) {
                     isOmemoDecryptPlaceholder = true
-                    body = ""
+                    ""
                 } else if (hasOpenPgp) {
-                    body = "🔒 [Pesan Terenkripsi OpenPGP]"
+                    "🔒 [Pesan Terenkripsi OpenPGP]"
                 } else {
                     return
                 }
+            } else {
+                rawBody
+            }
+
+            val parsedReply = if (!isOmemoDecryptPlaceholder && !hasOpenPgp) {
+                Xep0461ReplyHelper.parseReplyFromMessage(message, body)
+            } else {
+                Xep0461ReplyHelper.ParsedReply(null, null, null, null, body)
+            }
+            if (parsedReply.replyToMessageId != null) {
+                body = parsedReply.cleanBody.ifBlank { oobUrl ?: body }
             }
 
             val fromJid = message.from?.toString() ?: roomJid
+            val mucUserRealJid = try {
+                org.jivesoftware.smackx.muc.packet.MUCUser.from(message)?.item?.jid?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            } catch (_: Throwable) {
+                null
+            }
+            val resolvedSenderJid = mucUserRealJid ?: fromJid
             val senderNickname = message.from?.resourceOrNull?.toString()
                 ?: fromJid.substringAfterLast("/").ifBlank { fromJid.substringBefore("@") }
 
@@ -148,7 +165,7 @@ class MucMessageListener(
             val xmppMessage = XmppMessage(
                 id = stanzaId,
                 roomJid = roomJid,
-                senderJid = fromJid,
+                senderJid = resolvedSenderJid,
                 senderNickname = senderNickname,
                 body = body,
                 timestamp = timestamp,
@@ -156,6 +173,9 @@ class MucMessageListener(
                 messageType = messageType,
                 status = DeliveryStatus.DELIVERED,
                 recipientNickname = if (isWhisper) myNickname else null,
+                replyToMessageId = parsedReply.replyToMessageId,
+                replyToSender = parsedReply.replyToSender,
+                replyToText = parsedReply.replyToText,
                 fileUrl = fileUrl,
                 fileMimeType = when {
                     isImage -> fileUrl?.let { com.ndregil.inchat.util.MediaUrlUtils.inferImageMimeType(it) } ?: "image/*"

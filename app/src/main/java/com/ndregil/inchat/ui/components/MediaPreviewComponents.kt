@@ -273,17 +273,21 @@ fun LinkifiedText(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
     textAlign: TextAlign? = null,
-    enableRichFormatting: Boolean = false
+    enableRichFormatting: Boolean = false,
+    enableMentions: Boolean = false,
+    myNickname: String = ""
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
 
-    val annotated = remember(text, linkColor, color, enableRichFormatting) {
+    val annotated = remember(text, linkColor, color, enableRichFormatting, enableMentions, myNickname) {
         buildRichAnnotatedText(
             text = text,
             linkColor = linkColor,
             textColor = color,
+            myNickname = myNickname,
+            enableMentions = enableMentions,
             enableRichFormatting = enableRichFormatting,
             onUrlClick = { url ->
                 MediaUrlUtils.openExternalUrl(context, uriHandler, url, strings.cannotOpenUrlToast)

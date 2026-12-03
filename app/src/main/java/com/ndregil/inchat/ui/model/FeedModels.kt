@@ -27,7 +27,8 @@ data class FeedComment(
     val likesCount: Int = 0,
     val isLiked: Boolean = false,
     val parentCommentId: String? = null,
-    val replyToAuthorName: String? = null
+    val replyToAuthorName: String? = null,
+    val senderNickname: String? = null
 )
 
 data class FeedPost(
@@ -48,7 +49,10 @@ data class FeedPost(
     val isLiked: Boolean = false,
     val isFollowing: Boolean = false,
     val comments: List<FeedComment> = emptyList(),
-    val sharesCount: Int = 0
+    val sharesCount: Int = 0,
+    val roomJid: String? = null,
+    val idAliases: List<String> = emptyList(),
+    val senderNickname: String? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -75,6 +79,9 @@ data class FeedPost(
         if (isFollowing != other.isFollowing) return false
         if (comments != other.comments) return false
         if (sharesCount != other.sharesCount) return false
+        if (roomJid != other.roomJid) return false
+        if (idAliases != other.idAliases) return false
+        if (senderNickname != other.senderNickname) return false
         return true
     }
 
@@ -97,6 +104,9 @@ data class FeedPost(
         result = 31 * result + isFollowing.hashCode()
         result = 31 * result + comments.hashCode()
         result = 31 * result + sharesCount
+        result = 31 * result + (roomJid?.hashCode() ?: 0)
+        result = 31 * result + idAliases.hashCode()
+        result = 31 * result + (senderNickname?.hashCode() ?: 0)
         return result
     }
 }

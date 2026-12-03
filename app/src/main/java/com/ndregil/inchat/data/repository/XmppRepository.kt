@@ -106,6 +106,7 @@ class XmppRepository(
     private val verifyMembershipMutex = Mutex()
     private val reconnectCheckMutex = Mutex()
     private val pushRegistrationMutex = Mutex()
+    private val jelajahJoinMutex = Mutex()
     @Volatile
     private var lastAutoJoinCompletedAtMs: Long = 0L
     @Volatile
@@ -118,6 +119,7 @@ class XmppRepository(
     private val autoTranslateSemaphore = Semaphore(4)
 
     companion object {
+        const val JELAJAH_MUC_JID = "inchat@conference.siacs.eu"
         private const val OMEMO_RETRY_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
         private const val MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION = 2
         private const val MAM_SYNC_TOTAL_TIMEOUT_MS = 60_000L
@@ -336,6 +338,8 @@ class XmppRepository(
     val rooms: Flow<List<XmppRoom>> = database.roomDao().getAllRooms().map { entities ->
         entities.map { it.toModel() }
     }
+
+    val jelajahRoom: Flow<XmppRoom?> = database.roomDao().observeRoomByJid(JELAJAH_MUC_JID).map { it?.toModel() }
 
     val roomConfigs: Flow<List<RoomConfigEntity>> = database.roomConfigDao().getAllRoomConfigs()
 
@@ -575,6 +579,7 @@ class XmppRepository(
             try {
                 smackMucManager.topicUpdates.collect { (roomJid, newTopic) ->
                     database.roomDao().updateTopic(roomJid, newTopic)
+                    database.roomConfigDao().updateSubject(roomJid, newTopic)
                 }
             } catch (e: Exception) {
                 // Handled safely
@@ -2217,6 +2222,9 @@ class XmppRepository(
                     return@withLock
                 }
                 Log.d("XmppRepository", "Deduplicating message by ID/serverId: ${msg.id} (isHistory=${msg.isHistory})")
+                if (!msg.serverMsgId.isNullOrBlank() && existingById.serverMsgId.isNullOrBlank()) {
+                    database.messageDao().updateServerMsgIdIfAbsent(existingById.id, msg.serverMsgId)
+                }
                 if (existingById.isMine && existingById.status == DeliveryStatus.SENDING) {
                     database.messageDao().updateMessageStatus(existingById.id, DeliveryStatus.SENT)
                 }
@@ -2443,11 +2451,24 @@ class XmppRepository(
 
                     val roomNick = existingRoom?.myNickname?.takeIf { it.isNotBlank() }
                         ?: roomConfig?.nickname?.takeIf { it.isNotBlank() }
-                    val isMention = MentionDetector.detect(
+                    val isMentionByBody = MentionDetector.detect(
                         body = finalMsg.body,
                         roomNickname = roomNick,
                         account = currentAccount.value
                     )
+                    val isMentionByReplySender = !finalMsg.replyToSender.isNullOrBlank() && MentionDetector.detect(
+                        body = finalMsg.replyToSender,
+                        roomNickname = roomNick,
+                        account = currentAccount.value
+                    )
+                    val isReplyToMyMessage = if (!finalMsg.replyToMessageId.isNullOrBlank()) {
+                        val parentMsg = database.messageDao().getMessageByServerIdSync(finalMsg.roomJid, finalMsg.replyToMessageId)
+                            ?: database.messageDao().getMessageByIdSync(finalMsg.replyToMessageId)
+                        parentMsg?.isMine == true
+                    } else {
+                        false
+                    }
+                    val isMention = isMentionByBody || isMentionByReplySender || isReplyToMyMessage
 
                     val shouldNotify = FcmPushManager.shouldNotify(
                         roomJid = finalMsg.roomJid,
@@ -3119,13 +3140,23 @@ class XmppRepository(
         mamTimestamp: java.util.Date? = null
     ): XmppMessage {
         val fromJid = smackMsg.from
+        val mucUserRealJid = if (isGroup) {
+            try {
+                org.jivesoftware.smackx.muc.packet.MUCUser.from(smackMsg)?.item?.jid?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+        val myBare = myJid.trim().substringBefore("/").lowercase()
         val isMine = if (isGroup) {
             val mucNick = fromJid?.resourceOrNull?.toString()
                 ?: fromJid?.asBareJid()?.toString()?.substringBefore("@")
                 ?: "User"
-            mucNick.equals(myNickname, ignoreCase = true)
+            (mucUserRealJid != null && myBare.isNotBlank() &&
+                mucUserRealJid.substringBefore("/").equals(myBare, ignoreCase = true)) ||
+                mucNick.equals(myNickname, ignoreCase = true)
         } else {
-            fromJid?.asBareJid()?.toString()?.equals(myJid.substringBefore("/"), ignoreCase = true) == true
+            fromJid?.asBareJid()?.toString()?.equals(myBare, ignoreCase = true) == true
         }
         val senderNick = if (isGroup) {
             fromJid?.resourceOrNull?.toString()
@@ -3143,38 +3174,76 @@ class XmppRepository(
             ?: existingMsg?.timestamp
             ?: System.currentTimeMillis()
 
-        val urls = if (isEncryptedMsg) com.ndregil.inchat.util.MediaUrlUtils.extractUrls(body) else emptyList()
+        val oobUrl = if (!isOmemoDecryptFailed) {
+            try {
+                val oobExt = smackMsg.extensions.firstOrNull {
+                    it.elementName == "x" && it.namespace == "jabber:x:oob"
+                }
+                when (oobExt) {
+                    is org.jivesoftware.smack.packet.StandardExtensionElement ->
+                        oobExt.getFirstElement("url")?.text?.trim()?.takeIf { it.isNotBlank() }
+                    null -> null
+                    else -> {
+                        val rawOobXml = oobExt.toXML(null as org.jivesoftware.smack.packet.XmlEnvironment?).toString()
+                        Regex("""<url>([^<]+)</url>""", RegexOption.IGNORE_CASE)
+                            .find(rawOobXml)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+                    }
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+
+        val parsedReply = if (!isOmemoDecryptFailed) {
+            com.ndregil.inchat.data.network.Xep0461ReplyHelper.parseReplyFromMessage(smackMsg, body)
+        } else {
+            com.ndregil.inchat.data.network.Xep0461ReplyHelper.ParsedReply(null, null, null, null, body)
+        }
+        val cleanBody = if (parsedReply.replyToMessageId != null) {
+            parsedReply.cleanBody.ifBlank { oobUrl ?: body }
+        } else {
+            body.ifBlank { oobUrl ?: "" }
+        }
+
+        val urls = if (!isOmemoDecryptFailed) {
+            com.ndregil.inchat.util.MediaUrlUtils.extractUrls(cleanBody)
+        } else emptyList()
         val bodyImageUrl = urls.firstOrNull { com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(it) }
         val bodyFirstUrl = urls.firstOrNull()
-        val isVoice = isEncryptedMsg && (
-            body.contains("🎤 Pesan Suara", ignoreCase = true) ||
-                body.contains("🎤 Voice", ignoreCase = true) ||
+        val isOobImage = oobUrl != null && com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(oobUrl)
+        val isVoice = !isOmemoDecryptFailed && (
+            cleanBody.contains("🎤 Pesan Suara", ignoreCase = true) ||
+                cleanBody.contains("🎤 Voice", ignoreCase = true) ||
                 urls.any { com.ndregil.inchat.util.MediaUrlUtils.isVoiceOrAudioUrl(it) }
-        )
-        val isImage = bodyImageUrl != null
-        val isFile = isEncryptedMsg && (isImage || (!isVoice && bodyFirstUrl != null && !body.contains("maps.google.com")))
-        val fileUrl = bodyImageUrl ?: if (isVoice || isFile) bodyFirstUrl else null
+            )
+        val isImage = !isOmemoDecryptFailed && (isOobImage || bodyImageUrl != null)
+        val isFile = !isOmemoDecryptFailed && (
+            isImage ||
+                oobUrl != null ||
+                (isEncryptedMsg && !isVoice && bodyFirstUrl != null && !cleanBody.contains("maps.google.com"))
+            )
+        val fileUrl = oobUrl ?: bodyImageUrl ?: if (isVoice || isFile) bodyFirstUrl else null
         val inferredFileName = if (isFile && !fileUrl.isNullOrBlank()) {
             fileUrl.substringAfterLast('/').substringBefore('?').substringBefore('#')
                 .takeIf { it.isNotBlank() }
                 ?: context.getString(com.ndregil.inchat.R.string.omemo_default_attachment_name)
         } else null
         val voiceDuration = if (isVoice) {
-            Regex("\\((\\d+)d\\)").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
+            Regex("\\((\\d+)d\\)").find(cleanBody)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
         } else null
 
         val cleanExplicitId = existingId?.trim()?.ifBlank { null }
         val stanzaId = existingMsg?.id
             ?: cleanExplicitId
             ?: serverMsgId?.let { "mam_$it" }
-            ?: "${canonicalJid}_${timestamp}_${senderNick.hashCode()}_${body.hashCode()}"
+            ?: "${canonicalJid}_${timestamp}_${senderNick.hashCode()}_${cleanBody.hashCode()}"
 
         return XmppMessage(
             id = stanzaId,
             roomJid = canonicalJid,
-            senderJid = fromJid?.toString() ?: canonicalJid,
+            senderJid = mucUserRealJid ?: fromJid?.toString() ?: canonicalJid,
             senderNickname = senderNick,
-            body = body,
+            body = cleanBody,
             timestamp = timestamp,
             isMine = isMine,
             messageType = when {
@@ -3185,6 +3254,9 @@ class XmppRepository(
                 else -> MessageType.CHAT
             },
             status = DeliveryStatus.DELIVERED,
+            replyToMessageId = parsedReply.replyToMessageId,
+            replyToSender = parsedReply.replyToSender,
+            replyToText = parsedReply.replyToText,
             isHistory = true,
             fileUrl = fileUrl,
             fileMimeType = when {
@@ -3950,7 +4022,8 @@ class XmppRepository(
         replyToMessageId: String? = null,
         replyToSender: String? = null,
         replyToText: String? = null,
-        allowPlaintextOnce: Boolean = false
+        allowPlaintextOnce: Boolean = false,
+        replyToTargetJid: String? = null
     ): SendMessageOutcome = withContext(Dispatchers.IO) {
         val rawCleanJid = roomJid.trim()
         if (rawCleanJid.isBlank() || text.isBlank()) return@withContext SendMessageOutcome.Failed("Pesan kosong.", null)
@@ -4130,14 +4203,24 @@ class XmppRepository(
         }
 
         var isSentSuccessfully = false
+        val replyWire = com.ndregil.inchat.data.network.Xep0461ReplyHelper.buildReplyWireBody(
+            cleanBody = textToSend,
+            replyToMessageId = replyToMessageId,
+            replyToSender = replyToSender,
+            replyToText = replyToText,
+            useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
+        )
 
         // 4. Send via Smack MUC if joined room
         if (!isSentSuccessfully && smackConnectionManager.isConnected() && smackMucManager.isRoomJoined(cleanJid)) {
             val sendRes = smackMucManager.sendMessage(
                 roomJid = cleanJid,
-                body = textToSend,
+                body = replyWire.wireBody,
                 stanzaId = stanzaId,
-                oobUrl = if (isUrlFinal && isStandaloneUrl) textToSend.trim() else null
+                oobUrl = if (isUrlFinal && isStandaloneUrl) textToSend.trim() else null,
+                replyToMessageId = replyToMessageId,
+                replyToTargetJid = replyToTargetJid,
+                replyFallbackEnd = replyWire.fallbackEndCodePoints
             )
             isSentSuccessfully = sendRes.isSuccess
             if (!isSentSuccessfully) {
@@ -4152,7 +4235,7 @@ class XmppRepository(
                 if (conn != null) {
                     val targetJid = org.jxmpp.jid.impl.JidCreate.from(bareTargetJid)
                     val msgStanza = org.jivesoftware.smack.packet.Message(targetJid, org.jivesoftware.smack.packet.Message.Type.chat).apply {
-                        body = textToSend
+                        body = replyWire.wireBody
                         setStanzaId(stanzaId)
                         if (isUrlFinal) {
                             val oob = org.jivesoftware.smack.packet.StandardExtensionElement
@@ -4161,6 +4244,12 @@ class XmppRepository(
                                 .build()
                             addExtension(oob)
                         }
+                        com.ndregil.inchat.data.network.Xep0461ReplyHelper.attachReplyExtensions(
+                            message = this,
+                            replyToMessageId = replyToMessageId,
+                            replyToTargetJid = replyToTargetJid ?: bareTargetJid,
+                            fallbackEndCodePoints = replyWire.fallbackEndCodePoints
+                        )
                         if (!hasExtension(
                                 org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.ELEMENT,
                                 org.jivesoftware.smackx.receipts.DeliveryReceipt.NAMESPACE
@@ -4368,7 +4457,11 @@ class XmppRepository(
         mimeType: String,
         myNickname: String,
         description: String = "",
-        allowPlaintextOnce: Boolean = false
+        allowPlaintextOnce: Boolean = false,
+        replyToMessageId: String? = null,
+        replyToSender: String? = null,
+        replyToText: String? = null,
+        replyToTargetJid: String? = null
     ): SendMessageOutcome = withContext(Dispatchers.IO) {
         val rawCleanJid = roomJid.trim()
         if (rawCleanJid.isBlank()) return@withContext SendMessageOutcome.Failed("JID tujuan kosong.", null)
@@ -4481,6 +4574,9 @@ class XmppRepository(
                         isMine = true,
                         messageType = MessageType.FILE,
                         status = DeliveryStatus.SENDING,
+                        replyToMessageId = replyToMessageId,
+                        replyToSender = replyToSender,
+                        replyToText = replyToText,
                         fileUrl = url,
                         fileName = uploaded.fileName,
                         fileMimeType = uploaded.mimeType,
@@ -4571,12 +4667,22 @@ class XmppRepository(
 
                     var sentSuccessfully = false
                     var failureReason = "Gagal mengirim berkas."
+                    val fileReplyWire = com.ndregil.inchat.data.network.Xep0461ReplyHelper.buildReplyWireBody(
+                        cleanBody = bodyText,
+                        replyToMessageId = replyToMessageId,
+                        replyToSender = replyToSender,
+                        replyToText = replyToText,
+                        useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
+                    )
                     if (smackMucManager.isRoomJoined(cleanJid)) {
                         val sendRes = smackMucManager.sendMessage(
                             roomJid = cleanJid,
-                            body = bodyText,
+                            body = fileReplyWire.wireBody,
                             stanzaId = stanzaId,
-                            oobUrl = url
+                            oobUrl = url,
+                            replyToMessageId = replyToMessageId,
+                            replyToTargetJid = replyToTargetJid,
+                            replyFallbackEnd = fileReplyWire.fallbackEndCodePoints
                         )
                         sentSuccessfully = sendRes.isSuccess
                         if (!sentSuccessfully) {
@@ -4591,13 +4697,19 @@ class XmppRepository(
                                 targetJid,
                                 org.jivesoftware.smack.packet.Message.Type.chat
                             ).apply {
-                                body = bodyText
+                                body = fileReplyWire.wireBody
                                 setStanzaId(stanzaId)
                                 addExtension(
                                     org.jivesoftware.smack.packet.StandardExtensionElement
                                         .builder("x", "jabber:x:oob")
                                         .addElement("url", url)
                                         .build()
+                                )
+                                com.ndregil.inchat.data.network.Xep0461ReplyHelper.attachReplyExtensions(
+                                    message = this,
+                                    replyToMessageId = replyToMessageId,
+                                    replyToTargetJid = replyToTargetJid ?: bareTargetJid,
+                                    fallbackEndCodePoints = fileReplyWire.fallbackEndCodePoints
                                 )
                                 org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
                             }
@@ -5442,15 +5554,160 @@ class XmppRepository(
         _pepFeedPosts.value = _pepFeedPosts.value.filterNot { it.id == storyId }
     }
 
-    // --- XMPP PubSub Feed (Beranda & Jelajah) ---
+    // --- XMPP Feed (Beranda PEP/Stories & Jelajah Public MUC) ---
 
     private fun loadFeedStateForAccount(jid: String) {
         val cleanJid = jid.trim().substringBefore("/").lowercase()
         _followedFeedJids.value = pubSubFeedManager.loadFollowedJids(cleanJid)
         _feedInteractions.value = pubSubFeedManager.loadInteractions(cleanJid)
-        val cachedExplore = pubSubFeedManager.loadCachedExplorePosts(cleanJid)
-        if (_exploreFeedPosts.value.isEmpty() && cachedExplore.isNotEmpty()) {
-            _exploreFeedPosts.value = cachedExplore
+    }
+
+    suspend fun ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh: Boolean = false) = withContext(Dispatchers.IO) {
+        jelajahJoinMutex.withLock {
+            try {
+                val roomJid = JELAJAH_MUC_JID
+                val account = currentAccount.value
+                val resolvedNick = account.nickname.ifBlank {
+                    account.username.ifBlank { account.jid.substringBefore("@").ifBlank { "InChatUser" } }
+                }
+
+                val existingRoom = database.roomDao().getRoomByJid(roomJid)
+                val existingConfig = database.roomConfigDao().getRoomConfigSync(roomJid)
+                val needBookmarkSync = existingConfig?.isAutoJoin != true || existingRoom?.isAutoJoin != true
+
+                if (existingConfig == null) {
+                    database.roomConfigDao().insertOrUpdateConfig(
+                        RoomConfigEntity(
+                            roomJid = roomJid,
+                            roomName = existingRoom?.name ?: "# inchat",
+                            nickname = resolvedNick,
+                            isAutoJoin = true,
+                            notificationsEnabled = true,
+                            notificationMode = 1,
+                            subject = existingRoom?.topic.orEmpty(),
+                            isBookmarked = true,
+                            colorHex = randomColorForRoom(roomJid),
+                            isGroupChat = true
+                        )
+                    )
+                } else {
+                    val upgradeLegacyMuted = existingConfig.notificationMode == 2 && !existingConfig.notificationsEnabled
+                    if (!existingConfig.isAutoJoin || !existingConfig.isBookmarked || !existingConfig.isGroupChat || upgradeLegacyMuted) {
+                        database.roomConfigDao().insertOrUpdateConfig(
+                            existingConfig.copy(
+                                isAutoJoin = true,
+                                isBookmarked = true,
+                                isGroupChat = true,
+                                notificationsEnabled = if (upgradeLegacyMuted) true else existingConfig.notificationsEnabled,
+                                notificationMode = if (upgradeLegacyMuted) 1 else existingConfig.notificationMode
+                            )
+                        )
+                    }
+                }
+
+                if (existingRoom == null) {
+                    database.roomDao().insertOrUpdateRoom(
+                        RoomEntity(
+                            jid = roomJid,
+                            name = "# inchat",
+                            topic = "",
+                            myNickname = resolvedNick,
+                            occupantCount = 1,
+                            unreadCount = 0,
+                            lastMessageText = "",
+                            lastMessageTime = System.currentTimeMillis(),
+                            isJoined = false,
+                            isBookmarked = true,
+                            myRole = OccupantRole.PARTICIPANT,
+                            myAffiliation = OccupantAffiliation.MEMBER,
+                            colorHex = randomColorForRoom(roomJid),
+                            isAutoJoin = true,
+                            isGroupChat = true
+                        )
+                    )
+                } else if (!existingRoom.isAutoJoin || !existingRoom.isBookmarked || !existingRoom.isGroupChat) {
+                    database.roomDao().insertOrUpdateRoom(
+                        existingRoom.copy(
+                            isAutoJoin = true,
+                            isBookmarked = true,
+                            isGroupChat = true
+                        )
+                    )
+                }
+
+                val normRoom = roomJid.lowercase()
+                roomGroupChatCache[normRoom] = true
+                roomConfigGroupChatCache[normRoom] = true
+
+                if (!smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                    return@withLock
+                }
+
+                if (needBookmarkSync) {
+                    smackMucManager.saveBookmark(
+                        roomJid = roomJid,
+                        name = existingConfig?.roomName ?: existingRoom?.name ?: "# inchat",
+                        nickname = existingConfig?.nickname?.takeIf { it.isNotBlank() } ?: resolvedNick,
+                        password = existingConfig?.password ?: existingRoom?.password,
+                        autoJoin = true
+                    )
+                }
+
+                val wasJoined = smackMucManager.isRoomJoined(roomJid)
+                if (!wasJoined) {
+                    val targetNick = existingConfig?.nickname?.takeIf { it.isNotBlank() }
+                        ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
+                        ?: resolvedNick
+                    val targetPass = existingConfig?.password ?: existingRoom?.password.orEmpty()
+                    val joinRes = joinRoom(
+                        roomJid = roomJid,
+                        name = existingRoom?.name ?: "# inchat",
+                        nickname = targetNick,
+                        topic = existingRoom?.topic.orEmpty(),
+                        password = targetPass,
+                        isAutoRejoin = false
+                    )
+                    if (joinRes.isFailure) {
+                        _exploreFeedStatus.value = "Tidak dapat memuat feed Jelajah saat ini."
+                        return@withLock
+                    }
+                    database.roomConfigDao().updateAutoJoin(roomJid, true)
+                    database.roomDao().updateAutoJoin(roomJid, true)
+                }
+
+                _exploreFeedStatus.value = null
+
+                var topic = smackMucManager.getRoomSubject(roomJid)
+                if (topic.isNullOrBlank()) {
+                    val info = smackMucManager.getRoomInfo(roomJid).getOrNull()
+                    topic = info?.subject?.trim()?.takeIf { it.isNotBlank() }
+                        ?: info?.description?.trim()?.takeIf { it.isNotBlank() }
+                }
+                if (!topic.isNullOrBlank()) {
+                    database.roomDao().updateTopic(roomJid, topic)
+                    database.roomConfigDao().updateSubject(roomJid, topic)
+                }
+
+                if (wasJoined && forceMamRefresh && smackMucManager.isMucMamSupported(roomJid)) {
+                    syncMamHistory(roomJid, limit = 100)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "ensureJelajahMucJoinedAndAutoJoin error: ${e.message}")
+                _exploreFeedStatus.value = "Tidak dapat memuat feed Jelajah saat ini."
+            }
+        }
+    }
+
+    suspend fun refreshJelajahMuc() = withContext(Dispatchers.IO) {
+        val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+        loadFeedStateForAccount(myJid)
+        _isRefreshingFeed.value = true
+        try {
+            ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = true)
+        } finally {
+            _isRefreshingFeed.value = false
         }
     }
 
@@ -5509,17 +5766,11 @@ class XmppRepository(
                     .sortedByDescending { it.timestamp }
             }
 
-            // 2. Fetch public Explore / Jelajah PubSub items from pubsub.<domain>
-            val exploreRes = pubSubFeedManager.fetchExplorePubSubPosts(conn)
-            exploreRes.onSuccess { remoteExplore ->
-                val mergedExplore = (remoteExplore + pubSubFeedManager.loadCachedExplorePosts(myJid))
-                    .distinctBy { it.id }
-                    .sortedByDescending { it.timestamp }
-                _exploreFeedPosts.value = mergedExplore
-                pubSubFeedManager.saveCachedExplorePosts(myJid, mergedExplore)
-                _exploreFeedStatus.value = null
-            }.onFailure { err ->
-                _exploreFeedStatus.value = err.message
+            // 2. Refresh Jelajah public MUC room only if user has already joined / enabled auto-join for it
+            val jelajahCfg = database.roomConfigDao().getRoomConfigSync(JELAJAH_MUC_JID)
+            val jelajahDb = database.roomDao().getRoomByJid(JELAJAH_MUC_JID)
+            if (smackMucManager.isRoomJoined(JELAJAH_MUC_JID) || jelajahCfg?.isAutoJoin == true || jelajahDb?.isAutoJoin == true) {
+                ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = true)
             }
         } catch (e: Exception) {
             Log.w("XmppRepository", "refreshFeed error: ${e.message}")
@@ -5528,85 +5779,63 @@ class XmppRepository(
         }
     }
 
-    suspend fun publishExplorePost(
+    suspend fun publishJelajahMucPost(
         text: String,
-        mediaUri: android.net.Uri? = null,
-        backgroundColorHex: String? = null
-    ): Result<com.ndregil.inchat.ui.model.FeedPost> = withContext(Dispatchers.IO) {
+        mediaUri: android.net.Uri? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         _isPublishingExplorePost.value = true
         try {
-            val conn = smackConnectionManager.getRawConnection()
-            if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+            if (!smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
                 return@withContext Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
             }
 
-            val myJid = currentAccount.value.jid.ifBlank { conn.user?.asBareJid()?.toString().orEmpty() }
-                .trim().substringBefore("/").lowercase()
-            val myNick = currentAccount.value.nickname.ifBlank {
-                currentAccount.value.username.ifBlank { myJid.substringBefore("@") }
+            ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = false)
+            if (!smackMucManager.isRoomJoined(JELAJAH_MUC_JID)) {
+                return@withContext Result.failure(
+                    IllegalStateException(_exploreFeedStatus.value ?: "Feed Jelajah belum siap. Pastikan koneksi terhubung.")
+                )
             }
 
-            var remoteUrl: String? = null
-            var uploadedFileName: String? = null
-            var uploadedMime: String? = null
-            var feedMediaType = com.ndregil.inchat.ui.model.FeedMediaType.TEXT
+            val roomCfg = database.roomConfigDao().getRoomConfigSync(JELAJAH_MUC_JID)
+            val roomEntity = database.roomDao().getRoomByJid(JELAJAH_MUC_JID)
+            val myNick = roomCfg?.nickname?.takeIf { it.isNotBlank() }
+                ?: roomEntity?.myNickname?.takeIf { it.isNotBlank() }
+                ?: currentAccount.value.nickname.ifBlank {
+                    currentAccount.value.username.ifBlank {
+                        currentAccount.value.jid.substringBefore("@").ifBlank { "InChatUser" }
+                    }
+                }
 
-            if (mediaUri != null) {
+            val outcome = if (mediaUri != null) {
                 val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
-                val uploadRes = smackFileUploadManager.uploadFileDetailed(
-                    connection = conn,
+                sendFile(
+                    roomJid = JELAJAH_MUC_JID,
                     uri = mediaUri,
                     fileName = meta.fileName,
                     fileSize = meta.fileSize,
-                    mimeType = meta.mimeType
+                    mimeType = meta.mimeType,
+                    myNickname = myNick,
+                    description = text.trim()
                 )
-                val uploaded = uploadRes.getOrElse { ex ->
-                    return@withContext Result.failure(
-                        IllegalStateException(ex.message ?: "Gagal mengunggah lampiran ke server XMPP.")
-                    )
-                }
-                remoteUrl = uploaded.url
-                uploadedFileName = uploaded.fileName
-                uploadedMime = uploaded.mimeType
-                feedMediaType = when {
-                    com.ndregil.inchat.util.MediaUrlUtils.isKnownVideoUrl(uploaded.url, uploaded.mimeType) ->
-                        com.ndregil.inchat.ui.model.FeedMediaType.VIDEO
-                    com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(uploaded.url, uploaded.mimeType) ->
-                        com.ndregil.inchat.ui.model.FeedMediaType.IMAGE
-                    else -> com.ndregil.inchat.ui.model.FeedMediaType.FILE
-                }
-            }
-
-            val post = com.ndregil.inchat.ui.model.FeedPost(
-                id = "explore-${java.util.UUID.randomUUID()}",
-                authorJid = myJid,
-                authorName = myNick,
-                text = text.trim(),
-                timestamp = System.currentTimeMillis(),
-                mediaUrl = remoteUrl,
-                mediaType = feedMediaType,
-                fileName = uploadedFileName,
-                fileMimeType = uploadedMime,
-                backgroundColorHex = if (feedMediaType == com.ndregil.inchat.ui.model.FeedMediaType.TEXT) backgroundColorHex else null,
-                source = com.ndregil.inchat.ui.model.FeedSource.PUBSUB
-            )
-
-            val pubRes = pubSubFeedManager.publishToExplorePubSub(conn, post)
-            if (pubRes.isFailure) {
-                return@withContext Result.failure(
-                    pubRes.exceptionOrNull() ?: IllegalStateException("Server XMPP menolak publikasi PubSub Jelajah.")
+            } else {
+                sendMessage(
+                    roomJid = JELAJAH_MUC_JID,
+                    text = text.trim(),
+                    myNickname = myNick
                 )
             }
 
-            val updated = (listOf(post) + _exploreFeedPosts.value)
-                .distinctBy { it.id }
-                .sortedByDescending { it.timestamp }
-            _exploreFeedPosts.value = updated
-            pubSubFeedManager.saveCachedExplorePosts(myJid, updated)
-            _exploreFeedStatus.value = null
-            Result.success(post)
+            when (outcome) {
+                is SendMessageOutcome.Sent -> {
+                    _exploreFeedStatus.value = null
+                    Result.success(Unit)
+                }
+                is SendMessageOutcome.Failed -> Result.failure(IllegalStateException(outcome.reason))
+                is SendMessageOutcome.OmemoUnsupported -> Result.failure(IllegalStateException(outcome.reason))
+                is SendMessageOutcome.OmemoUndecidedDevices -> Result.failure(IllegalStateException(outcome.reason))
+            }
         } catch (e: Exception) {
-            Log.w("XmppRepository", "publishExplorePost failed: ${e.message}")
+            Log.w("XmppRepository", "publishJelajahMucPost failed: ${e.message}")
             Result.failure(e)
         } finally {
             _isPublishingExplorePost.value = false
@@ -5624,11 +5853,14 @@ class XmppRepository(
             _feedInteractions.value = currentMap
             pubSubFeedManager.saveInteractions(myJid, currentMap)
 
-            // Notify author via XMPP stanza if not own post
+            // Notify author via XMPP stanza if not own post and target is a real user JID (not a MUC room JID)
             val targetBare = post.authorJid.trim().substringBefore("/").lowercase()
             val conn = smackConnectionManager.getRawConnection()
             if (conn != null && smackConnectionManager.isConnected() &&
-                targetBare.isNotBlank() && targetBare.contains("@") && !targetBare.equals(myJid, ignoreCase = true)
+                targetBare.isNotBlank() && targetBare.contains("@") &&
+                !targetBare.equals(myJid, ignoreCase = true) &&
+                !targetBare.equals(JELAJAH_MUC_JID, ignoreCase = true) &&
+                !isMucJid(targetBare)
             ) {
                 try {
                     val payload = org.json.JSONObject().apply {
@@ -5656,10 +5888,104 @@ class XmppRepository(
         mediaUri: android.net.Uri? = null,
         parentCommentId: String? = null,
         replyToAuthorName: String? = null,
-        replyTargetJid: String? = null
+        replyTargetJid: String? = null,
+        replyTargetMessageId: String? = null,
+        replyToTargetNick: String? = null
     ) {
         val cleanText = text.trim()
         if (cleanText.isBlank() && mediaUri == null) return
+
+        val targetRoomJid = post.roomJid?.trim()?.takeIf { it.isNotBlank() }
+        if (targetRoomJid != null) {
+            scope.launch(Dispatchers.IO) {
+                _isSendingFeedComment.value = true
+                _feedCommentError.value = null
+                try {
+                    if (targetRoomJid.equals(JELAJAH_MUC_JID, ignoreCase = true) && !smackMucManager.isRoomJoined(targetRoomJid)) {
+                        ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = false)
+                    }
+                    if (!smackMucManager.isRoomJoined(targetRoomJid)) {
+                        _feedCommentError.value = _exploreFeedStatus.value ?: "Gagal mengirim komentar ke Jelajah. Pastikan koneksi terhubung."
+                        return@launch
+                    }
+
+                    val roomCfg = database.roomConfigDao().getRoomConfigSync(targetRoomJid)
+                    val roomEntity = database.roomDao().getRoomByJid(targetRoomJid)
+                    val myNick = roomCfg?.nickname?.takeIf { it.isNotBlank() }
+                        ?: roomEntity?.myNickname?.takeIf { it.isNotBlank() }
+                        ?: currentAccount.value.nickname.ifBlank {
+                            currentAccount.value.username.ifBlank {
+                                currentAccount.value.jid.substringBefore("@").ifBlank { "InChatUser" }
+                            }
+                        }
+
+                    val exactReplyId = replyTargetMessageId?.trim()?.takeIf { it.isNotBlank() }
+                        ?: parentCommentId?.trim()?.takeIf { it.isNotBlank() }
+                        ?: post.id
+                    val targetComment = if (exactReplyId != post.id) {
+                        post.comments.find { it.id == exactReplyId }
+                    } else null
+                    val isReplyingToComment = targetComment != null ||
+                        (!replyTargetMessageId.isNullOrBlank() && replyTargetMessageId != post.id)
+                    val targetMentionNick = if (isReplyingToComment) {
+                        replyToTargetNick?.trim()?.takeIf { it.isNotBlank() }
+                            ?: targetComment?.senderNickname?.trim()?.takeIf { it.isNotBlank() }
+                            ?: replyToAuthorName?.trim()?.takeIf { it.isNotBlank() }
+                            ?: targetComment?.authorName?.trim()?.takeIf { it.isNotBlank() }
+                    } else null
+                    val targetSenderName = targetMentionNick
+                        ?: replyToAuthorName?.trim()?.takeIf { it.isNotBlank() }
+                        ?: targetComment?.authorName
+                        ?: post.senderNickname?.trim()?.takeIf { it.isNotBlank() }
+                        ?: post.authorName
+                    val targetSnippet = if (targetComment != null) {
+                        targetComment.text.ifBlank { targetComment.fileName ?: "Lampiran" }
+                    } else {
+                        post.text.ifBlank { post.fileName ?: "Lampiran" }
+                    }
+                    val targetOccupantOrJid = replyTargetJid?.trim()?.takeIf { it.isNotBlank() }
+                        ?: targetComment?.authorJid?.trim()?.takeIf { it.isNotBlank() }
+                        ?: post.authorJid.trim().takeIf { it.isNotBlank() }
+
+                    val outcome = if (mediaUri != null) {
+                        val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
+                        sendFile(
+                            roomJid = targetRoomJid,
+                            uri = mediaUri,
+                            fileName = meta.fileName,
+                            fileSize = meta.fileSize,
+                            mimeType = meta.mimeType,
+                            myNickname = myNick,
+                            description = cleanText,
+                            replyToMessageId = exactReplyId,
+                            replyToSender = targetSenderName,
+                            replyToText = targetSnippet,
+                            replyToTargetJid = targetOccupantOrJid
+                        )
+                    } else {
+                        sendMessage(
+                            roomJid = targetRoomJid,
+                            text = cleanText,
+                            myNickname = myNick,
+                            replyToMessageId = exactReplyId,
+                            replyToSender = targetSenderName,
+                            replyToText = targetSnippet,
+                            replyToTargetJid = targetOccupantOrJid
+                        )
+                    }
+
+                    if (outcome is SendMessageOutcome.Failed) {
+                        _feedCommentError.value = outcome.reason
+                    }
+                } catch (e: Exception) {
+                    _feedCommentError.value = e.message ?: "Gagal mengirim komentar."
+                } finally {
+                    _isSendingFeedComment.value = false
+                }
+            }
+            return
+        }
+
         scope.launch(Dispatchers.IO) {
             _isSendingFeedComment.value = true
             _feedCommentError.value = null
@@ -5795,7 +6121,13 @@ class XmppRepository(
                 val recipients = listOf(
                     comment.authorJid.trim().substringBefore("/").lowercase(),
                     post.authorJid.trim().substringBefore("/").lowercase()
-                ).distinct().filter { it.isNotBlank() && it.contains("@") && !it.equals(myJid, ignoreCase = true) }
+                ).distinct().filter {
+                    it.isNotBlank() &&
+                        it.contains("@") &&
+                        !it.equals(myJid, ignoreCase = true) &&
+                        !it.equals(JELAJAH_MUC_JID, ignoreCase = true) &&
+                        !isMucJid(it)
+                }
 
                 if (recipients.isNotEmpty()) {
                     val payload = org.json.JSONObject().apply {
@@ -5835,7 +6167,10 @@ class XmppRepository(
 
     fun toggleFollowFeedAuthor(authorJid: String) {
         val cleanTarget = authorJid.trim().substringBefore("/").lowercase()
-        if (cleanTarget.isBlank()) return
+        if (cleanTarget.isBlank() ||
+            cleanTarget.equals(JELAJAH_MUC_JID, ignoreCase = true) ||
+            isMucJid(cleanTarget)
+        ) return
         scope.launch(Dispatchers.IO) {
             val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
             val current = _followedFeedJids.value.toMutableSet()

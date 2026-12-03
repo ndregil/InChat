@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -183,6 +185,8 @@ fun FeedScreen(
 
     val berandaPosts by viewModel.berandaFeedPosts.collectAsStateWithLifecycle()
     val jelajahPosts by viewModel.jelajahFeedPosts.collectAsStateWithLifecycle()
+    val jelajahTopic by viewModel.jelajahTopic.collectAsStateWithLifecycle()
+    val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
     val stories by viewModel.stories.collectAsStateWithLifecycle()
     val rosterContacts by viewModel.rosterContacts.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
@@ -235,8 +239,10 @@ fun FeedScreen(
         viewModel.refreshFeed()
     }
 
-    LaunchedEffect(selectedTab) {
-        if (selectedTab == 2 && !xep0055State.isDiscoveringServices) {
+    LaunchedEffect(selectedTab, connectionStatus) {
+        if (selectedTab == 1) {
+            viewModel.onJelajahTabSelected()
+        } else if (selectedTab == 2 && !xep0055State.isDiscoveringServices) {
             viewModel.discoverXep0055Services()
         }
     }
@@ -420,7 +426,9 @@ fun FeedScreen(
 
     val displayedPosts = if (selectedTab == 0) berandaPosts else jelajahPosts
     val activeCommentPost = remember(activeCommentPostId, berandaPosts, jelajahPosts) {
-        activeCommentPostId?.let { postId -> (berandaPosts + jelajahPosts).find { it.id == postId } }
+        activeCommentPostId?.let { postId ->
+            (berandaPosts + jelajahPosts).find { it.id == postId || it.idAliases.contains(postId) }
+        }
     }
     val hasFeedOverlayOpen = showCreateDialog ||
         activeCommentPost != null ||
@@ -496,10 +504,10 @@ fun FeedScreen(
                         }
                         IconButton(
                             onClick = {
-                                if (selectedTab == 2) {
-                                    viewModel.discoverXep0055Services()
-                                } else {
-                                    viewModel.refreshFeed()
+                                when (selectedTab) {
+                                    2 -> viewModel.discoverXep0055Services()
+                                    1 -> viewModel.refreshJelajahMuc()
+                                    else -> viewModel.refreshFeed()
                                 }
                             },
                             enabled = !isHeaderBusy,
@@ -531,7 +539,10 @@ fun FeedScreen(
                         )
                         FeedIconTab(
                             selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
+                            onClick = {
+                                selectedTab = 1
+                                viewModel.onJelajahTabSelected()
+                            },
                             icon = Icons.Default.Explore,
                             label = strings.feedTabJelajah,
                             testTag = "tab_feed_jelajah"
@@ -749,7 +760,7 @@ fun FeedScreen(
                             item(key = "xep0055_results_header") {
                                 val formatNote = xep0055State.detectedFormFormat.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                                 Text(
-                                    text = "Hasil Pencarian (${xep0055State.results.size}) • ${xep0055State.activeService}$formatNote",
+                                    text = "${strings.feedSearchResultsTitle} (${xep0055State.results.size}) • ${xep0055State.activeService}$formatNote",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -840,7 +851,7 @@ fun FeedScreen(
                     }
                 }
 
-                // Optional PubSub status info banner on Jelajah tab
+                // Optional MUC status info banner on Jelajah tab
                 if (selectedTab == 1 && !exploreFeedStatus.isNullOrBlank()) {
                     item(key = "explore_status_banner") {
                         Surface(
@@ -863,6 +874,43 @@ fun FeedScreen(
                                     text = exploreFeedStatus ?: "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Pinned announcement banner at the top of Jelajah feed (without exposing MUC room/topic wording or JID)
+                if (selectedTab == 1 && jelajahTopic.isNotBlank()) {
+                    item(key = "jelajah_topic_card") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("jelajah_topic_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Public,
+                                    contentDescription = strings.feedTabJelajah,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(18.dp)
+                                )
+                                LinkifiedText(
+                                    text = jelajahTopic,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -909,10 +957,19 @@ fun FeedScreen(
                         FeedPostCard(
                             post = post,
                             myJid = myJid,
+                            showCommentButton = true,
                             onLikeClick = { viewModel.toggleLikePost(post) },
-                            onCommentClick = { activeCommentPostId = post.id },
+                            onCommentClick = {
+                                if (activeCommentPostId != post.id) {
+                                    newCommentText = ""
+                                    replyingToComment = null
+                                    pendingCommentAttachment = null
+                                }
+                                activeCommentPostId = post.id
+                            },
                             onShareClick = { viewModel.sharePost(context, post) },
                             onFollowClick = { viewModel.toggleFollowAuthor(post.authorJid) },
+                            onSendMessageClick = { onStartDirectChat(post.authorJid, post.authorName) },
                             onDeleteStoryClick = if (post.storyRef != null && post.storyRef.isMine) {
                                 { viewModel.deleteStory(post.id) }
                             } else null,
@@ -945,6 +1002,7 @@ fun FeedScreen(
     if (activeCommentPost != null) {
         FeedCommentsFullScreenView(
             post = activeCommentPost,
+            myNickname = myNick,
             commentText = newCommentText,
             onCommentTextChange = { if (it.length <= 1000) newCommentText = it },
             pendingAttachment = pendingCommentAttachment,
@@ -960,7 +1018,7 @@ fun FeedScreen(
                 } else {
                     rosterContacts.find {
                         it.jid.trim().substringBefore("/").equals(clean, ignoreCase = true)
-                    }?.avatar
+                    }?.avatar ?: viewModel.getFeedAvatar(authorJid)
                 }
             },
             showAttachMenu = showCommentAttachMenu,
@@ -992,13 +1050,18 @@ fun FeedScreen(
                     val rootParentId = replyTarget?.let { target ->
                         target.parentCommentId?.takeIf { it.isNotBlank() } ?: target.id
                     }
+                    val targetNick = replyTarget?.let { target ->
+                        (target.senderNickname?.takeIf { it.isNotBlank() } ?: target.authorName).trim()
+                    }
                     viewModel.addComment(
                         post = activeCommentPost,
                         text = trimmed,
                         mediaUri = attUri,
                         parentCommentId = rootParentId,
                         replyToAuthorName = replyTarget?.authorName,
-                        replyTargetJid = replyTarget?.authorJid
+                        replyTargetJid = replyTarget?.authorJid,
+                        replyTargetMessageId = replyTarget?.id,
+                        replyToTargetNick = targetNick
                     )
                     newCommentText = ""
                     pendingCommentAttachment = null
@@ -1125,7 +1188,7 @@ fun FeedScreen(
                     if (selectedAttachment == null && (selectedTab == 0 || alsoShareToOtherTab)) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Warna Latar Story",
+                                text = strings.feedStoryBgColorLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1181,9 +1244,9 @@ fun FeedScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (selectedTab == 0) {
-                                "Terbitkan juga ke tab Jelajah (PubSub Publik)"
+                                strings.feedCrosspostExploreText
                             } else {
-                                "Juga bagikan sebagai Story (Beranda)"
+                                strings.feedCrosspostHomeText
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1218,7 +1281,7 @@ fun FeedScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
-                                        text = "Lampiran",
+                                        text = strings.feedAttachmentLabel,
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold
@@ -1734,7 +1797,7 @@ private fun FeedPendingAttachmentPreview(
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = "Hapus lampiran",
+                    contentDescription = com.ndregil.inchat.ui.i18n.LocalAppStrings.current.feedRemoveAttachmentDesc,
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
@@ -1743,20 +1806,28 @@ private fun FeedPendingAttachmentPreview(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FeedPostCard(
     post: FeedPost,
     myJid: String,
+    showCommentButton: Boolean = true,
     onLikeClick: () -> Unit,
     onCommentClick: () -> Unit,
     onShareClick: () -> Unit,
     onFollowClick: () -> Unit,
+    onSendMessageClick: (() -> Unit)? = null,
     onDeleteStoryClick: (() -> Unit)? = null,
     onMediaClick: () -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val cleanMyJid = myJid.trim().substringBefore("/").lowercase()
-    val isMyPost = cleanMyJid.isNotBlank() && post.authorJid.trim().substringBefore("/").equals(cleanMyJid, ignoreCase = true)
+    val authorBare = post.authorJid.trim().substringBefore("/").lowercase()
+    val isMyPost = cleanMyJid.isNotBlank() && authorBare.equals(cleanMyJid, ignoreCase = true)
+    val canFollowAuthor = !isMyPost &&
+        authorBare.contains("@") &&
+        !authorBare.equals(com.ndregil.inchat.data.repository.XmppRepository.JELAJAH_MUC_JID, ignoreCase = true)
+    val canMessageAuthor = canFollowAuthor && onSendMessageClick != null
     val sdf = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
 
     Card(
@@ -1809,7 +1880,7 @@ fun FeedPostCard(
                                 }
                             ) {
                                 Text(
-                                    text = if (post.source == FeedSource.STORY) "Story" else "PubSub",
+                                    text = if (post.source == FeedSource.STORY) strings.feedStoryBadgeLabel else strings.feedTabJelajah,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -1842,7 +1913,7 @@ fun FeedPostCard(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                } else if (!isMyPost) {
+                } else if (canFollowAuthor) {
                     TextButton(
                         onClick = onFollowClick,
                         modifier = Modifier
@@ -2017,14 +2088,15 @@ fun FeedPostCard(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
             )
 
-            // Facebook-style interaction row (Like, Comment, Share)
-            Row(
+            // Interaction row (Like, Comment, Send Message, Share)
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceAround,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.Center
             ) {
                 TextButton(
                     onClick = onLikeClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("btn_like_${post.id}")
@@ -2035,38 +2107,69 @@ fun FeedPostCard(
                         tint = if (post.isLiked) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "${strings.likeAction} (${post.likesCount})",
                         fontSize = 12.sp,
                         color = if (post.isLiked) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
 
-                TextButton(
-                    onClick = onCommentClick,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_comment_${post.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ChatBubbleOutline,
-                        contentDescription = strings.commentAction,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${strings.commentAction} (${post.comments.size})",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                if (showCommentButton) {
+                    TextButton(
+                        onClick = onCommentClick,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_comment_${post.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ChatBubbleOutline,
+                            contentDescription = strings.commentAction,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${strings.commentAction} (${post.comments.size})",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (canMessageAuthor) {
+                    TextButton(
+                        onClick = { onSendMessageClick?.invoke() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_send_message_${post.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = strings.feedSendMessageBtn,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = strings.feedSendMessageBtn,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
 
                 TextButton(
                     onClick = onShareClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("btn_share_${post.id}")
@@ -2077,12 +2180,13 @@ fun FeedPostCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "${strings.shareAction} (${post.sharesCount})",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
@@ -2130,6 +2234,7 @@ private fun FeedAvatarCircle(
 @Composable
 private fun FeedCommentsFullScreenView(
     post: FeedPost,
+    myNickname: String = "",
     commentText: String,
     onCommentTextChange: (String) -> Unit,
     pendingAttachment: PendingAttachment?,
@@ -2325,6 +2430,7 @@ private fun FeedCommentsFullScreenView(
                                 comment = rootComment,
                                 avatarBytes = avatarForJid(rootComment.authorJid),
                                 isReply = false,
+                                myNickname = myNickname,
                                 onLikeClick = { onLikeComment(rootComment) },
                                 onReplyClick = { onReplyToComment(rootComment) },
                                 onImageClick = onCommentImageClick,
@@ -2353,6 +2459,7 @@ private fun FeedCommentsFullScreenView(
                                         comment = reply,
                                         avatarBytes = avatarForJid(reply.authorJid),
                                         isReply = true,
+                                        myNickname = myNickname,
                                         onLikeClick = { onLikeComment(reply) },
                                         onReplyClick = { onReplyToComment(reply) },
                                         onImageClick = onCommentImageClick,
@@ -2402,7 +2509,7 @@ private fun FeedCommentsFullScreenView(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Membalas ${replyingToComment.authorName}",
+                                        text = "${strings.feedReplyingToPrefix} ${replyingToComment.authorName}",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,
@@ -2410,7 +2517,7 @@ private fun FeedCommentsFullScreenView(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val snippet = replyingToComment.text.ifBlank {
-                                        replyingToComment.fileName ?: "Lampiran"
+                                        replyingToComment.fileName ?: strings.feedAttachmentLabel
                                     }
                                     Text(
                                         text = snippet,
@@ -2489,7 +2596,7 @@ private fun FeedCommentsFullScreenView(
                             placeholder = {
                                 Text(
                                     text = if (replyingToComment != null) {
-                                        "Balas ${replyingToComment.authorName}..."
+                                        "${strings.feedReplyToPlaceholderPrefix} ${replyingToComment.authorName}..."
                                     } else {
                                         strings.writeCommentPlaceholder
                                     },
@@ -2670,6 +2777,7 @@ fun CommentItem(
     comment: FeedComment,
     avatarBytes: ByteArray? = null,
     isReply: Boolean = false,
+    myNickname: String = "",
     onLikeClick: () -> Unit = {},
     onReplyClick: () -> Unit = {},
     onImageClick: (String) -> Unit = {},
@@ -2808,7 +2916,9 @@ fun CommentItem(
                         LinkifiedText(
                             text = comment.text,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            enableMentions = true,
+                            myNickname = myNickname
                         )
                     }
                 }
@@ -2877,12 +2987,12 @@ fun CommentItem(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Reply,
-                            contentDescription = "Balas",
+                            contentDescription = strings.feedReplyBtn,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "Balas",
+                            text = strings.feedReplyBtn,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
