@@ -28,7 +28,7 @@ object GoogleAdminAuthHelper {
     suspend fun signInWithGoogle(
         activity: Activity,
         onSuccess: (FirebaseUser) -> Unit,
-        onCancelled: () -> Unit = {},
+        onCancelled: (String?) -> Unit = {},
         onError: (String) -> Unit
     ) {
         val credentialManager = CredentialManager.create(activity)
@@ -65,8 +65,9 @@ object GoogleAdminAuthHelper {
                 onError("Jenis kredensial tidak didukung: ${credential.type}")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google sign-in cancelled by user", e)
-            onCancelled()
+            Log.w(TAG, "Google sign-in cancelled: ${e.message}", e)
+            val cancelMsg = e.message?.takeIf { it.isNotBlank() }
+            onCancelled(cancelMsg)
         } catch (e: NoCredentialException) {
             Log.w(TAG, "No Google credential available on device", e)
             onError("Tidak ada akun Google aktif di perangkat ini. Tambahkan akun Google di setelan perangkat terlebih dahulu.")

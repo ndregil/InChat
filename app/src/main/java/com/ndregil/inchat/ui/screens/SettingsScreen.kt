@@ -3759,8 +3759,13 @@ fun InChatAccountSubSettings(
                                             onGoogleAdminSignedIn()
                                             Toast.makeText(context, strings.inchatAccountSignInSuccessToast, Toast.LENGTH_SHORT).show()
                                         },
-                                        onCancelled = {
+                                        onCancelled = { cancelMsg ->
                                             isSigningIn = false
+                                            if (!cancelMsg.isNullOrBlank()) {
+                                                signInError = "Login Google dibatalkan atau ditolak sistem ($cancelMsg). Pastikan konfigurasi Firebase Auth telah disetujui."
+                                            } else {
+                                                signInError = "Login dibatalkan. Jika setelah memilih akun dialog langsung tertutup, mohon setujui penyiapan Firebase di sistem."
+                                            }
                                         },
                                         onError = { err ->
                                             isSigningIn = false
