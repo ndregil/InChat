@@ -77,4 +77,27 @@
     <string name="feed_xep0055_connect_required">Сначала подключите аккаунт XMPP для использования поиска.</string>
     <string name="feed_xep0055_not_connected">Нет подключения к серверу XMPP.</string>
     <string name="feed_xep0055_search_failed">Ошибка поиска jabber:iq:search.</string>
+
+    <!-- Настройки аккаунта InChat (Администратор и модерация) -->
+    <string name="inchat_account_title">Аккаунт InChat</string>
+    <string name="inchat_account_subtitle">Вход Google-администратора и статус модерации Обзора</string>
+    <string name="inchat_account_header_title">Аккаунт InChat (Админ и модерация)</string>
+    <string name="inchat_account_header_desc">Войдите через подтверждённый аккаунт Google администратора, чтобы включить модерацию постов, комментариев, жалоб и блокировку пользователей во вкладке Обзор.</string>
+    <string name="inchat_account_google_section_title">Вход Google для администратора Обзора</string>
+    <string name="inchat_account_not_signed_in_desc">Аккаунт Google ещё не подключён. Войдите через аккаунт администратора Google, чтобы открыть функции модерации Обзора.</string>
+    <string name="inchat_account_err_no_activity">Activity недоступна для входа через Google.</string>
+    <string name="inchat_account_signin_success_toast">Вход через аккаунт Google выполнен.</string>
+    <string name="inchat_account_signing_in">Подключение к Google…</string>
+    <string name="inchat_account_signin_btn">Войти через Google (Админ)</string>
+    <string name="inchat_account_photo_cd">Фото профиля Google</string>
+    <string name="inchat_account_google_user_fallback">Пользователь Google</string>
+    <string name="inchat_account_verifying_admin">Проверка роли администратора Обзора…</string>
+    <string name="inchat_account_admin_verified">Подтверждённый администратор Обзора</string>
+    <string name="inchat_account_admin_stats">Кнопки модерации в Обзоре активны. Открытых жалоб: %1$d • Заблокировано: %2$d</string>
+    <string name="inchat_account_not_admin_warning">Этот аккаунт Google не является администратором Обзора. Модерация доступна только подтверждённым администраторам.</string>
+    <string name="inchat_account_signout_btn">Выйти из аккаунта Google</string>
+    <string name="inchat_account_xmpp_identity_title">Активный XMPP-аккаунт</string>
+    <string name="inchat_account_xmpp_jid">JID: %1$s</string>
+    <string name="inchat_account_xmpp_not_connected">Не подключено</string>
+    <string name="inchat_account_xmpp_status">Статус подключения XMPP: %1$s</string>
 </resources>

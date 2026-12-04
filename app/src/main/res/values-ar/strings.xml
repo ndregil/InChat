@@ -77,4 +77,27 @@
     <string name="feed_xep0055_connect_required">يرجى توصيل حساب XMPP أولاً لاستخدام البحث.</string>
     <string name="feed_xep0055_not_connected">غير متصل بخادم XMPP بعد.</string>
     <string name="feed_xep0055_search_failed">فشل البحث عبر jabber:iq:search.</string>
+
+    <!-- إعدادات حساب InChat (المشرف والإشراف) -->
+    <string name="inchat_account_title">حساب InChat</string>
+    <string name="inchat_account_subtitle">تسجيل دخول مشرف Google وحالة إشراف استكشاف</string>
+    <string name="inchat_account_header_title">حساب InChat (المشرف والإشراف)</string>
+    <string name="inchat_account_header_desc">سجّل الدخول بحساب Google للمشرف الموثق لتفعيل أزرار الإشراف على المنشورات والتعليقات والبلاغات وحظر المستخدمين في تبويب استكشاف.</string>
+    <string name="inchat_account_google_section_title">تسجيل دخول Google لمشرف استكشاف</string>
+    <string name="inchat_account_not_signed_in_desc">غير متصل بحساب Google بعد. سجّل الدخول بحساب Google للمشرف لفتح ميزات الإشراف في استكشاف.</string>
+    <string name="inchat_account_err_no_activity">الشاشة غير متاحة لتسجيل الدخول عبر Google.</string>
+    <string name="inchat_account_signin_success_toast">تم تسجيل الدخول بحساب Google بنجاح.</string>
+    <string name="inchat_account_signing_in">جارٍ الاتصال بـ Google…</string>
+    <string name="inchat_account_signin_btn">تسجيل الدخول عبر Google (المشرف)</string>
+    <string name="inchat_account_photo_cd">صورة ملف Google الشخصي</string>
+    <string name="inchat_account_google_user_fallback">مستخدم Google</string>
+    <string name="inchat_account_verifying_admin">جارٍ التحقق من صلاحية مشرف استكشاف…</string>
+    <string name="inchat_account_admin_verified">مشرف استكشاف موثق</string>
+    <string name="inchat_account_admin_stats">أزرار الإشراف في استكشاف نشطة. البلاغات المفتوحة: %1$d • المستخدمون المحظورون: %2$d</string>
+    <string name="inchat_account_not_admin_warning">حساب Google هذا ليس مشرفاً لاستكشاف. فقط حسابات المشرفين الموثقة يمكنها استخدام أزرار الإشراف.</string>
+    <string name="inchat_account_signout_btn">تسجيل الخروج من حساب Google</string>
+    <string name="inchat_account_xmpp_identity_title">هوية XMPP النشطة</string>
+    <string name="inchat_account_xmpp_jid">JID: %1$s</string>
+    <string name="inchat_account_xmpp_not_connected">غير متصل</string>
+    <string name="inchat_account_xmpp_status">حالة اتصال XMPP: %1$s</string>
 </resources>

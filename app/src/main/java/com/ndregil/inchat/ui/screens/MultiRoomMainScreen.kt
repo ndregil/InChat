@@ -250,7 +250,7 @@ private data class RoomActionDialogUiData(
 @Composable
 fun MultiRoomMainScreen(
     viewModel: XmppViewModel,
-    initialNavIndex: Int = 0,
+    initialNavIndex: Int = 5,
     initialAccountTab: Int = 1,
     modifier: Modifier = Modifier
 ) {
@@ -293,6 +293,7 @@ fun MultiRoomMainScreen(
     val isDirectoryLoading by viewModel.isDirectoryLoading.collectAsStateWithLifecycle()
     val whisperTarget by viewModel.whisperTargetOccupant.collectAsStateWithLifecycle()
     val replyingToMessage by viewModel.replyingToMessage.collectAsStateWithLifecycle()
+    val inputFocusTrigger by viewModel.inputFocusTrigger.collectAsStateWithLifecycle()
     val moderationHistory by viewModel.activeRoomModerationHistory.collectAsStateWithLifecycle()
     val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
     val isBackupLoading by viewModel.isBackupLoading.collectAsStateWithLifecycle()
@@ -1723,6 +1724,7 @@ fun MultiRoomMainScreen(
                                             onCallClick = { viewModel.initiateCall(it) },
                                             whisperTarget = null,
                                             replyingToMessage = replyingToMessage,
+                                            inputFocusTrigger = inputFocusTrigger,
                                             onCancelReply = { viewModel.clearReplyMessage() },
                                             onSendVoice = { audioFile, durationSeconds -> viewModel.sendVoiceMessage(audioFile, durationSeconds) },
                                             translationPreferences = translationPrefs,
@@ -2461,6 +2463,7 @@ fun MultiRoomMainScreen(
                                     onCallClick = { viewModel.initiateCall(it) },
                                     whisperTarget = null,
                                     replyingToMessage = replyingToMessage,
+                                    inputFocusTrigger = inputFocusTrigger,
                                     onCancelReply = { viewModel.clearReplyMessage() },
                                     onSendVoice = { audioFile, durationSeconds ->
                                         viewModel.sendVoiceMessage(audioFile, durationSeconds)
@@ -2664,7 +2667,12 @@ fun MultiRoomMainScreen(
                             ownOmemoFingerprint = remember(connectionStatus, currentAccount.jid) { viewModel.getOwnOmemoFingerprint() },
                             ownOmemoDeviceId = remember(connectionStatus, currentAccount.jid) { viewModel.getOwnOmemoDeviceId() },
                             onToggleAutoTrustOmemo = { viewModel.setAutoTrustOmemo(it) },
-                            onOpenStanzaDebug = { viewModel.isStanzaConsoleOpen.value = true }
+                            onOpenStanzaDebug = { viewModel.isStanzaConsoleOpen.value = true },
+                            googleAdminState = viewModel.googleAdminState.collectAsStateWithLifecycle().value,
+                            openReportCount = viewModel.jelajahReports.collectAsStateWithLifecycle().value.count { it.status == "OPEN" },
+                            bannedUserCount = viewModel.jelajahBannedUsers.collectAsStateWithLifecycle().value.size,
+                            onGoogleAdminSignedIn = { viewModel.refreshGoogleAdminState() },
+                            onGoogleAdminSignOut = { viewModel.signOutGoogleAdmin() }
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
@@ -4276,6 +4284,7 @@ fun ChatInputBar(
     onCallClick: (String) -> Unit,
     whisperTarget: RoomOccupant?,
     replyingToMessage: XmppMessage? = null,
+    inputFocusTrigger: Int = 0,
     onCancelReply: () -> Unit = {},
     onSendVoice: ((java.io.File, Int) -> Unit)? = null,
     translationPreferences: com.ndregil.inchat.data.model.TranslationPreferences = com.ndregil.inchat.data.model.TranslationPreferences(),
@@ -4300,6 +4309,14 @@ fun ChatInputBar(
 
     LaunchedEffect(replyingToMessage) {
         if (replyingToMessage != null) {
+            showEmojiKeyboard = false
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    LaunchedEffect(inputFocusTrigger) {
+        if (inputFocusTrigger > 0) {
             showEmojiKeyboard = false
             focusRequester.requestFocus()
             keyboardController?.show()

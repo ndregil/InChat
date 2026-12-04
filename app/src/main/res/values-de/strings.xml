@@ -77,4 +77,27 @@
     <string name="feed_xep0055_connect_required">Verbinde zuerst dein XMPP-Konto, um die Suche zu nutzen.</string>
     <string name="feed_xep0055_not_connected">Noch nicht mit einem XMPP-Server verbunden.</string>
     <string name="feed_xep0055_search_failed">jabber:iq:search-Suche fehlgeschlagen.</string>
+
+    <!-- InChat-Kontoeinstellungen (Admin & Moderation) -->
+    <string name="inchat_account_title">InChat-Konto</string>
+    <string name="inchat_account_subtitle">Google-Admin-Login &amp; Entdecken-Moderationsstatus</string>
+    <string name="inchat_account_header_title">InChat-Konto (Admin &amp; Moderation)</string>
+    <string name="inchat_account_header_desc">Melde dich mit einem verifizierten Admin-Google-Konto an, um die Moderation von Beiträgen, Kommentaren, Meldungen und Nutzersperren im Tab Entdecken zu aktivieren.</string>
+    <string name="inchat_account_google_section_title">Google-Login für Entdecken-Admin</string>
+    <string name="inchat_account_not_signed_in_desc">Noch mit keinem Google-Konto verbunden. Melde dich mit einem Admin-Google-Konto an, um Moderationsfunktionen freizuschalten.</string>
+    <string name="inchat_account_err_no_activity">Activity für Google Sign-In nicht verfügbar.</string>
+    <string name="inchat_account_signin_success_toast">Erfolgreich mit Google-Konto angemeldet.</string>
+    <string name="inchat_account_signing_in">Verbinde mit Google…</string>
+    <string name="inchat_account_signin_btn">Mit Google anmelden (Admin)</string>
+    <string name="inchat_account_photo_cd">Google-Profilbild</string>
+    <string name="inchat_account_google_user_fallback">Google-Nutzer</string>
+    <string name="inchat_account_verifying_admin">Entdecken-Admin-Rolle wird überprüft…</string>
+    <string name="inchat_account_admin_verified">Verifizierter Entdecken-Admin</string>
+    <string name="inchat_account_admin_stats">Moderationsschaltflächen in Entdecken sind aktiv. Offene Meldungen: %1$d • Gesperrte Nutzer: %2$d</string>
+    <string name="inchat_account_not_admin_warning">Dieses Google-Konto ist kein Entdecken-Admin. Nur verifizierte Admin-Konten können Moderationsfunktionen nutzen.</string>
+    <string name="inchat_account_signout_btn">Vom Google-Konto abmelden</string>
+    <string name="inchat_account_xmpp_identity_title">Aktive XMPP-Identität</string>
+    <string name="inchat_account_xmpp_jid">JID: %1$s</string>
+    <string name="inchat_account_xmpp_not_connected">Nicht verbunden</string>
+    <string name="inchat_account_xmpp_status">XMPP-Verbindungsstatus: %1$s</string>
 </resources>

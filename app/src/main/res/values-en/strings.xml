@@ -214,4 +214,27 @@
     <string name="feed_xep0055_connect_required">Connect your XMPP account first to use user search.</string>
     <string name="feed_xep0055_not_connected">Not connected to an XMPP server yet.</string>
     <string name="feed_xep0055_search_failed">jabber:iq:search query failed.</string>
+
+    <!-- InChat Account Settings (Admin & Moderation) -->
+    <string name="inchat_account_title">InChat Account</string>
+    <string name="inchat_account_subtitle">Google Admin login &amp; Explore moderation status</string>
+    <string name="inchat_account_header_title">InChat Account (Admin &amp; Moderation)</string>
+    <string name="inchat_account_header_desc">Sign in with a verified Admin Google account to enable post/comment moderation, reports, and user ban controls in the Explore tab.</string>
+    <string name="inchat_account_google_section_title">Google Sign-In for Explore Admin</string>
+    <string name="inchat_account_not_signed_in_desc">Not connected to a Google account yet. Sign in with an Admin Google account to unlock Explore moderation features.</string>
+    <string name="inchat_account_err_no_activity">Activity is unavailable for Google Sign-In.</string>
+    <string name="inchat_account_signin_success_toast">Signed in with Google account.</string>
+    <string name="inchat_account_signing_in">Connecting to Google…</string>
+    <string name="inchat_account_signin_btn">Sign in with Google (Admin)</string>
+    <string name="inchat_account_photo_cd">Google Profile Photo</string>
+    <string name="inchat_account_google_user_fallback">Google User</string>
+    <string name="inchat_account_verifying_admin">Verifying Explore Admin role…</string>
+    <string name="inchat_account_admin_verified">Verified Explore Admin</string>
+    <string name="inchat_account_admin_stats">Moderation buttons in Explore are active. Open reports: %1$d • Banned users: %2$d</string>
+    <string name="inchat_account_not_admin_warning">This Google account is not an Explore Admin. Only verified Admin accounts can use moderation controls.</string>
+    <string name="inchat_account_signout_btn">Sign Out from Google Account</string>
+    <string name="inchat_account_xmpp_identity_title">Active XMPP Identity</string>
+    <string name="inchat_account_xmpp_jid">JID: %1$s</string>
+    <string name="inchat_account_xmpp_not_connected">Not connected</string>
+    <string name="inchat_account_xmpp_status">XMPP connection status: %1$s</string>
 </resources>

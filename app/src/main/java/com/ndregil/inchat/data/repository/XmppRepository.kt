@@ -37,6 +37,20 @@ import com.ndregil.inchat.R
 import com.ndregil.inchat.data.network.ServiceDiscoveryManager
 import com.ndregil.inchat.data.network.XmppConnectionManager
 import com.ndregil.inchat.data.network.XmppConnectionService
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import kotlinx.coroutines.tasks.await
+import com.ndregil.inchat.data.network.FirestoreErrorHandler
+import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
+import com.ndregil.inchat.data.network.OperationType
+import com.ndregil.inchat.ui.model.FeedSource
+import com.ndregil.inchat.ui.model.GoogleAdminState
+import com.ndregil.inchat.ui.model.JelajahBannedUser
+import com.ndregil.inchat.ui.model.JelajahReport
 import com.ndregil.inchat.data.network.fcm.FcmPushManager
 import com.ndregil.inchat.data.network.fcm.PushMessagePayload
 import com.ndregil.inchat.data.network.OmemoEncryptionManager
@@ -69,6 +83,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.onStart
@@ -120,6 +135,8 @@ class XmppRepository(
 
     companion object {
         const val JELAJAH_MUC_JID = "inchat@conference.siacs.eu"
+        const val JELAJAH_OWNER_ADMIN_EMAIL = "kangndregil@gmail.com"
+        private val VALID_JID_DOC_REGEX = Regex("^[a-zA-Z0-9_.@+\\-]+$")
         private const val OMEMO_RETRY_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
         private const val MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION = 2
         private const val MAM_SYNC_TOTAL_TIMEOUT_MS = 60_000L
@@ -343,9 +360,43 @@ class XmppRepository(
 
     val roomConfigs: Flow<List<RoomConfigEntity>> = database.roomConfigDao().getAllRoomConfigs()
 
+    private val firestoreDb: FirebaseFirestore by lazy {
+        try {
+            val dbId = context.getString(com.ndregil.inchat.R.string.firestore_database_id)
+            if (dbId.isNotBlank()) FirebaseFirestore.getInstance(dbId) else FirebaseFirestore.getInstance()
+        } catch (_: Exception) {
+            FirebaseFirestore.getInstance()
+        }
+    }
+
+    private val _firestoreJelajahPosts = MutableStateFlow<List<com.ndregil.inchat.ui.model.FeedPost>>(emptyList())
+    val firestoreJelajahPosts: StateFlow<List<com.ndregil.inchat.ui.model.FeedPost>> = _firestoreJelajahPosts.asStateFlow()
+
+    private val _googleAdminState = MutableStateFlow(GoogleAdminState())
+    val googleAdminState: StateFlow<GoogleAdminState> = _googleAdminState.asStateFlow()
+
+    private val _jelajahReports = MutableStateFlow<List<JelajahReport>>(emptyList())
+    val jelajahReports: StateFlow<List<JelajahReport>> = _jelajahReports.asStateFlow()
+
+    private val _jelajahBannedUsers = MutableStateFlow<List<JelajahBannedUser>>(emptyList())
+    val jelajahBannedUsers: StateFlow<List<JelajahBannedUser>> = _jelajahBannedUsers.asStateFlow()
+
+    private val _currentUserJelajahBan = MutableStateFlow<JelajahBannedUser?>(null)
+    val currentUserJelajahBan: StateFlow<JelajahBannedUser?> = _currentUserJelajahBan.asStateFlow()
+
+    private var jelajahReportsListener: ListenerRegistration? = null
+    private var jelajahBannedListListener: ListenerRegistration? = null
+    private var currentUserBanListener: ListenerRegistration? = null
+    private val firebaseAuthListener = FirebaseAuth.AuthStateListener { auth ->
+        updateGoogleAdminState(auth.currentUser)
+    }
+
     val connectionService = XmppConnectionService(context, this, scope)
 
     init {
+        initFirestoreJelajahListener()
+        initGoogleAdminAuthObserver()
+        initCurrentUserBanObserver()
         ClientRegistryManager.attachCapabilityDao(database.clientCapabilityDao(), scope)
         smackAvatarManager.mucDomainResolver = { bare ->
             val clean = bare.trim().lowercase()
@@ -3351,11 +3402,11 @@ class XmppRepository(
     private suspend fun runMamSyncPass(canonicalJid: String, limit: Int) {
         val (isGroup, mucSource) = detectMucJidWithSource(canonicalJid)
         val joinHistoryCount = if (isGroup) smackMucManager.getJoinHistoryCount(canonicalJid) else 0
-        val mamSupported = if (isGroup) smackMucManager.isMucMamSupported(canonicalJid) else true
-        if (isGroup && !mamSupported) {
+        val mamSupported = if (isGroup) smackMucManager.isMucMamSupported(canonicalJid) else smackMucManager.isPersonalMamSupported()
+        if (!mamSupported) {
             Log.i(
                 "XmppRepository",
-                "[RoomHistorySummary] room=$canonicalJid isMuc=true (source=$mucSource) mamSupported=false joinHistory=$joinHistoryCount mamFetched=0 mamInserted=0 skippedReason=MAM_NOT_SUPPORTED"
+                "[RoomHistorySummary] room=$canonicalJid isMuc=$isGroup (source=$mucSource) mamSupported=false joinHistory=$joinHistoryCount mamFetched=0 mamInserted=0 skippedReason=MAM_NOT_SUPPORTED"
             )
             return
         }
@@ -3529,6 +3580,11 @@ class XmppRepository(
         val cutoffTimestamp = (System.currentTimeMillis() - OMEMO_RETRY_WINDOW_MS).coerceAtLeast(0L)
         val earliestTimestamp = database.messageDao().getEarliestMessageTimestamp(canonicalJid) ?: 0L
         val (isGroup, mucSource) = detectMucJidWithSource(canonicalJid)
+        val mamSupported = if (isGroup) smackMucManager.isMucMamSupported(canonicalJid) else smackMucManager.isPersonalMamSupported()
+        if (!mamSupported) {
+            Log.i("XmppRepository", "Skipping older MAM Sync for $canonicalJid: MAM not supported")
+            return 0
+        }
         Log.i(
             "XmppRepository",
             "Starting older MAM Sync for $canonicalJid (isMuc=$isGroup source=$mucSource) before ${java.util.Date(earliestTimestamp)} (limit=$limit)"
@@ -5779,64 +5835,389 @@ class XmppRepository(
         }
     }
 
+    private fun initGoogleAdminAuthObserver() {
+        try {
+            val auth = FirebaseAuth.getInstance()
+            auth.addAuthStateListener(firebaseAuthListener)
+            updateGoogleAdminState(auth.currentUser)
+        } catch (e: Exception) {
+            Log.w("XmppRepository", "Failed to initialize Google Admin auth listener: ${e.message}")
+        }
+    }
+
+    private fun initCurrentUserBanObserver() {
+        scope.launch {
+            currentAccount
+                .map { normalizeBanJid(it.jid) }
+                .distinctUntilChanged()
+                .collect { cleanJid ->
+                    currentUserBanListener?.remove()
+                    currentUserBanListener = null
+                    if (cleanJid.length < 3 || !cleanJid.matches(VALID_JID_DOC_REGEX)) {
+                        _currentUserJelajahBan.value = null
+                    } else {
+                        try {
+                            currentUserBanListener = firestoreDb.collection("jelajah_banned")
+                                .document(cleanJid)
+                                .addSnapshotListener { doc, error ->
+                                    if (error != null) {
+                                        FirestoreErrorHandler.handleFirestoreError(
+                                            error,
+                                            OperationType.GET,
+                                            "jelajah_banned/$cleanJid"
+                                        )
+                                        return@addSnapshotListener
+                                    }
+                                    if (doc != null && doc.exists()) {
+                                        _currentUserJelajahBan.value = JelajahBannedUser(
+                                            jid = doc.getString("jid") ?: doc.id,
+                                            reason = doc.getString("reason") ?: "",
+                                            bannedByUid = doc.getString("bannedByUid") ?: "",
+                                            bannedByEmail = doc.getString("bannedByEmail"),
+                                            bannedAtMs = doc.getTimestamp("bannedAt")?.toDate()?.time ?: 0L
+                                        )
+                                    } else {
+                                        _currentUserJelajahBan.value = null
+                                    }
+                                }
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "Failed to observe ban status for $cleanJid: ${e.message}")
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun updateGoogleAdminState(user: FirebaseUser?) {
+        if (user == null) {
+            detachAdminModerationListeners()
+            _jelajahReports.value = emptyList()
+            _jelajahBannedUsers.value = emptyList()
+            _googleAdminState.value = GoogleAdminState()
+            return
+        }
+
+        val isOwnerEmail = user.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
+        _googleAdminState.value = GoogleAdminState(
+            isSignedIn = true,
+            uid = user.uid,
+            email = user.email,
+            displayName = user.displayName,
+            photoUrl = user.photoUrl?.toString(),
+            isEmailVerified = user.isEmailVerified,
+            isAdmin = isOwnerEmail,
+            isCheckingAdminRole = !isOwnerEmail
+        )
+
+        if (isOwnerEmail) {
+            attachAdminModerationListeners()
+            return
+        }
+
+        val uid = user.uid
+        scope.launch(Dispatchers.IO) {
+            val isRegistryAdmin = try {
+                val doc = firestoreDb.collection("jelajah_admins").document(uid).get().await()
+                doc.exists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "jelajah_admins/$uid")
+                false
+            }
+            val stillSameUser = runCatching { FirebaseAuth.getInstance().currentUser?.uid == uid }.getOrDefault(false)
+            if (!stillSameUser) return@launch
+            _googleAdminState.value = _googleAdminState.value.copy(
+                isAdmin = isRegistryAdmin,
+                isCheckingAdminRole = false
+            )
+            if (isRegistryAdmin) {
+                attachAdminModerationListeners()
+            } else {
+                detachAdminModerationListeners()
+                _jelajahReports.value = emptyList()
+                _jelajahBannedUsers.value = emptyList()
+            }
+        }
+    }
+
+    suspend fun refreshGoogleAdminState() {
+        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        if (user != null) {
+            try {
+                user.reload().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Firebase user reload warning: ${e.message}")
+            }
+        }
+        updateGoogleAdminState(runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull())
+    }
+
+    suspend fun signOutGoogleAdmin(context: android.content.Context) {
+        detachAdminModerationListeners()
+        _jelajahReports.value = emptyList()
+        _jelajahBannedUsers.value = emptyList()
+        _googleAdminState.value = GoogleAdminState()
+        GoogleAdminAuthHelper.signOutGoogle(context)
+    }
+
+    private fun attachAdminModerationListeners() {
+        if (!_googleAdminState.value.isAdmin) return
+        if (jelajahReportsListener == null) {
+            try {
+                jelajahReportsListener = firestoreDb.collection("jelajah_reports")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(100)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            FirestoreErrorHandler.handleFirestoreError(
+                                error,
+                                OperationType.LIST,
+                                "jelajah_reports"
+                            )
+                            return@addSnapshotListener
+                        }
+                        if (snapshot != null) {
+                            _jelajahReports.value = snapshot.documents.mapNotNull { doc ->
+                                try {
+                                    JelajahReport(
+                                        id = doc.id,
+                                        postId = doc.getString("postId") ?: "",
+                                        commentId = doc.getString("commentId"),
+                                        postAuthorJid = doc.getString("postAuthorJid") ?: "",
+                                        postAuthorName = doc.getString("postAuthorName") ?: "",
+                                        postSnippet = doc.getString("postSnippet") ?: "",
+                                        reporterJid = doc.getString("reporterJid") ?: "",
+                                        reason = doc.getString("reason") ?: "",
+                                        status = doc.getString("status") ?: "OPEN",
+                                        createdAtMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L,
+                                        resolvedByUid = doc.getString("resolvedByUid")
+                                    )
+                                } catch (_: Exception) { null }
+                            }
+                        }
+                    }
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Failed to attach jelajah_reports listener: ${e.message}")
+            }
+        }
+
+        if (jelajahBannedListListener == null) {
+            try {
+                jelajahBannedListListener = firestoreDb.collection("jelajah_banned")
+                    .orderBy("bannedAt", Query.Direction.DESCENDING)
+                    .limit(200)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            FirestoreErrorHandler.handleFirestoreError(
+                                error,
+                                OperationType.LIST,
+                                "jelajah_banned"
+                            )
+                            return@addSnapshotListener
+                        }
+                        if (snapshot != null) {
+                            _jelajahBannedUsers.value = snapshot.documents.mapNotNull { doc ->
+                                try {
+                                    JelajahBannedUser(
+                                        jid = doc.getString("jid") ?: doc.id,
+                                        reason = doc.getString("reason") ?: "",
+                                        bannedByUid = doc.getString("bannedByUid") ?: "",
+                                        bannedByEmail = doc.getString("bannedByEmail"),
+                                        bannedAtMs = doc.getTimestamp("bannedAt")?.toDate()?.time ?: 0L
+                                    )
+                                } catch (_: Exception) { null }
+                            }
+                        }
+                    }
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Failed to attach jelajah_banned listener: ${e.message}")
+            }
+        }
+    }
+
+    private fun detachAdminModerationListeners() {
+        jelajahReportsListener?.remove()
+        jelajahReportsListener = null
+        jelajahBannedListListener?.remove()
+        jelajahBannedListListener = null
+    }
+
+    private fun normalizeBanJid(rawJid: String): String {
+        return rawJid.trim().substringBefore("/").lowercase()
+    }
+
+    private fun initFirestoreJelajahListener() {
+        try {
+            firestoreDb.collection("jelajah_posts")
+                .orderBy("timestamp", Query.Direction.DESCENDING)
+                .limit(100)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        FirestoreErrorHandler.handleFirestoreError(error, OperationType.LIST, "jelajah_posts")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot != null) {
+                        val posts = snapshot.documents.mapNotNull { doc ->
+                            try {
+                                val id = doc.id
+                                val authorJid = doc.getString("authorJid") ?: ""
+                                val authorName = doc.getString("authorName") ?: ""
+                                val authorUid = doc.getString("authorUid")
+                                val text = doc.getString("text") ?: ""
+                                val mediaUrl = doc.getString("mediaUrl")
+                                val mediaTypeStr = doc.getString("mediaType") ?: "TEXT"
+                                val timestamp = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                                val likes = (doc.get("likes") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                                val commentsRaw = (doc.get("comments") as? List<*>)
+                                    ?.mapNotNull { it as? Map<*, *> } ?: emptyList()
+
+                                val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+
+                                val comments = commentsRaw.mapNotNull { cMap ->
+                                    try {
+                                        val commentLikes = (cMap["likes"] as? List<*>)
+                                            ?.filterIsInstance<String>() ?: emptyList()
+                                        val cMediaTypeStr = (cMap["mediaType"] as? String) ?: "TEXT"
+                                        com.ndregil.inchat.ui.model.FeedComment(
+                                            id = cMap["id"] as? String ?: java.util.UUID.randomUUID().toString(),
+                                            authorJid = cMap["authorJid"] as? String ?: "",
+                                            authorName = cMap["authorName"] as? String ?: "",
+                                            text = cMap["text"] as? String ?: "",
+                                            timestamp = (cMap["timestamp"] as? Number)?.toLong() ?: System.currentTimeMillis(),
+                                            mediaUrl = cMap["mediaUrl"] as? String,
+                                            mediaType = when (cMediaTypeStr.uppercase()) {
+                                                "IMAGE" -> com.ndregil.inchat.ui.model.FeedMediaType.IMAGE
+                                                "VIDEO" -> com.ndregil.inchat.ui.model.FeedMediaType.VIDEO
+                                                "FILE" -> com.ndregil.inchat.ui.model.FeedMediaType.FILE
+                                                else -> com.ndregil.inchat.ui.model.FeedMediaType.TEXT
+                                            },
+                                            fileName = cMap["fileName"] as? String,
+                                            fileMimeType = cMap["fileMimeType"] as? String,
+                                            likesCount = commentLikes.size,
+                                            isLiked = myJid.isNotBlank() && commentLikes.contains(myJid),
+                                            parentCommentId = cMap["parentCommentId"] as? String,
+                                            replyToAuthorName = cMap["replyToNickname"] as? String,
+                                            senderNickname = cMap["senderNickname"] as? String ?: (cMap["authorName"] as? String)
+                                        )
+                                    } catch (_: Exception) { null }
+                                }
+
+                                val avatarBytes = smackAvatarManager.getAvatar(authorJid)
+
+                                com.ndregil.inchat.ui.model.FeedPost(
+                                    id = id,
+                                    authorJid = authorJid,
+                                    authorName = authorName,
+                                    authorAvatar = avatarBytes,
+                                    text = text,
+                                    mediaUrl = mediaUrl,
+                                    mediaType = when (mediaTypeStr.uppercase()) {
+                                        "IMAGE" -> com.ndregil.inchat.ui.model.FeedMediaType.IMAGE
+                                        "VIDEO" -> com.ndregil.inchat.ui.model.FeedMediaType.VIDEO
+                                        "FILE" -> com.ndregil.inchat.ui.model.FeedMediaType.FILE
+                                        else -> com.ndregil.inchat.ui.model.FeedMediaType.TEXT
+                                    },
+                                    source = FeedSource.PUBSUB,
+                                    timestamp = timestamp,
+                                    likesCount = likes.size,
+                                    isLiked = myJid.isNotBlank() && likes.contains(myJid),
+                                    comments = comments,
+                                    authorUid = authorUid
+                                )
+                            } catch (_: Exception) { null }
+                        }
+                        _firestoreJelajahPosts.value = posts
+                    }
+                }
+        } catch (e: Exception) {
+            Log.w("XmppRepository", "Failed to initialize Firestore jelajah listener: ${e.message}")
+        }
+    }
+
     suspend fun publishJelajahMucPost(
         text: String,
         mediaUri: android.net.Uri? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         _isPublishingExplorePost.value = true
+        val postId = java.util.UUID.randomUUID().toString()
         try {
-            if (!smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
-                return@withContext Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
-            }
-
-            ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = false)
-            if (!smackMucManager.isRoomJoined(JELAJAH_MUC_JID)) {
+            val activeBan = _currentUserJelajahBan.value
+            if (activeBan != null && !_googleAdminState.value.isAdmin) {
                 return@withContext Result.failure(
-                    IllegalStateException(_exploreFeedStatus.value ?: "Feed Jelajah belum siap. Pastikan koneksi terhubung.")
+                    Exception("Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }}).")
                 )
             }
+            val account = currentAccount.value
+            val rawJid = account.jid.ifBlank {
+                if (account.username.isNotBlank() && account.domain.isNotBlank()) "${account.username}@${account.domain}" else ""
+            }
+            val myJid = rawJid.trim().substringBefore("/").lowercase()
+            if (myJid.isBlank()) {
+                return@withContext Result.failure(
+                    Exception("Hubungkan akun XMPP Anda terlebih dahulu sebelum memposting ke Jelajah.")
+                )
+            }
+            val myName = account.nickname.ifBlank {
+                account.username.ifBlank { myJid.substringBefore("@").ifBlank { "InChatUser" } }
+            }.take(128)
 
-            val roomCfg = database.roomConfigDao().getRoomConfigSync(JELAJAH_MUC_JID)
-            val roomEntity = database.roomDao().getRoomByJid(JELAJAH_MUC_JID)
-            val myNick = roomCfg?.nickname?.takeIf { it.isNotBlank() }
-                ?: roomEntity?.myNickname?.takeIf { it.isNotBlank() }
-                ?: currentAccount.value.nickname.ifBlank {
-                    currentAccount.value.username.ifBlank {
-                        currentAccount.value.jid.substringBefore("@").ifBlank { "InChatUser" }
+            var uploadedUrl: String? = null
+            var mediaTypeStr = "TEXT"
+            if (mediaUri != null) {
+                try {
+                    val conn = smackConnectionManager.getRawConnection()
+                    if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
+                        val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
+                        val uploadRes = smackFileUploadManager.uploadFileDetailed(
+                            connection = conn,
+                            uri = mediaUri,
+                            fileName = meta.fileName,
+                            fileSize = meta.fileSize,
+                            mimeType = meta.mimeType
+                        )
+                        val uploaded = uploadRes.getOrNull()
+                        if (uploaded != null) {
+                            uploadedUrl = uploaded.url
+                            mediaTypeStr = when {
+                                uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
+                                uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
+                                else -> "FILE"
+                            }
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("XmppRepository", "Upload media for Firestore jelajah post failed: ${e.message}")
                 }
-
-            val outcome = if (mediaUri != null) {
-                val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
-                sendFile(
-                    roomJid = JELAJAH_MUC_JID,
-                    uri = mediaUri,
-                    fileName = meta.fileName,
-                    fileSize = meta.fileSize,
-                    mimeType = meta.mimeType,
-                    myNickname = myNick,
-                    description = text.trim()
-                )
-            } else {
-                sendMessage(
-                    roomJid = JELAJAH_MUC_JID,
-                    text = text.trim(),
-                    myNickname = myNick
-                )
             }
 
-            when (outcome) {
-                is SendMessageOutcome.Sent -> {
-                    _exploreFeedStatus.value = null
-                    Result.success(Unit)
-                }
-                is SendMessageOutcome.Failed -> Result.failure(IllegalStateException(outcome.reason))
-                is SendMessageOutcome.OmemoUnsupported -> Result.failure(IllegalStateException(outcome.reason))
-                is SendMessageOutcome.OmemoUndecidedDevices -> Result.failure(IllegalStateException(outcome.reason))
+            val firebaseUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+            val postMap = hashMapOf<String, Any?>(
+                "id" to postId,
+                "authorJid" to myJid,
+                "authorName" to myName,
+                "text" to text.trim().take(5000),
+                "mediaUrl" to uploadedUrl,
+                "mediaType" to mediaTypeStr,
+                "timestamp" to System.currentTimeMillis(),
+                "likes" to emptyList<String>(),
+                "comments" to emptyList<Map<String, Any>>()
+            )
+            if (!firebaseUid.isNullOrBlank()) {
+                postMap["authorUid"] = firebaseUid
             }
+
+            firestoreDb.collection("jelajah_posts").document(postId).set(postMap).await()
+            _exploreFeedStatus.value = null
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("XmppRepository", "publishJelajahMucPost failed: ${e.message}")
-            Result.failure(e)
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "jelajah_posts/$postId"))
         } finally {
             _isPublishingExplorePost.value = false
         }
@@ -5845,6 +6226,24 @@ class XmppRepository(
     fun toggleLikeFeedPost(post: com.ndregil.inchat.ui.model.FeedPost) {
         scope.launch(Dispatchers.IO) {
             val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+            val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
+            if (isFirestorePost) {
+                if (myJid.isBlank()) return@launch
+                try {
+                    val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
+                    firestoreDb.runTransaction { transaction ->
+                        val snapshot = transaction.get(docRef)
+                        val likes = (snapshot.get("likes") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                        val newLikes = if (likes.contains(myJid)) likes - myJid else likes + myJid
+                        transaction.update(docRef, "likes", newLikes)
+                    }.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "jelajah_posts/${post.id}")
+                }
+                return@launch
+            }
             val currentMap = _feedInteractions.value.toMutableMap()
             val existing = currentMap[post.id] ?: com.ndregil.inchat.data.network.FeedEngagement()
             val newLiked = !existing.isLiked
@@ -5894,6 +6293,115 @@ class XmppRepository(
     ) {
         val cleanText = text.trim()
         if (cleanText.isBlank() && mediaUri == null) return
+
+        val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
+        if (isFirestorePost) {
+            scope.launch(Dispatchers.IO) {
+                _isSendingFeedComment.value = true
+                _feedCommentError.value = null
+                try {
+                    val activeBan = _currentUserJelajahBan.value
+                    if (activeBan != null && !_googleAdminState.value.isAdmin) {
+                        _feedCommentError.value = "Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }})."
+                        return@launch
+                    }
+                    val account = currentAccount.value
+                    val rawJid = account.jid.ifBlank {
+                        if (account.username.isNotBlank() && account.domain.isNotBlank()) "${account.username}@${account.domain}" else ""
+                    }
+                    val myJid = rawJid.trim().substringBefore("/").lowercase()
+                    if (myJid.isBlank()) {
+                        _feedCommentError.value = "Hubungkan akun XMPP terlebih dahulu untuk mengirim komentar."
+                        return@launch
+                    }
+                    val myName = account.nickname.ifBlank {
+                        account.username.ifBlank { myJid.substringBefore("@").ifBlank { "InChatUser" } }
+                    }.take(128)
+
+                    var commentMediaUrl: String? = null
+                    var commentMediaTypeStr = "TEXT"
+                    var commentFileName: String? = null
+                    var commentMime: String? = null
+
+                    if (mediaUri != null) {
+                        try {
+                            val conn = smackConnectionManager.getRawConnection()
+                            if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
+                                val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
+                                val uploadRes = smackFileUploadManager.uploadFileDetailed(
+                                    connection = conn,
+                                    uri = mediaUri,
+                                    fileName = meta.fileName,
+                                    fileSize = meta.fileSize,
+                                    mimeType = meta.mimeType
+                                )
+                                val uploaded = uploadRes.getOrNull()
+                                if (uploaded != null) {
+                                    commentMediaUrl = uploaded.url
+                                    commentFileName = uploaded.fileName
+                                    commentMime = uploaded.mimeType
+                                    commentMediaTypeStr = when {
+                                        uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
+                                        uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
+                                        else -> "FILE"
+                                    }
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "Upload comment media failed: ${e.message}")
+                        }
+                    }
+
+                    val targetNick = replyToTargetNick?.takeIf { it.isNotBlank() } ?: replyToAuthorName
+                    val formattedText = if (!targetNick.isNullOrBlank()) {
+                        "@$targetNick $cleanText"
+                    } else {
+                        cleanText
+                    }
+
+                    val commentId = java.util.UUID.randomUUID().toString()
+                    val commentMap = mutableMapOf<String, Any>(
+                        "id" to commentId,
+                        "authorJid" to myJid,
+                        "authorName" to myName,
+                        "senderNickname" to myName,
+                        "text" to formattedText,
+                        "timestamp" to System.currentTimeMillis(),
+                        "likes" to emptyList<String>()
+                    )
+                    if (!targetNick.isNullOrBlank()) {
+                        commentMap["replyToNickname"] = targetNick
+                    }
+                    if (!parentCommentId.isNullOrBlank()) {
+                        commentMap["parentCommentId"] = parentCommentId
+                    }
+                    if (!commentMediaUrl.isNullOrBlank()) {
+                        commentMap["mediaUrl"] = commentMediaUrl
+                        commentMap["mediaType"] = commentMediaTypeStr
+                        commentFileName?.let { commentMap["fileName"] = it }
+                        commentMime?.let { commentMap["fileMimeType"] = it }
+                    }
+
+                    val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
+                    firestoreDb.runTransaction { transaction ->
+                        val snapshot = transaction.get(docRef)
+                        val comments = (snapshot.get("comments") as? List<*>)
+                            ?.mapNotNull { it as? Map<*, *> } ?: emptyList()
+                        transaction.update(docRef, "comments", comments + commentMap)
+                    }.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val mapped = FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "jelajah_posts/${post.id}")
+                    _feedCommentError.value = mapped.message ?: "Gagal mengirim komentar"
+                } finally {
+                    _isSendingFeedComment.value = false
+                }
+            }
+            return
+        }
 
         val targetRoomJid = post.roomJid?.trim()?.takeIf { it.isNotBlank() }
         if (targetRoomJid != null) {
@@ -6104,6 +6612,37 @@ class XmppRepository(
     ) {
         scope.launch(Dispatchers.IO) {
             val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+            val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
+            if (isFirestorePost) {
+                if (myJid.isBlank()) return@launch
+                try {
+                    val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
+                    firestoreDb.runTransaction { transaction ->
+                        val snapshot = transaction.get(docRef)
+                        val comments = (snapshot.get("comments") as? List<*>)
+                            ?.mapNotNull { it as? Map<*, *> } ?: emptyList()
+                        val updatedComments = comments.map { cMap ->
+                            if (cMap["id"] == comment.id) {
+                                val currentLikes = (cMap["likes"] as? List<*>)
+                                    ?.filterIsInstance<String>() ?: emptyList()
+                                val newLikes = if (currentLikes.contains(myJid)) currentLikes - myJid else currentLikes + myJid
+                                val mutableCMap = cMap.toMutableMap()
+                                mutableCMap["likes"] = newLikes
+                                mutableCMap
+                            } else {
+                                cMap
+                            }
+                        }
+                        transaction.update(docRef, "comments", updatedComments)
+                    }.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "jelajah_posts/${post.id}")
+                }
+                return@launch
+            }
+
             val currentMap = _feedInteractions.value.toMutableMap()
             val existing = currentMap[post.id] ?: com.ndregil.inchat.data.network.FeedEngagement()
             val targetComment = existing.comments.find { it.id == comment.id } ?: comment
@@ -6162,6 +6701,162 @@ class XmppRepository(
             currentMap[postId] = existing.copy(sharesCount = existing.sharesCount + 1)
             _feedInteractions.value = currentMap
             pubSubFeedManager.saveInteractions(myJid, currentMap)
+        }
+    }
+
+    suspend fun deleteJelajahPost(postId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            firestoreDb.collection("jelajah_posts").document(postId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "jelajah_posts/$postId"))
+        }
+    }
+
+    suspend fun deleteJelajahComment(postId: String, commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val docRef = firestoreDb.collection("jelajah_posts").document(postId)
+            firestoreDb.runTransaction { transaction ->
+                val snapshot = transaction.get(docRef)
+                val comments = (snapshot.get("comments") as? List<*>)
+                    ?.mapNotNull { it as? Map<*, *> } ?: emptyList()
+                val updated = comments.filterNot { (it["id"] as? String) == commentId }
+                transaction.update(docRef, "comments", updated)
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "jelajah_posts/$postId"))
+        }
+    }
+
+    suspend fun banJelajahUser(targetJid: String, reason: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val banId = normalizeBanJid(targetJid)
+        if (banId.length < 3 || !banId.matches(VALID_JID_DOC_REGEX)) {
+            return@withContext Result.failure(Exception("JID pengguna tidak valid untuk diblokir."))
+        }
+        val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+            ?: return@withContext Result.failure(Exception("Silakan masuk dengan akun Google Admin terlebih dahulu."))
+        if (!_googleAdminState.value.isAdmin) {
+            return@withContext Result.failure(Exception("Hanya Admin Jelajah terverifikasi yang dapat memblokir pengguna."))
+        }
+        try {
+            val data = hashMapOf<String, Any?>(
+                "jid" to banId,
+                "reason" to reason.trim().ifBlank { "Melanggar aturan komunitas Jelajah" }.take(500),
+                "bannedByUid" to currentUser.uid,
+                "bannedByEmail" to currentUser.email,
+                "bannedAt" to FieldValue.serverTimestamp()
+            )
+            firestoreDb.collection("jelajah_banned").document(banId).set(data).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "jelajah_banned/$banId"))
+        }
+    }
+
+    suspend fun unbanJelajahUser(targetJid: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val banId = normalizeBanJid(targetJid)
+        if (banId.length < 3 || !banId.matches(VALID_JID_DOC_REGEX)) {
+            return@withContext Result.failure(Exception("JID pengguna tidak valid."))
+        }
+        if (!_googleAdminState.value.isAdmin) {
+            return@withContext Result.failure(Exception("Hanya Admin Jelajah terverifikasi yang dapat membuka blokir."))
+        }
+        try {
+            firestoreDb.collection("jelajah_banned").document(banId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "jelajah_banned/$banId"))
+        }
+    }
+
+    suspend fun reportJelajahContent(
+        post: com.ndregil.inchat.ui.model.FeedPost,
+        reason: String,
+        comment: com.ndregil.inchat.ui.model.FeedComment? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val myJid = normalizeBanJid(currentAccount.value.jid)
+        if (myJid.isBlank()) {
+            return@withContext Result.failure(Exception("Hubungkan akun XMPP terlebih dahulu untuk mengirim laporan."))
+        }
+        val cleanReason = reason.trim()
+        if (cleanReason.length < 3) {
+            return@withContext Result.failure(Exception("Alasan laporan minimal 3 karakter."))
+        }
+        val reportId = java.util.UUID.randomUUID().toString()
+        try {
+            val targetAuthorJid = normalizeBanJid(comment?.authorJid ?: post.authorJid).ifBlank { "unknown" }
+            val targetAuthorName = (comment?.authorName ?: post.authorName).ifBlank { "Pengguna" }.take(128)
+            val snippet = (comment?.text ?: post.text).ifBlank {
+                comment?.fileName ?: post.fileName ?: "[Media]"
+            }.take(500)
+            val reportMap = hashMapOf<String, Any>(
+                "postId" to post.id,
+                "postAuthorJid" to targetAuthorJid,
+                "postAuthorName" to targetAuthorName,
+                "postSnippet" to snippet,
+                "reporterJid" to myJid,
+                "reason" to cleanReason.take(500),
+                "status" to "OPEN",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (comment != null && comment.id.isNotBlank()) {
+                reportMap["commentId"] = comment.id.take(128)
+            }
+            firestoreDb.collection("jelajah_reports").document(reportId).set(reportMap).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "jelajah_reports/$reportId"))
+        }
+    }
+
+    suspend fun updateJelajahReportStatus(reportId: String, newStatus: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        if (currentUser == null || !_googleAdminState.value.isAdmin) {
+            return@withContext Result.failure(Exception("Hanya Admin Jelajah terverifikasi yang dapat memperbarui laporan."))
+        }
+        val statusUpper = newStatus.trim().uppercase()
+        if (statusUpper !in setOf("OPEN", "RESOLVED", "DISMISSED")) {
+            return@withContext Result.failure(Exception("Status laporan tidak valid."))
+        }
+        try {
+            firestoreDb.collection("jelajah_reports").document(reportId)
+                .update(
+                    mapOf(
+                        "status" to statusUpper,
+                        "resolvedByUid" to currentUser.uid
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "jelajah_reports/$reportId"))
+        }
+    }
+
+    suspend fun deleteJelajahReport(reportId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!_googleAdminState.value.isAdmin) {
+            return@withContext Result.failure(Exception("Hanya Admin Jelajah terverifikasi yang dapat menghapus laporan."))
+        }
+        try {
+            firestoreDb.collection("jelajah_reports").document(reportId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "jelajah_reports/$reportId"))
         }
     }
 

@@ -1082,6 +1082,29 @@ interface AppStrings {
     val feedReplyBtn: String get() = "Balas"
     val feedReplyingToPrefix: String get() = "Membalas"
     val feedReplyToPlaceholderPrefix: String get() = "Balas"
+
+    // InChat Account Settings (Admin & Moderation)
+    val inchatAccountTitle: String get() = "Akun InChat"
+    val inchatAccountSubtitle: String get() = "Login Google Admin & status moderasi Jelajah"
+    val inchatAccountHeaderTitle: String get() = "Akun InChat (Admin & Moderasi)"
+    val inchatAccountHeaderDesc: String get() = "Login dengan akun Google Admin terverifikasi untuk mengaktifkan tombol moderasi postingan, komentar, laporan, dan blokir pengguna di tab Jelajah."
+    val inchatAccountGoogleSectionTitle: String get() = "Login Google untuk Admin Jelajah"
+    val inchatAccountNotSignedInDesc: String get() = "Belum terhubung ke akun Google. Masuk dengan akun Google Admin untuk membuka fitur moderasi Jelajah."
+    val inchatAccountErrNoActivity: String get() = "Activity tidak tersedia untuk Google Sign-In."
+    val inchatAccountSignInSuccessToast: String get() = "Berhasil masuk dengan akun Google."
+    val inchatAccountSigningIn: String get() = "Menghubungkan ke Google…"
+    val inchatAccountSignInBtn: String get() = "Masuk dengan Google (Admin)"
+    val inchatAccountPhotoCd: String get() = "Foto Profil Google"
+    val inchatAccountGoogleUserFallback: String get() = "Pengguna Google"
+    val inchatAccountVerifyingAdmin: String get() = "Memverifikasi peran Admin Jelajah…"
+    val inchatAccountAdminVerified: String get() = "Admin Jelajah Terverifikasi"
+    val inchatAccountAdminStatsFormat: String get() = "Tombol moderasi di menu Jelajah sudah aktif. Laporan terbuka: %1\$d • Pengguna diblokir: %2\$d"
+    val inchatAccountNotAdminWarning: String get() = "Akun Google ini bukan Admin Jelajah. Hanya akun Admin terverifikasi yang dapat menggunakan tombol moderasi."
+    val inchatAccountSignOutBtn: String get() = "Keluar dari Akun Google"
+    val inchatAccountXmppIdentityTitle: String get() = "Identitas XMPP Aktif"
+    val inchatAccountXmppJidFormat: String get() = "JID: %1\$s"
+    val inchatAccountXmppNotConnected: String get() = "Belum terhubung"
+    val inchatAccountXmppStatusFormat: String get() = "Status koneksi XMPP: %1\$s"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

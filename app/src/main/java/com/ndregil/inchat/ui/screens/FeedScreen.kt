@@ -57,7 +57,9 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
@@ -68,10 +70,13 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonSearch
@@ -82,6 +87,8 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -201,6 +208,15 @@ fun FeedScreen(
     val followedFeedJids by viewModel.followedFeedJids.collectAsStateWithLifecycle()
     val isAddingContact by viewModel.isAddingContact.collectAsStateWithLifecycle()
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
+    val googleAdminState by viewModel.googleAdminState.collectAsStateWithLifecycle()
+    val jelajahReports by viewModel.jelajahReports.collectAsStateWithLifecycle()
+    val jelajahBannedUsers by viewModel.jelajahBannedUsers.collectAsStateWithLifecycle()
+    val currentUserJelajahBan by viewModel.currentUserJelajahBan.collectAsStateWithLifecycle()
+    val moderationFeedback by viewModel.moderationFeedback.collectAsStateWithLifecycle()
+
+    val openReportCount = remember(jelajahReports) { jelajahReports.count { it.status == "OPEN" } }
+    val bannedJidSet = remember(jelajahBannedUsers) { jelajahBannedUsers.map { it.jid.lowercase() }.toSet() }
+    val isBannedFromJelajah = currentUserJelajahBan != null && !googleAdminState.isAdmin
 
     val myJid = currentAccount.jid.trim().substringBefore("/").lowercase()
     val myNick = currentAccount.nickname.ifBlank {
@@ -235,6 +251,12 @@ fun FeedScreen(
     var activeCommentVideoSource by remember { mutableStateOf<Pair<String, String>?>(null) }
     var activeFullscreenImageUrl by remember { mutableStateOf<String?>(null) }
 
+    var showModerationPanel by remember { mutableStateOf(false) }
+    var banDialogTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // jid to defaultReason
+    var reportDialogTarget by remember { mutableStateOf<Pair<FeedPost, FeedComment?>?>(null) }
+    var adminDeleteConfirmPostId by remember { mutableStateOf<String?>(null) }
+    var adminDeleteConfirmComment by remember { mutableStateOf<Pair<String, String>?>(null) } // postId to commentId
+
     LaunchedEffect(Unit) {
         viewModel.refreshFeed()
     }
@@ -268,6 +290,14 @@ fun FeedScreen(
         if (!err.isNullOrBlank()) {
             Toast.makeText(context, err, Toast.LENGTH_LONG).show()
             viewModel.clearAddContactError()
+        }
+    }
+
+    LaunchedEffect(moderationFeedback) {
+        val msg = moderationFeedback
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.clearModerationFeedback()
         }
     }
 
@@ -434,7 +464,8 @@ fun FeedScreen(
         activeCommentPost != null ||
         activeVideoPlayerPost != null ||
         activeCommentVideoSource != null ||
-        activeFullscreenImageUrl != null
+        activeFullscreenImageUrl != null ||
+        showModerationPanel
 
     LaunchedEffect(hasFeedOverlayOpen) {
         onOverlayOpenChanged(hasFeedOverlayOpen)
@@ -445,6 +476,7 @@ fun FeedScreen(
             activeFullscreenImageUrl != null -> activeFullscreenImageUrl = null
             activeCommentVideoSource != null -> activeCommentVideoSource = null
             activeVideoPlayerPost != null -> activeVideoPlayerPost = null
+            showModerationPanel -> showModerationPanel = false
             activeCommentPost != null && !isSendingComment -> {
                 activeCommentPostId = null
                 pendingCommentAttachment = null
@@ -497,15 +529,35 @@ fun FeedScreen(
                                 .padding(horizontal = 4.dp)
                         )
 
-                        val isHeaderBusy = if (selectedTab == 2) {
-                            xep0055State.isDiscoveringServices || xep0055State.isSearching
-                        } else {
-                            isRefreshing
+                        if (selectedTab == 1 && googleAdminState.isAdmin) {
+                            IconButton(
+                                onClick = { showModerationPanel = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("btn_jelajah_moderation_panel")
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (openReportCount > 0) {
+                                            Badge {
+                                                Text(openReportCount.coerceAtMost(99).toString())
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AdminPanelSettings,
+                                        contentDescription = "Moderasi Jelajah",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
+
+                        val isHeaderBusy = isRefreshing
                         IconButton(
                             onClick = {
                                 when (selectedTab) {
-                                    2 -> viewModel.discoverXep0055Services()
                                     1 -> viewModel.refreshJelajahMuc()
                                     else -> viewModel.refreshFeed()
                                 }
@@ -523,7 +575,7 @@ fun FeedScreen(
                         }
                     }
 
-                    // Compact 3-tab Icon Row below "InChat Feed"
+                    // Compact 2-tab Icon Row (Beranda & Jelajah)
                     TabRow(
                         selectedTabIndex = selectedTab,
                         containerColor = Color.Transparent,
@@ -547,16 +599,9 @@ fun FeedScreen(
                             label = strings.feedTabJelajah,
                             testTag = "tab_feed_jelajah"
                         )
-                        FeedIconTab(
-                            selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
-                            icon = Icons.Default.PersonSearch,
-                            label = strings.feedTabTemukan,
-                            testTag = "tab_feed_temukan"
-                        )
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    if (isRefreshing || isPublishing || (selectedTab == 2 && (xep0055State.isDiscoveringServices || xep0055State.isSearching))) {
+                    if (isRefreshing || isPublishing) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                     }
                 }
@@ -795,42 +840,83 @@ fun FeedScreen(
                     }
                 }
             } else {
-                 // Quick Post Composer Bar with Attachment Button (mirrors room ChatInputBar)
-                item(key = "quick_composer") {
-                    FeedQuickComposerCard(
-                        myAvatar = myAvatar,
-                        myName = myNick,
-                        placeholder = if (selectedTab == 0) {
-                            strings.feedQuickHomePlaceholder
-                        } else {
-                            strings.feedQuickExplorePlaceholder
-                        },
-                        showAttachMenu = showQuickAttachMenu,
-                        onShowAttachMenu = { showQuickAttachMenu = it },
-                        onOpenComposer = {
-                            alsoShareToOtherTab = false
-                            showCreateDialog = true
-                        },
-                        onPickFileOrImage = {
-                            attachmentTargetIsComment = false
-                            filePickerLauncher.launch(arrayOf("*/*"))
-                        },
-                        onPickVideoGallery = {
-                            attachmentTargetIsComment = false
-                            videoGalleryLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        },
-                        onTakeCameraPhoto = {
-                            attachmentTargetIsComment = false
-                            triggerCameraAction("PHOTO")
-                        },
-                        onRecordCameraVideo = {
-                            attachmentTargetIsComment = false
-                            triggerCameraAction("VIDEO")
-                        },
-                        takePhotoLabel = strings.takePhotoCamera
-                    )
+                // Banned notice banner when current user XMPP JID is banned on Jelajah
+                if (selectedTab == 1 && isBannedFromJelajah) {
+                    item(key = "jelajah_banned_banner") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("banner_jelajah_banned")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Block,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Akun Anda Diblokir di Jelajah",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Text(
+                                        text = "Alasan: ${currentUserJelajahBan?.reason?.ifBlank { "Melanggar aturan komunitas" }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick Post Composer Bar with Attachment Button (mirrors room ChatInputBar)
+                if (!(selectedTab == 1 && isBannedFromJelajah)) {
+                    item(key = "quick_composer") {
+                        FeedQuickComposerCard(
+                            myAvatar = myAvatar,
+                            myName = myNick,
+                            placeholder = if (selectedTab == 0) {
+                                strings.feedQuickHomePlaceholder
+                            } else {
+                                strings.feedQuickExplorePlaceholder
+                            },
+                            showAttachMenu = showQuickAttachMenu,
+                            onShowAttachMenu = { showQuickAttachMenu = it },
+                            onOpenComposer = {
+                                alsoShareToOtherTab = false
+                                showCreateDialog = true
+                            },
+                            onPickFileOrImage = {
+                                attachmentTargetIsComment = false
+                                filePickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            onPickVideoGallery = {
+                                attachmentTargetIsComment = false
+                                videoGalleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            },
+                            onTakeCameraPhoto = {
+                                attachmentTargetIsComment = false
+                                triggerCameraAction("PHOTO")
+                            },
+                            onRecordCameraVideo = {
+                                attachmentTargetIsComment = false
+                                triggerCameraAction("VIDEO")
+                            },
+                            takePhotoLabel = strings.takePhotoCamera
+                        )
+                    }
                 }
 
                 // Stories Tray inside Beranda Tab (only shown when real stories exist)
@@ -881,42 +967,6 @@ fun FeedScreen(
                     }
                 }
 
-                // Pinned announcement banner at the top of Jelajah feed (without exposing MUC room/topic wording or JID)
-                if (selectedTab == 1 && jelajahTopic.isNotBlank()) {
-                    item(key = "jelajah_topic_card") {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("jelajah_topic_card")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Public,
-                                    contentDescription = strings.feedTabJelajah,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .padding(top = 2.dp)
-                                        .size(18.dp)
-                                )
-                                LinkifiedText(
-                                    text = jelajahTopic,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
 
                 if (displayedPosts.isEmpty()) {
                     item(key = "empty_feed_state") {
@@ -954,10 +1004,20 @@ fun FeedScreen(
                     }
                 } else {
                     items(displayedPosts, key = { "${it.source.name}_${it.id}" }) { post ->
+                        val authorClean = post.authorJid.trim().substringBefore("/").lowercase()
+                        val isJelajahPost = post.source == FeedSource.PUBSUB
+                        val canOwnerDelete = when {
+                            post.storyRef != null && post.storyRef.isMine -> true
+                            isJelajahPost && googleAdminState.uid != null && post.authorUid == googleAdminState.uid -> true
+                            else -> false
+                        }
+                        val isAuthorBanned = isJelajahPost && bannedJidSet.contains(authorClean)
                         FeedPostCard(
                             post = post,
                             myJid = myJid,
                             showCommentButton = true,
+                            isJelajahAdmin = isJelajahPost && googleAdminState.isAdmin,
+                            isAuthorBanned = isAuthorBanned,
                             onLikeClick = { viewModel.toggleLikePost(post) },
                             onCommentClick = {
                                 if (activeCommentPostId != post.id) {
@@ -970,8 +1030,26 @@ fun FeedScreen(
                             onShareClick = { viewModel.sharePost(context, post) },
                             onFollowClick = { viewModel.toggleFollowAuthor(post.authorJid) },
                             onSendMessageClick = { onStartDirectChat(post.authorJid, post.authorName) },
-                            onDeleteStoryClick = if (post.storyRef != null && post.storyRef.isMine) {
-                                { viewModel.deleteStory(post.id) }
+                            onDeleteStoryClick = when {
+                                post.storyRef != null && post.storyRef.isMine -> {
+                                    { viewModel.deleteStory(post.id) }
+                                }
+                                canOwnerDelete && !googleAdminState.isAdmin -> {
+                                    { adminDeleteConfirmPostId = post.id }
+                                }
+                                else -> null
+                            },
+                            onAdminDeletePostClick = if (isJelajahPost && googleAdminState.isAdmin) {
+                                { adminDeleteConfirmPostId = post.id }
+                            } else null,
+                            onAdminBanAuthorClick = if (isJelajahPost && googleAdminState.isAdmin && authorClean.length >= 3) {
+                                { banDialogTarget = authorClean to "" }
+                            } else null,
+                            onAdminUnbanAuthorClick = if (isJelajahPost && googleAdminState.isAdmin && authorClean.length >= 3) {
+                                { viewModel.unbanJelajahUser(authorClean) }
+                            } else null,
+                            onReportPostClick = if (isJelajahPost && !isBannedFromJelajah) {
+                                { reportDialogTarget = post to null }
                             } else null,
                             onMediaClick = {
                                 when {
@@ -1000,6 +1078,7 @@ fun FeedScreen(
 
     // Full-Screen Comments View rendered inside the main Activity window so IME/keyboard resizes input cleanly
     if (activeCommentPost != null) {
+        val isJelajahComments = activeCommentPost.source == FeedSource.PUBSUB
         FeedCommentsFullScreenView(
             post = activeCommentPost,
             myNickname = myNick,
@@ -1011,6 +1090,21 @@ fun FeedScreen(
             onReplyToComment = { target -> replyingToComment = target },
             onCancelReply = { replyingToComment = null },
             onLikeComment = { comment -> viewModel.toggleLikeComment(activeCommentPost, comment) },
+            isJelajahAdmin = isJelajahComments && googleAdminState.isAdmin,
+            isJelajahPost = isJelajahComments,
+            isJelajahBanned = isJelajahComments && isBannedFromJelajah,
+            onAdminDeleteComment = { comment ->
+                adminDeleteConfirmComment = activeCommentPost.id to comment.id
+            },
+            onAdminBanCommentAuthor = { comment ->
+                val target = comment.authorJid.trim().substringBefore("/").lowercase()
+                if (target.length >= 3) {
+                    banDialogTarget = target to ""
+                }
+            },
+            onReportComment = { comment ->
+                reportDialogTarget = activeCommentPost to comment
+            },
             avatarForJid = { authorJid ->
                 val clean = authorJid.trim().substringBefore("/").lowercase()
                 if (myJid.isNotBlank() && clean.equals(myJid, ignoreCase = true)) {
@@ -1440,6 +1534,69 @@ fun FeedScreen(
             }
         }
     }
+
+    if (showModerationPanel && googleAdminState.isAdmin) {
+        JelajahModerationPanelDialog(
+            adminEmail = googleAdminState.email,
+            reports = jelajahReports,
+            bannedUsers = jelajahBannedUsers,
+            onDeleteReportedPost = { postId -> viewModel.deleteJelajahPost(postId) },
+            onDeleteReportedComment = { postId, commentId -> viewModel.deleteJelajahComment(postId, commentId) },
+            onUpdateReportStatus = { reportId, status -> viewModel.updateJelajahReportStatus(reportId, status) },
+            onDeleteReport = { reportId -> viewModel.deleteJelajahReport(reportId) },
+            onRequestBanUser = { jid, reason -> banDialogTarget = jid to reason },
+            onUnbanUser = { jid -> viewModel.unbanJelajahUser(jid) },
+            onDismiss = { showModerationPanel = false }
+        )
+    }
+
+    banDialogTarget?.let { (targetJid, defaultReason) ->
+        JelajahBanUserDialog(
+            targetJid = targetJid,
+            initialReason = defaultReason,
+            onConfirm = { reason ->
+                viewModel.banJelajahUser(targetJid, reason)
+                banDialogTarget = null
+            },
+            onDismiss = { banDialogTarget = null }
+        )
+    }
+
+    reportDialogTarget?.let { (post, comment) ->
+        JelajahReportDialog(
+            targetAuthorName = comment?.authorName ?: post.authorName,
+            isComment = comment != null,
+            onConfirm = { reason ->
+                viewModel.reportJelajahContent(post = post, reason = reason, comment = comment)
+                reportDialogTarget = null
+            },
+            onDismiss = { reportDialogTarget = null }
+        )
+    }
+
+    adminDeleteConfirmPostId?.let { targetPostId ->
+        JelajahAdminDeleteConfirmDialog(
+            title = "Hapus Postingan Jelajah?",
+            message = "Postingan ini akan dihapus permanen dari Jelajah untuk semua pengguna.",
+            onConfirm = {
+                viewModel.deleteJelajahPost(targetPostId)
+                adminDeleteConfirmPostId = null
+            },
+            onDismiss = { adminDeleteConfirmPostId = null }
+        )
+    }
+
+    adminDeleteConfirmComment?.let { (targetPostId, targetCommentId) ->
+        JelajahAdminDeleteConfirmDialog(
+            title = "Hapus Komentar?",
+            message = "Komentar ini akan dihapus permanen dari postingan Jelajah.",
+            onConfirm = {
+                viewModel.deleteJelajahComment(targetPostId, targetCommentId)
+                adminDeleteConfirmComment = null
+            },
+            onDismiss = { adminDeleteConfirmComment = null }
+        )
+    }
 }
 
 @Composable
@@ -1812,12 +1969,18 @@ fun FeedPostCard(
     post: FeedPost,
     myJid: String,
     showCommentButton: Boolean = true,
+    isJelajahAdmin: Boolean = false,
+    isAuthorBanned: Boolean = false,
     onLikeClick: () -> Unit,
     onCommentClick: () -> Unit,
     onShareClick: () -> Unit,
     onFollowClick: () -> Unit,
     onSendMessageClick: (() -> Unit)? = null,
     onDeleteStoryClick: (() -> Unit)? = null,
+    onAdminDeletePostClick: (() -> Unit)? = null,
+    onAdminBanAuthorClick: (() -> Unit)? = null,
+    onAdminUnbanAuthorClick: (() -> Unit)? = null,
+    onReportPostClick: (() -> Unit)? = null,
     onMediaClick: () -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -1829,6 +1992,7 @@ fun FeedPostCard(
         !authorBare.equals(com.ndregil.inchat.data.repository.XmppRepository.JELAJAH_MUC_JID, ignoreCase = true)
     val canMessageAuthor = canFollowAuthor && onSendMessageClick != null
     val sdf = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
+    var showModMenu by remember { mutableStateOf(false) }
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -1901,30 +2065,115 @@ fun FeedPostCard(
                     }
                 }
 
-                if (isMyPost && onDeleteStoryClick != null) {
-                    IconButton(
-                        onClick = onDeleteStoryClick,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = strings.delete,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp)
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onDeleteStoryClick != null) {
+                        IconButton(
+                            onClick = onDeleteStoryClick,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = strings.delete,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    } else if (canFollowAuthor) {
+                        TextButton(
+                            onClick = onFollowClick,
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("btn_follow_${post.authorJid}")
+                        ) {
+                            Text(
+                                text = if (post.isFollowing) strings.unfollowAction else strings.followAction,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
-                } else if (canFollowAuthor) {
-                    TextButton(
-                        onClick = onFollowClick,
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .testTag("btn_follow_${post.authorJid}")
-                    ) {
-                        Text(
-                            text = if (post.isFollowing) strings.unfollowAction else strings.followAction,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+
+                    if (isJelajahAdmin) {
+                        Box {
+                            IconButton(
+                                onClick = { showModMenu = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("btn_moderate_post_${post.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AdminPanelSettings,
+                                    contentDescription = "Moderasi Postingan",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showModMenu,
+                                onDismissRequest = { showModMenu = false }
+                            ) {
+                                if (onAdminDeletePostClick != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Hapus Postingan (Admin)") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("menu_admin_delete_post_${post.id}"),
+                                        onClick = {
+                                            showModMenu = false
+                                            onAdminDeletePostClick()
+                                        }
+                                    )
+                                }
+                                if (isAuthorBanned && onAdminUnbanAuthorClick != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Buka Blokir Penulis") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.LockOpen, contentDescription = null)
+                                        },
+                                        modifier = Modifier.testTag("menu_admin_unban_post_${post.id}"),
+                                        onClick = {
+                                            showModMenu = false
+                                            onAdminUnbanAuthorClick()
+                                        }
+                                    )
+                                } else if (onAdminBanAuthorClick != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Blokir Penulis") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Block,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("menu_admin_ban_post_${post.id}"),
+                                        onClick = {
+                                            showModMenu = false
+                                            onAdminBanAuthorClick()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else if (onReportPostClick != null && !isMyPost) {
+                        IconButton(
+                            onClick = onReportPostClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_report_post_${post.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Flag,
+                                contentDescription = "Laporkan Postingan",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2088,105 +2337,101 @@ fun FeedPostCard(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
             )
 
-            // Interaction row (Like, Comment, Send Message, Share)
-            FlowRow(
+            // Interaction row (Like, Comment, Send Message, Share — icon only)
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceAround,
-                verticalArrangement = Arrangement.Center
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
+                IconButton(
                     onClick = onLikeClick,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .size(48.dp)
                         .testTag("btn_like_${post.id}")
                 ) {
-                    Icon(
-                        imageVector = if (post.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = strings.likeAction,
-                        tint = if (post.isLiked) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "${strings.likeAction} (${post.likesCount})",
-                        fontSize = 12.sp,
-                        color = if (post.isLiked) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-
-                if (showCommentButton) {
-                    TextButton(
-                        onClick = onCommentClick,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_comment_${post.id}")
+                    BadgedBox(
+                        badge = {
+                            if (post.likesCount > 0) {
+                                Badge(
+                                    containerColor = if (post.isLiked) Color(0xFFEF4444) else MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = if (post.isLiked) Color.White else MaterialTheme.colorScheme.onSecondaryContainer
+                                ) {
+                                    Text(
+                                        text = if (post.likesCount > 99) "99+" else post.likesCount.toString(),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ChatBubbleOutline,
-                            contentDescription = strings.commentAction,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "${strings.commentAction} (${post.comments.size})",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            imageVector = if (post.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = strings.likeAction,
+                            tint = if (post.isLiked) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                if (canMessageAuthor) {
-                    TextButton(
-                        onClick = { onSendMessageClick?.invoke() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                if (showCommentButton) {
+                    IconButton(
+                        onClick = onCommentClick,
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
+                            .size(48.dp)
+                            .testTag("btn_comment_${post.id}")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (post.comments.isNotEmpty()) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ) {
+                                        Text(
+                                            text = if (post.comments.size > 99) "99+" else post.comments.size.toString(),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChatBubbleOutline,
+                                contentDescription = strings.commentAction,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (canMessageAuthor) {
+                    IconButton(
+                        onClick = { onSendMessageClick?.invoke() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .testTag("btn_send_message_${post.id}")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Chat,
                             contentDescription = strings.feedSendMessageBtn,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = strings.feedSendMessageBtn,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                TextButton(
+                IconButton(
                     onClick = onShareClick,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .minimumInteractiveComponentSize()
                         .testTag("btn_share_${post.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = strings.shareAction,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "${strings.shareAction} (${post.sharesCount})",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -2243,6 +2488,12 @@ private fun FeedCommentsFullScreenView(
     onReplyToComment: (FeedComment) -> Unit,
     onCancelReply: () -> Unit,
     onLikeComment: (FeedComment) -> Unit,
+    isJelajahAdmin: Boolean = false,
+    isJelajahPost: Boolean = false,
+    isJelajahBanned: Boolean = false,
+    onAdminDeleteComment: (FeedComment) -> Unit = {},
+    onAdminBanCommentAuthor: (FeedComment) -> Unit = {},
+    onReportComment: (FeedComment) -> Unit = {},
     avatarForJid: (String) -> ByteArray?,
     showAttachMenu: Boolean,
     onShowAttachMenu: (Boolean) -> Unit,
@@ -2433,6 +2684,11 @@ private fun FeedCommentsFullScreenView(
                                 myNickname = myNickname,
                                 onLikeClick = { onLikeComment(rootComment) },
                                 onReplyClick = { onReplyToComment(rootComment) },
+                                isJelajahAdmin = isJelajahAdmin,
+                                showReportAction = isJelajahPost && !isJelajahBanned,
+                                onAdminDeleteClick = { onAdminDeleteComment(rootComment) },
+                                onAdminBanClick = { onAdminBanCommentAuthor(rootComment) },
+                                onReportClick = { onReportComment(rootComment) },
                                 onImageClick = onCommentImageClick,
                                 onVideoClick = { url -> onCommentVideoClick(rootComment.authorName, url) },
                                 onFileClick = onCommentFileClick
@@ -2462,6 +2718,11 @@ private fun FeedCommentsFullScreenView(
                                         myNickname = myNickname,
                                         onLikeClick = { onLikeComment(reply) },
                                         onReplyClick = { onReplyToComment(reply) },
+                                        isJelajahAdmin = isJelajahAdmin,
+                                        showReportAction = isJelajahPost && !isJelajahBanned,
+                                        onAdminDeleteClick = { onAdminDeleteComment(reply) },
+                                        onAdminBanClick = { onAdminBanCommentAuthor(reply) },
+                                        onReportClick = { onReportComment(reply) },
                                         onImageClick = onCommentImageClick,
                                         onVideoClick = { url -> onCommentVideoClick(reply.authorName, url) },
                                         onFileClick = onCommentFileClick
@@ -2557,85 +2818,99 @@ private fun FeedCommentsFullScreenView(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box {
-                            IconButton(
-                                onClick = { onShowAttachMenu(true) },
-                                enabled = !isSendingComment,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("btn_comment_attach")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AttachFile,
-                                    contentDescription = stringResource(R.string.cd_attach_file_or_photo),
-                                    tint = MaterialTheme.colorScheme.primary
+                    if (isJelajahBanned) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Akun Anda sedang diblokir dari mengirim komentar di Jelajah.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box {
+                                IconButton(
+                                    onClick = { onShowAttachMenu(true) },
+                                    enabled = !isSendingComment,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("btn_comment_attach")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AttachFile,
+                                        contentDescription = stringResource(R.string.cd_attach_file_or_photo),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                FeedAttachmentDropdownMenu(
+                                    expanded = showAttachMenu,
+                                    onDismissRequest = { onShowAttachMenu(false) },
+                                    onPickFileOrImage = onPickFileOrImage,
+                                    onPickVideoGallery = onPickVideoGallery,
+                                    onTakeCameraPhoto = onTakeCameraPhoto,
+                                    onRecordCameraVideo = onRecordCameraVideo,
+                                    takePhotoLabel = strings.takePhotoCamera
                                 )
                             }
 
-                            FeedAttachmentDropdownMenu(
-                                expanded = showAttachMenu,
-                                onDismissRequest = { onShowAttachMenu(false) },
-                                onPickFileOrImage = onPickFileOrImage,
-                                onPickVideoGallery = onPickVideoGallery,
-                                onTakeCameraPhoto = onTakeCameraPhoto,
-                                onRecordCameraVideo = onRecordCameraVideo,
-                                takePhotoLabel = strings.takePhotoCamera
+                            OutlinedTextField(
+                                value = commentText,
+                                onValueChange = onCommentTextChange,
+                                placeholder = {
+                                    Text(
+                                        text = if (replyingToComment != null) {
+                                            "${strings.feedReplyToPlaceholderPrefix} ${replyingToComment.authorName}..."
+                                        } else {
+                                            strings.writeCommentPlaceholder
+                                        },
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                maxLines = 4,
+                                enabled = !isSendingComment,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(commentFocusRequester)
+                                    .testTag("input_new_comment"),
+                                shape = RoundedCornerShape(22.dp)
                             )
-                        }
 
-                        OutlinedTextField(
-                            value = commentText,
-                            onValueChange = onCommentTextChange,
-                            placeholder = {
-                                Text(
-                                    text = if (replyingToComment != null) {
-                                        "${strings.feedReplyToPlaceholderPrefix} ${replyingToComment.authorName}..."
-                                    } else {
-                                        strings.writeCommentPlaceholder
-                                    },
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            maxLines = 4,
-                            enabled = !isSendingComment,
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(commentFocusRequester)
-                                .testTag("input_new_comment"),
-                            shape = RoundedCornerShape(22.dp)
-                        )
-
-                        FilledIconButton(
-                            onClick = onSendComment,
-                            enabled = !isSendingComment && (commentText.isNotBlank() || pendingAttachment != null),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("btn_send_comment")
-                        ) {
-                            if (isSendingComment) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = strings.sendCommentBtn
-                                )
+                            FilledIconButton(
+                                onClick = onSendComment,
+                                enabled = !isSendingComment && (commentText.isNotBlank() || pendingAttachment != null),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("btn_send_comment")
+                            ) {
+                                if (isSendingComment) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = strings.sendCommentBtn
+                                    )
+                                }
                             }
                         }
                     }
@@ -2772,6 +3047,7 @@ private fun FeedCommentPostSummaryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CommentItem(
     comment: FeedComment,
@@ -2780,6 +3056,11 @@ fun CommentItem(
     myNickname: String = "",
     onLikeClick: () -> Unit = {},
     onReplyClick: () -> Unit = {},
+    isJelajahAdmin: Boolean = false,
+    showReportAction: Boolean = false,
+    onAdminDeleteClick: () -> Unit = {},
+    onAdminBanClick: () -> Unit = {},
+    onReportClick: () -> Unit = {},
     onImageClick: (String) -> Unit = {},
     onVideoClick: (String) -> Unit = {},
     onFileClick: (String) -> Unit = {}
@@ -2924,12 +3205,12 @@ fun CommentItem(
                 }
             }
 
-            // Facebook-style action row: Timestamp • Suka • Balas
-            Row(
+            // Facebook-style action row: Timestamp • Suka • Balas • Admin/Laporkan
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.Center,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -2937,7 +3218,9 @@ fun CommentItem(
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 6.dp)
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(end = 6.dp)
                 )
 
                 Box(
@@ -2993,6 +3276,60 @@ fun CommentItem(
                         )
                         Text(
                             text = strings.feedReplyBtn,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (isJelajahAdmin) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onAdminDeleteClick)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("btn_admin_delete_comment_${comment.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Hapus",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (comment.authorJid.trim().substringBefore("/").length >= 3) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onAdminBanClick)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("btn_admin_ban_comment_${comment.id}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Blokir",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                } else if (showReportAction) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onReportClick)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("btn_report_comment_${comment.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Laporkan",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

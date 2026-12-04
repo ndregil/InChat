@@ -130,6 +130,9 @@ class MultiUserChatManager(
     // Per-domain cache of XEP-0030 conference identity discovery
     private val mucDomainDiscoCache = ConcurrentHashMap<String, Boolean>()
 
+    // Per-connection/account cache of personal XEP-0313 MAM support
+    private val personalMamSupportCache = ConcurrentHashMap<String, Boolean>()
+
     // State flow of joined room JIDs
     private val _joinedRooms = MutableStateFlow<Set<String>>(emptySet())
     val joinedRooms: StateFlow<Set<String>> = _joinedRooms.asStateFlow()
@@ -1118,6 +1121,27 @@ class MultiUserChatManager(
             Log.w(TAG, "isMucMamSupported check failed for $roomJid: ${e.message}")
             false
         }
+    }
+
+    /**
+     * Checks via XEP-0313/XEP-0030 whether the current user's home XMPP server supports personal MAM.
+     */
+    suspend fun isPersonalMamSupported(): Boolean = withContext(Dispatchers.IO) {
+        val conn = connectionManager.getRawConnection() ?: return@withContext false
+        if (!conn.isConnected || !conn.isAuthenticated) return@withContext false
+        val cacheKey = "${System.identityHashCode(conn)}_${conn.user?.asBareJid()}"
+        personalMamSupportCache[cacheKey]?.let { return@withContext it }
+        val supported = try {
+            val mamManager = MamManager.getInstanceFor(conn)
+            withTimeoutOrNull(5_000L) {
+                mamManager.isSupported
+            } ?: false
+        } catch (e: Exception) {
+            Log.w(TAG, "isPersonalMamSupported check failed: ${e.message}")
+            false
+        }
+        personalMamSupportCache[cacheKey] = supported
+        supported
     }
 
     /**
@@ -2371,10 +2395,17 @@ class MultiUserChatManager(
         isMucHint: Boolean? = null,
         onChunkReady: suspend (List<Pair<Message, Date?>>) -> Unit = {}
     ): Result<List<Pair<Message, Date?>>> = withContext(Dispatchers.IO) {
+        var resolvedIsMuc = isMucHint ?: false
         try {
             val conn = connectionManager.getRawConnection() ?: return@withContext Result.failure(Exception("Not connected"))
             val bareJid = JidCreate.entityBareFrom(roomJid)
             val isMuc = isMucHint ?: resolveIsMucForMam(conn, roomJid, bareJid)
+            resolvedIsMuc = isMuc
+            val personalCacheKey = "${System.identityHashCode(conn)}_${conn.user?.asBareJid()}"
+            if (!isMuc && personalMamSupportCache[personalCacheKey] == false) {
+                Log.i(TAG, "Personal MAM not supported by home server, skipping history fetch for $roomJid.")
+                return@withContext Result.success(emptyList())
+            }
             val mamManager = if (isMuc) {
                 MamManager.getInstanceFor(conn, bareJid)
             } else {
@@ -2485,11 +2516,20 @@ class MultiUserChatManager(
             Log.w(TAG, "MAM history fetch TIMEOUT for $roomJid (30s). Server may be busy or archive is large.")
             Result.failure(e)
         } catch (e: org.jivesoftware.smack.XMPPException.XMPPErrorException) {
-            if (e.stanzaError?.condition == StanzaError.Condition.feature_not_implemented) {
-                Log.i(TAG, "MAM not supported by $roomJid, skipping history fetch.")
+            val condition = e.stanzaError?.condition
+            if (condition == StanzaError.Condition.feature_not_implemented ||
+                condition == StanzaError.Condition.service_unavailable ||
+                condition == StanzaError.Condition.item_not_found
+            ) {
+                val conn = connectionManager.getRawConnection()
+                if (!resolvedIsMuc && conn != null) {
+                    val personalCacheKey = "${System.identityHashCode(conn)}_${conn.user?.asBareJid()}"
+                    personalMamSupportCache[personalCacheKey] = false
+                }
+                Log.i(TAG, "MAM not supported or unavailable for $roomJid ($condition), skipping history fetch.")
                 Result.success(emptyList())
             } else {
-                Log.e(TAG, "Failed to fetch MAM history for $roomJid: ${e.message}", e)
+                Log.w(TAG, "Failed to fetch MAM history for $roomJid: ${e.message}")
                 Result.failure(e)
             }
         } catch (e: Exception) {

@@ -1,0 +1,82 @@
+{
+  "entities": {
+    "jelajah_posts": {
+      "title": "Jelajah Posts",
+      "description": "Public Jelajah feed posts stored in Firestore",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Post ID" },
+        "authorJid": { "type": "string", "description": "Author XMPP bare JID" },
+        "authorName": { "type": "string", "description": "Author display name" },
+        "authorUid": { "type": "string", "description": "Optional Firebase Auth UID if author signed in with Google" },
+        "text": { "type": "string", "description": "Post text content" },
+        "mediaUrl": { "type": "string", "description": "XMPP uploaded media URL" },
+        "mediaType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "FILE"], "description": "Media type" },
+        "timestamp": { "type": "number", "description": "Post creation epoch milliseconds" },
+        "likes": { "type": "array", "description": "List of JIDs that liked the post" },
+        "comments": { "type": "array", "description": "List of comment objects on the post" }
+      },
+      "required": ["id", "authorJid", "authorName", "text", "mediaType", "timestamp", "likes", "comments"]
+    },
+    "jelajah_banned": {
+      "title": "Jelajah Banned Users",
+      "description": "XMPP JIDs banned from posting or commenting in Jelajah by an Admin",
+      "type": "object",
+      "properties": {
+        "jid": { "type": "string", "description": "Normalized bare lowercase XMPP JID" },
+        "reason": { "type": "string", "description": "Moderation ban reason" },
+        "bannedByUid": { "type": "string", "description": "Admin Firebase UID" },
+        "bannedByEmail": { "type": "string", "description": "Admin Google email" },
+        "bannedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of ban" }
+      },
+      "required": ["jid", "reason", "bannedByUid", "bannedAt"]
+    },
+    "jelajah_reports": {
+      "title": "Jelajah Content Reports",
+      "description": "User-submitted moderation reports on Jelajah posts or comments",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "description": "Reported post ID" },
+        "commentId": { "type": "string", "description": "Optional reported comment ID" },
+        "postAuthorJid": { "type": "string", "description": "Reported author XMPP JID" },
+        "postAuthorName": { "type": "string", "description": "Reported author name" },
+        "postSnippet": { "type": "string", "description": "Excerpt of reported content" },
+        "reporterJid": { "type": "string", "description": "Reporter XMPP JID" },
+        "reason": { "type": "string", "description": "Report reason" },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED", "DISMISSED"], "description": "Moderation status" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of report" },
+        "resolvedByUid": { "type": "string", "description": "Admin UID who handled the report" }
+      },
+      "required": ["postId", "postAuthorJid", "postAuthorName", "postSnippet", "reporterJid", "reason", "status", "createdAt"]
+    },
+    "jelajah_admins": {
+      "title": "Jelajah Admins",
+      "description": "Additional Google-authenticated admin UIDs authorized for Jelajah moderation",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Admin email address" },
+        "displayName": { "type": "string", "description": "Admin display name" },
+        "addedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when admin was added" }
+      },
+      "required": ["email", "displayName", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/jelajah_posts/{postId}": {
+      "schema": { "$ref": "#/entities/jelajah_posts" },
+      "description": "Public Jelajah feed posts"
+    },
+    "/jelajah_banned/{banId}": {
+      "schema": { "$ref": "#/entities/jelajah_banned" },
+      "description": "Banned XMPP JIDs blocked from Jelajah"
+    },
+    "/jelajah_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/jelajah_reports" },
+      "description": "Moderation reports queue readable only by admins"
+    },
+    "/jelajah_admins/{uid}": {
+      "schema": { "$ref": "#/entities/jelajah_admins" },
+      "description": "Authorized admin UID registry"
+    }
+  }
+}

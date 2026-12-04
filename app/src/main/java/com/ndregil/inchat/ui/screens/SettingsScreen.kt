@@ -70,6 +70,10 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import com.ndregil.inchat.ui.theme.APP_FONT_OPTIONS
 import com.ndregil.inchat.ui.theme.resolveAppFontFamily
+import coil.compose.AsyncImage
+import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
+import com.ndregil.inchat.ui.model.GoogleAdminState
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private fun Context.findActivity(): Activity? {
@@ -83,6 +87,7 @@ private fun Context.findActivity(): Activity? {
 
 enum class SubSettingCategory(val title: String, val subtitle: String, val icon: ImageVector) {
     ACCOUNT("Pengaturan Akun", "Profil avatar, nama pengguna, status & akun XMPP", Icons.Default.AccountCircle),
+    INCHAT_ACCOUNT("Akun InChat", "Login Google Admin & status moderasi Jelajah", Icons.Default.AdminPanelSettings),
     DISPLAY("Pengaturan Tampilan", "Mode gelap, tema chat bubble, wallpaper & favorit", Icons.Default.Palette),
     LANGUAGE("Bahasa Aplikasi", "Pilih bahasa tampilan aplikasi (App Language)", Icons.Default.Language),
     TRANSLATION("Penerjemah Pesan", "Terjemahkan otomatis pesan masuk di kontak & room", Icons.Default.Translate),
@@ -99,6 +104,7 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
         val s = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
         return when (this) {
             ACCOUNT -> s.settingsAccountTitle
+            INCHAT_ACCOUNT -> s.inchatAccountTitle
             DISPLAY -> s.settingsDisplayTitle
             LANGUAGE -> s.settingsLanguageTitle
             TRANSLATION -> s.settingsTranslationTitle
@@ -117,6 +123,7 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
         val s = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
         return when (this) {
             ACCOUNT -> s.settingsAccountSubtitle
+            INCHAT_ACCOUNT -> s.inchatAccountSubtitle
             DISPLAY -> s.settingsDisplaySubtitle
             LANGUAGE -> s.settingsLanguageSubtitle
             TRANSLATION -> s.settingsTranslationSubtitle
@@ -173,7 +180,12 @@ fun SettingsScreen(
     ownOmemoFingerprint: String? = null,
     ownOmemoDeviceId: Int? = null,
     onToggleAutoTrustOmemo: (Boolean) -> Unit = {},
-    onOpenStanzaDebug: () -> Unit = {}
+    onOpenStanzaDebug: () -> Unit = {},
+    googleAdminState: GoogleAdminState = GoogleAdminState(),
+    openReportCount: Int = 0,
+    bannedUserCount: Int = 0,
+    onGoogleAdminSignedIn: () -> Unit = {},
+    onGoogleAdminSignOut: () -> Unit = {}
 ) {
     var selectedCategory by remember { mutableStateOf<SubSettingCategory?>(null) }
 
@@ -236,7 +248,12 @@ fun SettingsScreen(
                 ownOmemoFingerprint = ownOmemoFingerprint,
                 ownOmemoDeviceId = ownOmemoDeviceId,
                 onToggleAutoTrustOmemo = onToggleAutoTrustOmemo,
-                onOpenStanzaDebug = onOpenStanzaDebug
+                onOpenStanzaDebug = onOpenStanzaDebug,
+                googleAdminState = googleAdminState,
+                openReportCount = openReportCount,
+                bannedUserCount = bannedUserCount,
+                onGoogleAdminSignedIn = onGoogleAdminSignedIn,
+                onGoogleAdminSignOut = onGoogleAdminSignOut
             )
         }
     }
@@ -586,7 +603,12 @@ fun SubSettingDetailScreen(
     ownOmemoFingerprint: String? = null,
     ownOmemoDeviceId: Int? = null,
     onToggleAutoTrustOmemo: (Boolean) -> Unit = {},
-    onOpenStanzaDebug: () -> Unit = {}
+    onOpenStanzaDebug: () -> Unit = {},
+    googleAdminState: GoogleAdminState = GoogleAdminState(),
+    openReportCount: Int = 0,
+    bannedUserCount: Int = 0,
+    onGoogleAdminSignedIn: () -> Unit = {},
+    onGoogleAdminSignOut: () -> Unit = {}
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -640,6 +662,15 @@ fun SubSettingDetailScreen(
                     onDisconnect = onDisconnect,
                     onSignOut = onSignOut,
                     onExitApp = onExitApp
+                )
+                SubSettingCategory.INCHAT_ACCOUNT -> InChatAccountSubSettings(
+                    currentAccount = currentAccount,
+                    connectionStatus = connectionStatus,
+                    googleAdminState = googleAdminState,
+                    openReportCount = openReportCount,
+                    bannedUserCount = bannedUserCount,
+                    onGoogleAdminSignedIn = onGoogleAdminSignedIn,
+                    onGoogleAdminSignOut = onGoogleAdminSignOut
                 )
                 SubSettingCategory.DISPLAY -> DisplaySubSettings(
                     isDarkMode = isDarkMode,
@@ -3615,6 +3646,377 @@ fun LanguageSubSettings(
         }
     }
 }
+
+@Composable
+fun InChatAccountSubSettings(
+    currentAccount: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    googleAdminState: GoogleAdminState,
+    openReportCount: Int,
+    bannedUserCount: Int,
+    onGoogleAdminSignedIn: () -> Unit,
+    onGoogleAdminSignOut: () -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val coroutineScope = rememberCoroutineScope()
+    var isSigningIn by remember { mutableStateOf(false) }
+    var signInError by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        modifier = Modifier.size(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.inchatAccountHeaderTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = strings.inchatAccountHeaderDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = strings.inchatAccountGoogleSectionTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    if (!googleAdminState.isSignedIn) {
+                        Text(
+                            text = strings.inchatAccountNotSignedInDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Button(
+                            onClick = {
+                                val act = activity
+                                if (act == null) {
+                                    signInError = strings.inchatAccountErrNoActivity
+                                    return@Button
+                                }
+                                isSigningIn = true
+                                signInError = null
+                                coroutineScope.launch {
+                                    GoogleAdminAuthHelper.signInWithGoogle(
+                                        activity = act,
+                                        onSuccess = {
+                                            isSigningIn = false
+                                            onGoogleAdminSignedIn()
+                                            Toast.makeText(context, strings.inchatAccountSignInSuccessToast, Toast.LENGTH_SHORT).show()
+                                        },
+                                        onCancelled = {
+                                            isSigningIn = false
+                                        },
+                                        onError = { err ->
+                                            isSigningIn = false
+                                            signInError = err
+                                        }
+                                    )
+                                }
+                            },
+                            enabled = !isSigningIn,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_google_admin_signin"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (isSigningIn) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(strings.inchatAccountSigningIn)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Login,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.inchatAccountSignInBtn, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (!googleAdminState.photoUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = googleAdminState.photoUrl,
+                                    contentDescription = googleAdminState.displayName ?: strings.inchatAccountPhotoCd,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                )
+                            } else {
+                                Surface(
+                                    modifier = Modifier.size(48.dp),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = (googleAdminState.displayName ?: googleAdminState.email ?: "A")
+                                                .take(1).uppercase(),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = googleAdminState.displayName?.takeIf { it.isNotBlank() } ?: strings.inchatAccountGoogleUserFallback,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = googleAdminState.email ?: "-",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        when {
+                            googleAdminState.isCheckingAdminRole -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = strings.inchatAccountVerifyingAdmin,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
+                            googleAdminState.isAdmin -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = OnlineGreen.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, OnlineGreen.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("badge_admin_verified")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.VerifiedUser,
+                                                contentDescription = null,
+                                                tint = OnlineGreen,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = strings.inchatAccountAdminVerified,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = OnlineGreen
+                                            )
+                                        }
+                                        Text(
+                                            text = String.format(
+                                                strings.inchatAccountAdminStatsFormat,
+                                                openReportCount,
+                                                bannedUserCount
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            else -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = AwayAmber.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, AwayAmber.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.WarningAmber,
+                                            contentDescription = null,
+                                            tint = AwayAmber,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = strings.inchatAccountNotAdminWarning,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                signInError = null
+                                onGoogleAdminSignOut()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_google_admin_signout"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, DndRed.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = DndRed)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(strings.inchatAccountSignOutBtn, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (!signInError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = signInError ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = strings.inchatAccountXmppIdentityTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = String.format(
+                            strings.inchatAccountXmppJidFormat,
+                            currentAccount.jid.ifBlank { strings.inchatAccountXmppNotConnected }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = String.format(
+                            strings.inchatAccountXmppStatusFormat,
+                            connectionStatus.name
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 
 

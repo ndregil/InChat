@@ -77,4 +77,27 @@
     <string name="feed_xep0055_connect_required">検索を使うには、先に XMPP アカウントを接続してください。</string>
     <string name="feed_xep0055_not_connected">XMPP サーバーに接続されていません。</string>
     <string name="feed_xep0055_search_failed">jabber:iq:search 検索に失敗しました。</string>
+
+    <!-- InChat アカウント設定 (管理者とモデレーション) -->
+    <string name="inchat_account_title">InChat アカウント</string>
+    <string name="inchat_account_subtitle">Google 管理者ログインと探索モデレーション状態</string>
+    <string name="inchat_account_header_title">InChat アカウント (管理 &amp; モデレーション)</string>
+    <string name="inchat_account_header_desc">認証済みの管理者 Google アカウントでログインすると、探索タブで投稿・コメントの管理、報告対応、ユーザーブロック機能が有効になります。</string>
+    <string name="inchat_account_google_section_title">探索管理者用 Google ログイン</string>
+    <string name="inchat_account_not_signed_in_desc">Google アカウントに未接続です。探索のモデレーション機能を利用するには管理者 Google アカウントでログインしてください。</string>
+    <string name="inchat_account_err_no_activity">Google Sign-In 用の Activity が利用できません。</string>
+    <string name="inchat_account_signin_success_toast">Google アカウントでログインしました。</string>
+    <string name="inchat_account_signing_in">Google に接続中…</string>
+    <string name="inchat_account_signin_btn">Google でログイン (管理者)</string>
+    <string name="inchat_account_photo_cd">Google プロフィール写真</string>
+    <string name="inchat_account_google_user_fallback">Google ユーザー</string>
+    <string name="inchat_account_verifying_admin">探索管理者ロールを確認中…</string>
+    <string name="inchat_account_admin_verified">認証済み探索管理者</string>
+    <string name="inchat_account_admin_stats">探索メニューのモデレーションボタンが有効です。未対応の報告: %1$d • ブロック済みユーザー: %2$d</string>
+    <string name="inchat_account_not_admin_warning">この Google アカウントは探索管理者ではありません。認証済みの管理者アカウントのみモデレーション操作が可能です。</string>
+    <string name="inchat_account_signout_btn">Google アカウントからログアウト</string>
+    <string name="inchat_account_xmpp_identity_title">有効な XMPP ID</string>
+    <string name="inchat_account_xmpp_jid">JID: %1$s</string>
+    <string name="inchat_account_xmpp_not_connected">未接続</string>
+    <string name="inchat_account_xmpp_status">XMPP 接続状態: %1$s</string>
 </resources>

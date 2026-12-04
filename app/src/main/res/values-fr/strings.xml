@@ -77,4 +77,27 @@
     <string name="feed_xep0055_connect_required">Connectez d\'abord votre compte XMPP pour utiliser la recherche.</string>
     <string name="feed_xep0055_not_connected">Pas encore connecté à un serveur XMPP.</string>
     <string name="feed_xep0055_search_failed">Échec de la recherche jabber:iq:search.</string>
+
+    <!-- Paramètres du compte InChat (Admin et Modération) -->
+    <string name="inchat_account_title">Compte InChat</string>
+    <string name="inchat_account_subtitle">Connexion Admin Google et statut de modération Explorer</string>
+    <string name="inchat_account_header_title">Compte InChat (Admin &amp; Modération)</string>
+    <string name="inchat_account_header_desc">Connectez-vous avec un compte Google Admin vérifié pour activer la modération des publications, commentaires, signalements et blocages dans Explorer.</string>
+    <string name="inchat_account_google_section_title">Connexion Google pour Admin Explorer</string>
+    <string name="inchat_account_not_signed_in_desc">Pas encore connecté à un compte Google. Connectez-vous avec un compte Google Admin pour débloquer la modération dans Explorer.</string>
+    <string name="inchat_account_err_no_activity">Activité indisponible pour Google Sign-In.</string>
+    <string name="inchat_account_signin_success_toast">Connecté avec le compte Google.</string>
+    <string name="inchat_account_signing_in">Connexion à Google…</string>
+    <string name="inchat_account_signin_btn">Se connecter avec Google (Admin)</string>
+    <string name="inchat_account_photo_cd">Photo de profil Google</string>
+    <string name="inchat_account_google_user_fallback">Utilisateur Google</string>
+    <string name="inchat_account_verifying_admin">Vérification du rôle Admin Explorer…</string>
+    <string name="inchat_account_admin_verified">Admin Explorer Vérifié</string>
+    <string name="inchat_account_admin_stats">Les boutons de modération dans Explorer sont actifs. Signalements ouverts : %1$d • Utilisateurs bloqués : %2$d</string>
+    <string name="inchat_account_not_admin_warning">Ce compte Google n\'est pas Admin Explorer. Seuls les comptes Admin vérifiés peuvent utiliser la modération.</string>
+    <string name="inchat_account_signout_btn">Se déconnecter du compte Google</string>
+    <string name="inchat_account_xmpp_identity_title">Identité XMPP active</string>
+    <string name="inchat_account_xmpp_jid">JID : %1$s</string>
+    <string name="inchat_account_xmpp_not_connected">Non connecté</string>
+    <string name="inchat_account_xmpp_status">Statut de connexion XMPP : %1$s</string>
 </resources>

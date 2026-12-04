@@ -229,4 +229,27 @@
     <string name="feed_xep0055_connect_required">Hubungkan akun XMPP Anda terlebih dahulu untuk menggunakan fitur pencarian.</string>
     <string name="feed_xep0055_not_connected">Belum terhubung ke server XMPP.</string>
     <string name="feed_xep0055_search_failed">Pencarian jabber:iq:search gagal.</string>
+
+    <!-- Pengaturan Akun InChat (Admin & Moderasi) -->
+    <string name="inchat_account_title">Akun InChat</string>
+    <string name="inchat_account_subtitle">Login Google Admin &amp; status moderasi Jelajah</string>
+    <string name="inchat_account_header_title">Akun InChat (Admin &amp; Moderasi)</string>
+    <string name="inchat_account_header_desc">Login dengan akun Google Admin terverifikasi untuk mengaktifkan tombol moderasi postingan, komentar, laporan, dan blokir pengguna di tab Jelajah.</string>
+    <string name="inchat_account_google_section_title">Login Google untuk Admin Jelajah</string>
+    <string name="inchat_account_not_signed_in_desc">Belum terhubung ke akun Google. Masuk dengan akun Google Admin untuk membuka fitur moderasi Jelajah.</string>
+    <string name="inchat_account_err_no_activity">Activity tidak tersedia untuk Google Sign-In.</string>
+    <string name="inchat_account_signin_success_toast">Berhasil masuk dengan akun Google.</string>
+    <string name="inchat_account_signing_in">Menghubungkan ke Google…</string>
+    <string name="inchat_account_signin_btn">Masuk dengan Google (Admin)</string>
+    <string name="inchat_account_photo_cd">Foto Profil Google</string>
+    <string name="inchat_account_google_user_fallback">Pengguna Google</string>
+    <string name="inchat_account_verifying_admin">Memverifikasi peran Admin Jelajah…</string>
+    <string name="inchat_account_admin_verified">Admin Jelajah Terverifikasi</string>
+    <string name="inchat_account_admin_stats">Tombol moderasi di menu Jelajah sudah aktif. Laporan terbuka: %1$d • Pengguna diblokir: %2$d</string>
+    <string name="inchat_account_not_admin_warning">Akun Google ini bukan Admin Jelajah. Hanya akun Admin terverifikasi yang dapat menggunakan tombol moderasi.</string>
+    <string name="inchat_account_signout_btn">Keluar dari Akun Google</string>
+    <string name="inchat_account_xmpp_identity_title">Identitas XMPP Aktif</string>
+    <string name="inchat_account_xmpp_jid">JID: %1$s</string>
+    <string name="inchat_account_xmpp_not_connected">Belum terhubung</string>
+    <string name="inchat_account_xmpp_status">Status koneksi XMPP: %1$s</string>
 </resources>

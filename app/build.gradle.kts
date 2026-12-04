@@ -94,6 +94,11 @@ dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.messaging)
+  implementation(libs.firebase.firestore)
+  implementation(libs.firebase.auth)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
 
@@ -148,8 +153,12 @@ dependencies {
   }
   implementation(libs.smack.omemo.signal) {
     exclude(group = "xpp3", module = "xpp3")
+    exclude(group = "org.whispersystems", module = "signal-protocol-java")
+    exclude(group = "com.google.protobuf", module = "protobuf-java")
   }
-  implementation(libs.protobuf.java)
+  implementation("org.whispersystems:curve25519-java:0.4.1")
+  implementation(files("libs/signal-protocol-java-shaded-2.6.2.jar"))
+  // implementation(libs.protobuf.java) // Replaced by shaded protobuf inside signal-protocol-java-shaded-2.6.2.jar to avoid VerifyError with Firebase protobuf-javalite
   implementation(libs.androidx.work.runtime.ktx)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
@@ -177,5 +186,5 @@ ksp {
 }
 
 configurations.configureEach {
-  exclude(group = "com.google.protobuf", module = "protobuf-javalite")
+  exclude(group = "com.google.protobuf", module = "protobuf-java")
 }

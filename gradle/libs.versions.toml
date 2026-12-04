@@ -42,6 +42,8 @@ googleServices = "4.5.0"
 smack = "4.4.8"
 workManager = "2.10.0"
 protobufJava = "3.25.1"
+credentials = "1.5.0"
+googleid = "1.1.1"
 
 
 [libraries]
@@ -96,6 +98,11 @@ roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi
 roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
+firebase-firestore = { group = "com.google.firebase", name = "firebase-firestore" }
+firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
+androidx-credentials = { group = "androidx.credentials", name = "credentials", version.ref = "credentials" }
+androidx-credentials-play-services = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
+googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 smack-android = { group = "org.igniterealtime.smack", name = "smack-android", version.ref = "smack" }
 smack-extensions = { group = "org.igniterealtime.smack", name = "smack-extensions", version.ref = "smack" }
 smack-experimental = { group = "org.igniterealtime.smack", name = "smack-experimental", version.ref = "smack" }

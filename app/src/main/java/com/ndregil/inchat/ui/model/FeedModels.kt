@@ -52,7 +52,8 @@ data class FeedPost(
     val sharesCount: Int = 0,
     val roomJid: String? = null,
     val idAliases: List<String> = emptyList(),
-    val senderNickname: String? = null
+    val senderNickname: String? = null,
+    val authorUid: String? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -82,6 +83,7 @@ data class FeedPost(
         if (roomJid != other.roomJid) return false
         if (idAliases != other.idAliases) return false
         if (senderNickname != other.senderNickname) return false
+        if (authorUid != other.authorUid) return false
         return true
     }
 
@@ -107,6 +109,41 @@ data class FeedPost(
         result = 31 * result + (roomJid?.hashCode() ?: 0)
         result = 31 * result + idAliases.hashCode()
         result = 31 * result + (senderNickname?.hashCode() ?: 0)
+        result = 31 * result + (authorUid?.hashCode() ?: 0)
         return result
     }
 }
+
+data class JelajahReport(
+    val id: String = "",
+    val postId: String = "",
+    val commentId: String? = null,
+    val postAuthorJid: String = "",
+    val postAuthorName: String = "",
+    val postSnippet: String = "",
+    val reporterJid: String = "",
+    val reason: String = "",
+    val status: String = "OPEN",
+    val createdAtMs: Long = 0L,
+    val resolvedByUid: String? = null
+)
+
+data class JelajahBannedUser(
+    val jid: String = "",
+    val reason: String = "",
+    val bannedByUid: String = "",
+    val bannedByEmail: String? = null,
+    val bannedAtMs: Long = 0L
+)
+
+data class GoogleAdminState(
+    val isSignedIn: Boolean = false,
+    val uid: String? = null,
+    val email: String? = null,
+    val displayName: String? = null,
+    val photoUrl: String? = null,
+    val isEmailVerified: Boolean = false,
+    val isAdmin: Boolean = false,
+    val isCheckingAdminRole: Boolean = false
+)
+
