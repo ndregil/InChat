@@ -11,6 +11,7 @@
     <string name="call_voice">Voice Call</string>
     <string name="call_video">Video Call</string>
     <string name="language_settings">App Language</string>
+    <string name="default_web_client_id" translatable="false">611465112671-lgh42s2hn6c1gq57o7qknmbosvq0mdnt.apps.googleusercontent.com</string>
 
     <!-- Notification Channels & Messaging Notifications -->
     <string name="notif_channel_muc_name">XMPP Room &amp; Group Chat</string>
