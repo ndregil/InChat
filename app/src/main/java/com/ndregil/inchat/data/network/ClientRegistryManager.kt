@@ -1388,10 +1388,6 @@ object ClientRegistryManager {
             if (resource.isNotBlank()) {
                 resolveByName(resource)?.let { return it }
             }
-            val localPart = jid.substringBefore("@").trim()
-            if (localPart.isNotBlank() && hasStandaloneBotToken(localPart)) {
-                return findDefByName("Jabber Bot") ?: staticRegistry.find { it.clientName.equals("Jabber Bot", ignoreCase = true) }
-            }
         }
 
         // (5) Nickname is NEVER used.
