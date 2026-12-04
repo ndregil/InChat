@@ -3761,10 +3761,12 @@ fun InChatAccountSubSettings(
                                         },
                                         onCancelled = { cancelMsg ->
                                             isSigningIn = false
-                                            if (!cancelMsg.isNullOrBlank()) {
-                                                signInError = "Login Google dibatalkan atau ditolak sistem ($cancelMsg). Pastikan konfigurasi Firebase Auth telah disetujui."
+                                            if (!cancelMsg.isNullOrBlank() && (cancelMsg.contains("cancelled by the user", ignoreCase = true) || cancelMsg.contains("user", ignoreCase = true))) {
+                                                signInError = "Pemilihan akun dibatalkan. Silakan tekan tombol 'Masuk dengan Google (Admin)' kembali lalu pilih akun Google Anda."
+                                            } else if (!cancelMsg.isNullOrBlank()) {
+                                                signInError = "Login dibatalkan ($cancelMsg). Silakan coba lagi."
                                             } else {
-                                                signInError = "Login dibatalkan. Jika setelah memilih akun dialog langsung tertutup, mohon setujui penyiapan Firebase di sistem."
+                                                signInError = "Pemilihan akun dibatalkan. Silakan coba lagi."
                                             }
                                         },
                                         onError = { err ->
