@@ -6,6 +6,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.WorkManager
+import com.ndregil.inchat.core.AppBuildInfo
 import com.ndregil.inchat.data.network.ClientRegistryManager
 import com.ndregil.inchat.data.network.fcm.FcmPushManager
 import com.ndregil.inchat.data.network.fcm.XmppForegroundService
@@ -22,6 +23,9 @@ class InChatApplication : Application(), DefaultLifecycleObserver {
 
     override fun onCreate() {
         super<Application>.onCreate()
+        AppBuildInfo.isDebug = BuildConfig.DEBUG
+        AppBuildInfo.versionName = BuildConfig.VERSION_NAME
+        AppBuildInfo.launchActivityClass = MainActivity::class.java
         DebugCrashReporter.install(this)
         ClientRegistryManager.init(this)
         FcmPushManager.ensureInitialized(this)

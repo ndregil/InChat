@@ -27,14 +27,14 @@ class ClientCapsTest {
         // User specific scenario: http://xmpp.bot.com resolves to Jabber Bot and its client icon
         val botNodeCaps = ClientCaps.resolveFor("SmartBot", "smartbot@conference.org/bot", node = "http://xmpp.bot.com")
         assertEquals(ClientPlatform.BOT, botNodeCaps.platform)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, botNodeCaps.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot, botNodeCaps.iconResId)
         assertEquals("Jabber Bot", botNodeCaps.clientName)
         assertEquals("http://xmpp.bot.com", botNodeCaps.nodeUri)
 
         // Subdomain / path variations
         val botSubdomainCaps = ClientCaps.resolveFor("Helper", "helper@xmpp.org", node = "http://bot.xmpp.today/caps")
         assertEquals(ClientPlatform.BOT, botSubdomainCaps.platform)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, botSubdomainCaps.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot, botSubdomainCaps.iconResId)
         assertEquals("Jabber Bot", botSubdomainCaps.clientName)
     }
 
@@ -76,7 +76,7 @@ class ClientCapsTest {
         assertEquals(ClientPlatform.ANDROID, androidCaps.platform)
         assertEquals("InChat", androidCaps.clientName)
         assertEquals("http://ndregil.inchat", androidCaps.nodeUri)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, androidCaps.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, androidCaps.iconResId)
     }
 
     @Test
@@ -88,8 +88,8 @@ class ClientCapsTest {
             node = "http://jabbrik.ru/caps"
         )
         assertEquals(ClientPlatform.BOT, botInInchatRoom.platform)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, botInInchatRoom.iconResId)
-        assertTrue(botInInchatRoom.iconResId != com.ndregil.inchat.R.drawable.ic_client_inchat)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot, botInInchatRoom.iconResId)
+        assertTrue(botInInchatRoom.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat)
 
         // Random client without exact node must NOT get InChat icon
         val randomUser = ClientCaps.resolveFor(
@@ -97,7 +97,7 @@ class ClientCapsTest {
             jid = "userx@conference.xmpp.today/UserX",
             node = "http://unknown-node.org"
         )
-        assertTrue(randomUser.iconResId != com.ndregil.inchat.R.drawable.ic_client_inchat)
+        assertTrue(randomUser.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat)
     }
 
     @Test
@@ -125,7 +125,7 @@ class ClientCapsTest {
         assertEquals("Tkabber", caps.clientName)
         assertEquals("http://tkabber.jabber.ru/", caps.nodeUri)
         assertEquals("http://tkabber.jabber.ru/", caps.rawNode)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_tkabber, caps.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_tkabber, caps.iconResId)
     }
 
     @Test
@@ -200,27 +200,27 @@ class ClientCapsTest {
         val peerCaps1 = ClientCaps.resolveFor(name = "", jid = "room@conference.domain.org/PeerUser", node = "http://ndregil.inchat")
         assertEquals("InChat", peerCaps1.clientName)
         assertEquals(ClientPlatform.ANDROID, peerCaps1.platform)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, peerCaps1.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, peerCaps1.iconResId)
         assertTrue(peerCaps1.isIdentified())
 
         // 2. Peer InChat identified from version query (name = InChat, node = http://ndregil.inchat)
         val peerCaps2 = ClientCaps.resolveFor(name = "InChat", jid = "room@conference.domain.org/PeerUser", node = "http://ndregil.inchat")
         assertEquals("InChat", peerCaps2.clientName)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, peerCaps2.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, peerCaps2.iconResId)
 
         // 3. Exact pattern variations allowed: ndregil.inchat and inchat
         val peerCaps3 = ClientCaps.resolveFor(name = "", jid = "peer@domain.org/InChat", node = "ndregil.inchat")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, peerCaps3.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, peerCaps3.iconResId)
 
         val peerCaps4 = ClientCaps.resolveFor(name = "", jid = "peer@domain.org/InChat", node = "inchat")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, peerCaps4.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, peerCaps4.iconResId)
 
         // 4. Anything that is NOT exact must NOT resolve to InChat
         val nonExact1 = ClientCaps.resolveFor(name = "inchat-fake", jid = "fake@domain.org", node = "http://fake.inchat.org")
-        assertTrue(nonExact1.iconResId != com.ndregil.inchat.R.drawable.ic_client_inchat)
+        assertTrue(nonExact1.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat)
 
         val nonExact2 = ClientCaps.resolveFor(name = "bot", jid = "inchat-bot@domain.org/bot", node = "http://ndregil.inchat.bot.com")
-        assertTrue(nonExact2.iconResId != com.ndregil.inchat.R.drawable.ic_client_inchat)
+        assertTrue(nonExact2.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat)
     }
 
     @Test
@@ -237,20 +237,20 @@ class ClientCapsTest {
     fun testInChatVariantsAndBotSubstringSafety() {
         // 1. /caps and #ver variants of http://ndregil.inchat must resolve to InChat
         val capsVariant = ClientCaps.resolveFor("", "room@conference.domain.org/UserA", node = "http://ndregil.inchat/caps")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, capsVariant.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, capsVariant.iconResId)
         assertEquals(ClientPlatform.ANDROID, capsVariant.platform)
 
         val verVariant = ClientCaps.resolveFor("", "room@conference.domain.org/UserA", node = "http://ndregil.inchat#Qv2xAbCdEfGhIjKlMnOpQrStUvW=")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, verVariant.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, verVariant.iconResId)
         assertEquals(ClientPlatform.ANDROID, verVariant.platform)
 
         // 2. Room JID or user nickname containing "bot" ("ndregil-bot@conference...", "robot", "abbott") must NOT block InChat node
         val inBotRoom = ClientCaps.resolveFor("", "ndregil-bot@conference.jabber.org/abbott", node = "http://ndregil.inchat")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, inBotRoom.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, inBotRoom.iconResId)
         assertEquals(ClientPlatform.ANDROID, inBotRoom.platform)
 
         val robotNick = ClientCaps.resolveFor("robot", "ndregil-bot@conference.jabber.org/robot", node = "http://ndregil.inchat")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, robotNick.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, robotNick.iconResId)
 
         // Non-bot user or "abbott" in a room with "bot" in room JID must NOT turn into Jabber Bot
         val nonBotUser = ClientCaps.resolveFor("", "ndregil-bot@conference.jabber.org/alice", node = "")
@@ -264,8 +264,8 @@ class ClientCapsTest {
 
         // 3. Other ndregil packages must NEVER resolve as InChat
         val smartNg = ClientCaps.resolveFor("", "ndregil-bot@conference.jabber.org/SmartNG.2", node = "ndregil.smart-ng")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_smartng, smartNg.iconResId)
-        assertTrue(smartNg.iconResId != com.ndregil.inchat.R.drawable.ic_client_inchat)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_smartng, smartNg.iconResId)
+        assertTrue(smartNg.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat)
 
         // 4. MUC resource is a nickname, so resource="InChat" without InChat node must NOT fake InChat in MUC,
         //    whereas 1:1 chat resource="InChat" or "InChat-Android" DOES identify InChat.
@@ -273,10 +273,10 @@ class ClientCapsTest {
         assertTrue(mucNickInChat.iconResId == null)
 
         val directResourceInChat = ClientCaps.resolveFor("", "peer@domain.org/InChat-Android", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, directResourceInChat.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, directResourceInChat.iconResId)
 
         val directGeneratedResourceInChat = ClientCaps.resolveFor("", "peer@domain.org/InChat.a1b2c3", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_inchat, directGeneratedResourceInChat.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_inchat, directGeneratedResourceInChat.iconResId)
 
         val mucNickGeneratedInChat = ClientCaps.resolveFor("", "room@conference.domain.org/InChat.a1b2c3", node = "")
         assertTrue(mucNickGeneratedInChat.iconResId == null)
@@ -297,7 +297,7 @@ class ClientCapsTest {
             node = "https://dev.narayana.im/narayana/Conversations-Classic"
         )
         assertEquals("Another IM", nodeCaps1.clientName)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, nodeCaps1.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_anotherim, nodeCaps1.iconResId)
         assertEquals(ClientPlatform.ANDROID, nodeCaps1.platform)
 
         // 2. Full URL with hash
@@ -307,7 +307,7 @@ class ClientCapsTest {
             node = "https://dev.narayana.im/narayana/Conversations-Classic#12345"
         )
         assertEquals("Another IM", nodeCaps2.clientName)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, nodeCaps2.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_anotherim, nodeCaps2.iconResId)
 
         // 3. Domain node narayana.im
         val nodeCaps3 = ClientCaps.resolveFor(
@@ -316,7 +316,7 @@ class ClientCapsTest {
             node = "http://narayana.im"
         )
         assertEquals("Another IM", nodeCaps3.clientName)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, nodeCaps3.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_anotherim, nodeCaps3.iconResId)
 
         // 4. Nickname "Another IM" must NOT resolve, whereas identityName / versionName DOES resolve
         val nickCaps = ClientCaps.resolveFor(
@@ -333,10 +333,10 @@ class ClientCapsTest {
             identityName = "Another IM"
         )
         assertEquals("Another IM", identityCaps.clientName)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, identityCaps.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_anotherim, identityCaps.iconResId)
 
         // 5. Must NOT resolve to Conversations despite "Conversations-Classic" in node
-        assertTrue(nodeCaps1.iconResId != com.ndregil.inchat.R.drawable.ic_client_conversations)
+        assertTrue(nodeCaps1.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_conversations)
 
         // 6. When occupant has personal nickname (e.g. "Budi"), clientName MUST stay "Another IM" and NOT become "Budi"
         val userWithNickCaps = ClientCaps.resolveFor(
@@ -345,7 +345,7 @@ class ClientCapsTest {
             node = "https://dev.narayana.im/narayana/Conversations-Classic"
         )
         assertEquals("Another IM", userWithNickCaps.clientName)
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_anotherim, userWithNickCaps.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_anotherim, userWithNickCaps.iconResId)
         val occupant = RoomOccupant(
             nickname = "Budi",
             jid = "budi@example.org",
@@ -367,48 +367,49 @@ class ClientCapsTest {
         val bot3 = ClientCaps.resolveFor("MyBot", "room@conference.org/MyBot", node = "")
         assertEquals(null, bot3.iconResId)
 
-        // MUC occupant resource is nickname, so only 1-on-1 standalone "bot" token in resource/localpart resolves
+        // MUC occupant resource is nickname, so only 1-on-1 standalone "bot" token in resource resolves
+        // Localpart (e.g. my-bot@server.org) must NOT be misidentified as a Jabber Bot client
         val mucFreqBot = ClientCaps.resolveFor("", "room@conference.org/freq_bot", node = "")
         assertEquals(null, mucFreqBot.iconResId)
 
         val directResBot = ClientCaps.resolveFor("", "helper@server.org/freq_bot", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, directResBot.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot, directResBot.iconResId)
 
         val directLocalBot = ClientCaps.resolveFor("", "my-bot@server.org/main", node = "")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, directLocalBot.iconResId)
+        assertEquals(null, directLocalBot.iconResId)
 
         val directSubstringNonBot = ClientCaps.resolveFor("", "mybot@server.org/main", node = "")
         assertEquals(null, directSubstringNonBot.iconResId)
 
         // Arbitrary node URLs/domains containing "bot" (e.g., blaba-bot.xxx) MUST resolve to Jabber Bot
         val blabaBot1 = ClientCaps.resolveFor("HelperUser", "room@conference.org/HelperUser", node = "blaba-bot.xxx")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, blabaBot1.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot, blabaBot1.iconResId)
         assertEquals("Jabber Bot", blabaBot1.clientName)
         assertEquals(ClientPlatform.BOT, blabaBot1.platform)
 
         val blabaBot2 = ClientCaps.resolveFor("HelperUser", "room@conference.org/HelperUser", node = "https://blaba-bot.xxx/caps#ver123")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, blabaBot2.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot, blabaBot2.iconResId)
         assertEquals("Jabber Bot", blabaBot2.clientName)
 
         val blabaBot3 = ClientCaps.resolveFor("User", "room@conference.org/User", node = "http://blababot.example.com")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_jabber_bot, blabaBot3.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot, blabaBot3.iconResId)
         assertEquals("Jabber Bot", blabaBot3.clientName)
 
         // Real client node (e.g. Gajim) should NOT be overridden just because user nickname contains "bot"
         val humanWithBotNick = ClientCaps.resolveFor("Botak", "room@conference.org/Botak", node = "http://gajim.org")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_gajim, humanWithBotNick.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_gajim, humanWithBotNick.iconResId)
         assertEquals("Gajim", humanWithBotNick.clientName)
 
         // Exceptions: SmartNG and Isida bot must NOT resolve to Jabber Bot
         val smartNg = ClientCaps.resolveFor("Smart Next-Gen XMPP Bot", "room@conference.org/SmartNG", node = "ndregil.smart-ng")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_smartng, smartNg.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_smartng, smartNg.iconResId)
         assertEquals("SmartNG", smartNg.clientName)
-        assertTrue(smartNg.iconResId != com.ndregil.inchat.R.drawable.ic_client_jabber_bot)
+        assertTrue(smartNg.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot)
 
         val isida = ClientCaps.resolveFor("Isida bot", "room@conference.org/Isida", node = "http://isida-bot.com")
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_isida_bot, isida.iconResId)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_isida_bot, isida.iconResId)
         assertEquals("Isida bot", isida.clientName)
-        assertTrue(isida.iconResId != com.ndregil.inchat.R.drawable.ic_client_jabber_bot)
+        assertTrue(isida.iconResId != com.ndregil.inchat.xmppdata.R.drawable.ic_client_jabber_bot)
     }
 
     @Test
@@ -483,7 +484,7 @@ class ClientCapsTest {
 
         // B4: Exact icon lookup returns null for unknown client names
         assertEquals(null, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("SomeUnknownClient"))
-        assertEquals(com.ndregil.inchat.R.drawable.ic_client_psi_plus, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("Psi+"))
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_psi_plus, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("Psi+"))
     }
 
     private fun buildXmppError(condition: org.jivesoftware.smack.packet.StanzaError.Condition): org.jivesoftware.smack.XMPPException.XMPPErrorException {
@@ -706,7 +707,7 @@ class ClientCapsTest {
                     ClientCaps(
                         clientName = "Dino",
                         platform = ClientPlatform.DESKTOP,
-                        iconResId = com.ndregil.inchat.R.drawable.ic_client_dino,
+                        iconResId = com.ndregil.inchat.xmppdata.R.drawable.ic_client_dino,
                         source = com.ndregil.inchat.data.model.ClientCapsSource.DISCO
                     )
                 },
@@ -772,7 +773,7 @@ class ClientCapsTest {
             assertEquals("Gajim", spoofed.clientName)
             assertEquals("CustomFork", spoofed.softwareName)
             assertEquals(ClientPlatform.DESKTOP, spoofed.platform)
-            assertEquals(com.ndregil.inchat.R.drawable.ic_client_gajim, spoofed.iconResId)
+            assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_gajim, spoofed.iconResId)
 
             // 6. C4: Business rule & standalone bot token check for XEP-0092 names
             val nonBotBySubstring = com.ndregil.inchat.data.network.XmppConnectionManager.executeVersionFallbackChain(
@@ -815,7 +816,7 @@ class ClientCapsTest {
             ).getOrNull()!!
             assertEquals("Isida bot", isidaVersion.clientName)
             assertEquals("Isida bot", isidaVersion.softwareName)
-            assertEquals(com.ndregil.inchat.R.drawable.ic_client_isida_bot, isidaVersion.iconResId)
+            assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_isida_bot, isidaVersion.iconResId)
         }
     }
 

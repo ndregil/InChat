@@ -75,6 +75,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.ndregil.inchat.core.AppBuildInfo.isDebug = BuildConfig.DEBUG
+        com.ndregil.inchat.core.AppBuildInfo.versionName = BuildConfig.VERSION_NAME
+        com.ndregil.inchat.core.AppBuildInfo.launchActivityClass = MainActivity::class.java
 
         DebugCrashReporter.install(this)
 

@@ -24,4 +24,10 @@ dependencyResolutionManagement {
 
 rootProject.name = "InChat"
 
+include(":i18n")
+include(":core")
+include(":xmpp-data")
+include(":ui-components")
+include(":feature-feed-settings")
+include(":feature-chat")
 include(":app")
