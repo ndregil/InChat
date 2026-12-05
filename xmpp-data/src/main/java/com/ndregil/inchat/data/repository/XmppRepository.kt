@@ -2002,6 +2002,18 @@ class XmppRepository(
                             currentMap[postId] = existing.copy(comments = existing.comments + comment)
                             _feedInteractions.value = currentMap
                             pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+
+                            try {
+                                val notifPayload = com.ndregil.inchat.data.network.fcm.PushMessagePayload(
+                                    messageId = commentId,
+                                    roomJid = fromBareJid,
+                                    senderNickname = authorName,
+                                    body = "Mengomentari postingan Anda: $text",
+                                    timestamp = timestamp,
+                                    isDirect = true
+                                )
+                                com.ndregil.inchat.data.network.fcm.FcmPushManager.showSystemNotification(context, notifPayload)
+                            } catch (_: Exception) {}
                         }
                     } catch (e: Exception) {
                         Log.w("XmppRepository", "Failed to parse incoming feed comment: ${e.message}")
@@ -2031,6 +2043,22 @@ class XmppRepository(
                         currentMap[postId] = existing.copy(comments = updatedComments)
                         _feedInteractions.value = currentMap
                         pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+
+                        if (liked) {
+                            try {
+                                val contactMatch = findContactByBareJid(fromBareJid)
+                                val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
+                                val notifPayload = com.ndregil.inchat.data.network.fcm.PushMessagePayload(
+                                    messageId = java.util.UUID.randomUUID().toString(),
+                                    roomJid = fromBareJid,
+                                    senderNickname = authorName,
+                                    body = "Menyukai komentar Anda di feed.",
+                                    timestamp = System.currentTimeMillis(),
+                                    isDirect = true
+                                )
+                                com.ndregil.inchat.data.network.fcm.FcmPushManager.showSystemNotification(context, notifPayload)
+                            } catch (_: Exception) {}
+                        }
                     } catch (e: Exception) {
                         Log.w("XmppRepository", "Failed to parse incoming feed comment like: ${e.message}")
                     }
@@ -2053,6 +2081,22 @@ class XmppRepository(
                         currentMap[postId] = existing.copy(likesCount = updatedCount)
                         _feedInteractions.value = currentMap
                         pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+
+                        if (liked) {
+                            try {
+                                val contactMatch = findContactByBareJid(fromBareJid)
+                                val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
+                                val notifPayload = com.ndregil.inchat.data.network.fcm.PushMessagePayload(
+                                    messageId = java.util.UUID.randomUUID().toString(),
+                                    roomJid = fromBareJid,
+                                    senderNickname = authorName,
+                                    body = "Menyukai postingan feed Anda.",
+                                    timestamp = System.currentTimeMillis(),
+                                    isDirect = true
+                                )
+                                com.ndregil.inchat.data.network.fcm.FcmPushManager.showSystemNotification(context, notifPayload)
+                            } catch (_: Exception) {}
+                        }
                     } catch (e: Exception) {
                         Log.w("XmppRepository", "Failed to parse incoming feed like: ${e.message}")
                     }
@@ -6254,12 +6298,36 @@ class XmppRepository(
                 if (myJid.isBlank()) return@launch
                 try {
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
+                    var targetAuthorBare = ""
                     firestoreDb.runTransaction { transaction ->
                         val snapshot = transaction.get(docRef)
+                        targetAuthorBare = (snapshot.getString("authorJid") ?: "").trim().substringBefore("/").lowercase()
                         val likes = (snapshot.get("likes") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
                         val newLikes = if (likes.contains(myJid)) likes - myJid else likes + myJid
                         transaction.update(docRef, "likes", newLikes)
                     }.await()
+
+                    val conn = smackConnectionManager.getRawConnection()
+                    if (conn != null && smackConnectionManager.isConnected() &&
+                        targetAuthorBare.isNotBlank() && targetAuthorBare.contains("@") &&
+                        !targetAuthorBare.equals(myJid, ignoreCase = true)
+                    ) {
+                        try {
+                            val payload = org.json.JSONObject().apply {
+                                put("postId", post.id)
+                                put("liked", true)
+                                put("timestamp", System.currentTimeMillis())
+                            }.toString()
+                            val msg = org.jivesoftware.smack.packet.Message(
+                                org.jxmpp.jid.impl.JidCreate.from(targetAuthorBare),
+                                org.jivesoftware.smack.packet.Message.Type.chat
+                            ).apply {
+                                subject = "INCHAT_FEED_LIKE"
+                                body = "[FEED_LIKE]$payload"
+                            }
+                            conn.sendStanza(msg)
+                        } catch (_: Exception) {}
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -6408,12 +6476,44 @@ class XmppRepository(
                     }
 
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
+                    var targetAuthorBare = ""
                     firestoreDb.runTransaction { transaction ->
                         val snapshot = transaction.get(docRef)
+                        targetAuthorBare = (snapshot.getString("authorJid") ?: "").trim().substringBefore("/").lowercase()
                         val comments = (snapshot.get("comments") as? List<*>)
                             ?.mapNotNull { it as? Map<*, *> } ?: emptyList()
                         transaction.update(docRef, "comments", comments + commentMap)
                     }.await()
+
+                    val conn = smackConnectionManager.getRawConnection()
+                    if (conn != null && smackConnectionManager.isConnected() &&
+                        targetAuthorBare.isNotBlank() && targetAuthorBare.contains("@") &&
+                        !targetAuthorBare.equals(myJid, ignoreCase = true)
+                    ) {
+                        try {
+                            val payload = org.json.JSONObject().apply {
+                                put("postId", post.id)
+                                put("commentId", commentId)
+                                put("authorName", myName)
+                                put("text", cleanText)
+                                put("timestamp", System.currentTimeMillis())
+                                if (!commentMediaUrl.isNullOrBlank()) put("mediaUrl", commentMediaUrl)
+                                put("mediaType", commentMediaTypeStr)
+                                if (!commentFileName.isNullOrBlank()) put("fileName", commentFileName)
+                                if (!commentMime.isNullOrBlank()) put("fileMimeType", commentMime)
+                                if (!parentCommentId.isNullOrBlank()) put("parentCommentId", parentCommentId)
+                                if (!targetNick.isNullOrBlank()) put("replyToAuthorName", targetNick)
+                            }.toString()
+                            val msg = org.jivesoftware.smack.packet.Message(
+                                org.jxmpp.jid.impl.JidCreate.from(targetAuthorBare),
+                                org.jivesoftware.smack.packet.Message.Type.chat
+                            ).apply {
+                                subject = "INCHAT_FEED_COMMENT"
+                                body = "[FEED_COMMENT]$payload"
+                            }
+                            conn.sendStanza(msg)
+                        } catch (_: Exception) {}
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
