@@ -103,10 +103,12 @@ dependencies {
   implementation(project(":feature-chat"))
 
   implementation(libs.androidx.lifecycle.process)
-  implementation(libs.androidx.camera.camera2)
-  implementation(libs.androidx.camera.lifecycle)
-  implementation(libs.androidx.camera.view)
-  implementation(libs.androidx.camera.core)
+  val cameraxVersion = "1.3.4"
+  implementation("androidx.camera:camera-core:$cameraxVersion")
+  implementation("androidx.camera:camera-camera2:$cameraxVersion")
+  implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+  implementation("androidx.camera:camera-view:$cameraxVersion")
+  implementation("com.google.guava:guava:33.3.1-android")
   implementation(libs.accompanist.permissions)
   // implementation(libs.androidx.navigation.compose) // Unused in source; commented out to reduce APK size
   // implementation(libs.logging.interceptor)

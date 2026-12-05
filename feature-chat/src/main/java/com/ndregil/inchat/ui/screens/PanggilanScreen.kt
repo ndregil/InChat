@@ -687,7 +687,7 @@ private fun CameraPreviewSurface(
                     val cameraProvider = cameraProviderFuture.get()
                     providerRef = cameraProvider
                     val preview = Preview.Builder().build().apply {
-                        surfaceProvider = previewView.surfaceProvider
+                        setSurfaceProvider(previewView.surfaceProvider)
                     }
                     val preferredSelector = if (isFrontCamera) {
                         CameraSelector.DEFAULT_FRONT_CAMERA
