@@ -103,7 +103,11 @@ dependencies {
   implementation(project(":feature-chat"))
 
   implementation(libs.androidx.lifecycle.process)
-  // implementation(libs.accompanist.permissions)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
+  implementation(libs.androidx.camera.core)
+  implementation(libs.accompanist.permissions)
   // implementation(libs.androidx.navigation.compose) // Unused in source; commented out to reduce APK size
   // implementation(libs.logging.interceptor)
   // implementation(libs.protobuf.java) // Replaced by shaded protobuf inside signal-protocol-java-shaded-2.6.2.jar to avoid VerifyError with Firebase protobuf-javalite
