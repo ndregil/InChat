@@ -667,10 +667,10 @@ private fun CameraPreviewSurface(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember(context) {
-        PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+    val previewView: androidx.camera.view.PreviewView = remember(context) {
+        androidx.camera.view.PreviewView(context).apply {
+            scaleType = androidx.camera.view.PreviewView.ScaleType.FILL_CENTER
+            implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
         }
     }
 
@@ -686,8 +686,8 @@ private fun CameraPreviewSurface(
                 try {
                     val cameraProvider = cameraProviderFuture.get()
                     providerRef = cameraProvider
-                    val preview = Preview.Builder().build().apply {
-                        setSurfaceProvider(previewView.surfaceProvider)
+                    val preview: Preview = Preview.Builder().build().also { p: Preview ->
+                        p.setSurfaceProvider(previewView.surfaceProvider)
                     }
                     val preferredSelector = if (isFrontCamera) {
                         CameraSelector.DEFAULT_FRONT_CAMERA
@@ -723,7 +723,11 @@ private fun CameraPreviewSurface(
     }
 
     AndroidView(
-        factory = { previewView },
+        factory = { ctx: Context ->
+            previewView
+        },
+        update = { view: androidx.camera.view.PreviewView ->
+        },
         modifier = modifier
     )
 }
