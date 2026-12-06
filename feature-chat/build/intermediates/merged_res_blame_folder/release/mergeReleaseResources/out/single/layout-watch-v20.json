@@ -1,0 +1,10 @@
+[
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/layout-watch-v20/abc_alert_dialog_button_bar_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/layout-watch-v20/abc_alert_dialog_button_bar_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/layout-watch-v20/abc_alert_dialog_title_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/layout-watch-v20/abc_alert_dialog_title_material.xml"
+    }
+]

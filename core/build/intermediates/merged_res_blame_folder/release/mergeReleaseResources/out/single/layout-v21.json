@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "com.ndregil.inchat.core-release-19:/layout-v21/notification_template_custom_big.xml",
+        "source": "com.ndregil.inchat.core-core-1.15.0-7:/layout-v21/notification_template_custom_big.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.core-release-19:/layout-v21/notification_action_tombstone.xml",
+        "source": "com.ndregil.inchat.core-core-1.15.0-7:/layout-v21/notification_action_tombstone.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.core-release-19:/layout-v21/notification_template_icon_group.xml",
+        "source": "com.ndregil.inchat.core-core-1.15.0-7:/layout-v21/notification_template_icon_group.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.core-release-19:/layout-v21/notification_action.xml",
+        "source": "com.ndregil.inchat.core-core-1.15.0-7:/layout-v21/notification_action.xml"
+    }
+]

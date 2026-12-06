@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "com.ndregil.inchat.uicomponents.ui-components-release-55:/font/jetbrains_mono.ttf",
+        "source": "com.ndregil.inchat.uicomponents.ui-components-main-56:/font/jetbrains_mono.ttf"
+    },
+    {
+        "merged": "com.ndregil.inchat.uicomponents.ui-components-release-55:/font/nunito.ttf",
+        "source": "com.ndregil.inchat.uicomponents.ui-components-main-56:/font/nunito.ttf"
+    },
+    {
+        "merged": "com.ndregil.inchat.uicomponents.ui-components-release-55:/font/plus_jakarta_sans.ttf",
+        "source": "com.ndregil.inchat.uicomponents.ui-components-main-56:/font/plus_jakarta_sans.ttf"
+    },
+    {
+        "merged": "com.ndregil.inchat.uicomponents.ui-components-release-55:/font/merriweather.ttf",
+        "source": "com.ndregil.inchat.uicomponents.ui-components-main-56:/font/merriweather.ttf"
+    }
+]

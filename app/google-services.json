@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "611465112671",
+    "project_id": "gen-lang-client-0326057234",
+    "storage_bucket": "gen-lang-client-0326057234.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:611465112671:android:cb72557c5bfca0b010ffea",
+        "android_client_info": {
+          "package_name": "com.ndregil.inchat"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "611465112671-oh15emujpkpqs39tklu4td5k7nsfnrlq.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.ndregil.inchat",
+            "certificate_hash": "f3f067b4606c51e6cb144e3b45fdcccf870fa1bd"
+          }
+        },
+        {
+          "client_id": "611465112671-lgh42s2hn6c1gq57o7qknmbosvq0mdnt.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAQyI-uEPYHYonSHjOlRzBe9bnFVWp0gow"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "611465112671-lgh42s2hn6c1gq57o7qknmbosvq0mdnt.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

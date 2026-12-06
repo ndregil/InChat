@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-release-75:/layout-v21/notification_template_custom_big.xml",
+        "source": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-core-1.15.0-37:/layout-v21/notification_template_custom_big.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-release-75:/layout-v21/notification_action.xml",
+        "source": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-core-1.15.0-37:/layout-v21/notification_action.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-release-75:/layout-v21/notification_action_tombstone.xml",
+        "source": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-core-1.15.0-37:/layout-v21/notification_action_tombstone.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-release-75:/layout-v21/notification_template_icon_group.xml",
+        "source": "com.ndregil.inchat.featurefeedsettings.feature-feed-settings-core-1.15.0-37:/layout-v21/notification_template_icon_group.xml"
+    }
+]

@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "com.ndregil.inchat.xmppdata.xmpp-data-release-60:/drawable-watch-v20/abc_dialog_material_background.xml",
+        "source": "com.ndregil.inchat.xmppdata.xmpp-data-appcompat-1.2.0-25:/drawable-watch-v20/abc_dialog_material_background.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.xmppdata.xmpp-data-release-60:/drawable-watch-v20/common_google_signin_btn_text_disabled.xml",
+        "source": "com.ndregil.inchat.xmppdata.xmpp-data-play-services-auth-21.1.1-53:/drawable-watch-v20/common_google_signin_btn_text_disabled.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.xmppdata.xmpp-data-release-60:/drawable-watch-v20/common_google_signin_btn_text_dark_normal.xml",
+        "source": "com.ndregil.inchat.xmppdata.xmpp-data-play-services-auth-21.1.1-53:/drawable-watch-v20/common_google_signin_btn_text_dark_normal.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.xmppdata.xmpp-data-release-60:/drawable-watch-v20/common_google_signin_btn_text_light_normal.xml",
+        "source": "com.ndregil.inchat.xmppdata.xmpp-data-play-services-auth-21.1.1-53:/drawable-watch-v20/common_google_signin_btn_text_light_normal.xml"
+    }
+]

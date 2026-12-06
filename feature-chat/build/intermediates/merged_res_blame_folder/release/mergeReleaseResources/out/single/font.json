@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/font/jetbrains_mono.ttf",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-83:/font/jetbrains_mono.ttf"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/font/nunito.ttf",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-83:/font/nunito.ttf"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/font/plus_jakarta_sans.ttf",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-83:/font/plus_jakarta_sans.ttf"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/font/merriweather.ttf",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-83:/font/merriweather.ttf"
+    }
+]

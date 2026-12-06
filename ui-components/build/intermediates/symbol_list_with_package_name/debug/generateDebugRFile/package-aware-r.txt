@@ -1,0 +1,5 @@
+com.ndregil.inchat.uicomponents
+font jetbrains_mono
+font merriweather
+font nunito
+font plus_jakarta_sans

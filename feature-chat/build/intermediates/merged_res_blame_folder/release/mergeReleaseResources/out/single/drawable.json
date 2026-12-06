@@ -1,0 +1,470 @@
+[
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_anotherim.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_anotherim.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_bombusmod.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_bombusmod.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_passkey.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-credentials-1.5.0-11:/drawable/ic_passkey.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_voice_search_api_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_voice_search_api_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_menu_share_mtrl_alpha.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_menu_share_mtrl_alpha.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_text_disabled.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_text_disabled.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_call_decline_low.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/ic_call_decline_low.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_btn_check_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_btn_check_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_rss_bot.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_rss_bot.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/tooltip_frame_dark.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/tooltip_frame_dark.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_monal.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_monal.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_icon_light_normal.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_icon_light_normal.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_radio_off_mtrl.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_radio_off_mtrl.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_blabber.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_blabber.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_other_sign_in.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-credentials-1.5.0-11:/drawable/ic_other_sign_in.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_icon_dark_normal.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_icon_dark_normal.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_clear_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_clear_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_seekbar_thumb_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_seekbar_thumb_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_psi.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_psi.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_poezio.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_poezio.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_search_api_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_search_api_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_psi_plus.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_psi_plus.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_checkbox_unchecked_to_checked_mtrl_animation.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_checkbox_unchecked_to_checked_mtrl_animation.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_jabber_bot.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_jabber_bot.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_menu_selectall_mtrl_alpha.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_menu_selectall_mtrl_alpha.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_call_decline.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/ic_call_decline.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_text_dark.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_text_dark.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_pyicq.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_pyicq.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_btn_radio_material_anim.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_btn_radio_material_anim.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_text_light_focused.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_text_light_focused.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_call_answer_video.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/ic_call_answer_video.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_monocles.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_monocles.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_checkbox_checked_to_unchecked_mtrl_animation.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_checkbox_checked_to_unchecked_mtrl_animation.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_call_answer_video_low.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/ic_call_answer_video_low.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_icon_dark.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_icon_dark.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_inchat.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_inchat.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_tab_indicator_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_tab_indicator_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_call_answer_low.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/ic_call_answer_low.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_profanity.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_profanity.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_qip.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_qip.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_text_dark_normal.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_text_dark_normal.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_miranda.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_miranda.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_icon_disabled.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_icon_disabled.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_mcabber.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_mcabber.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_text_light_normal.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_text_light_normal.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_star_half_black_48dp.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_star_half_black_48dp.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/notification_tile_bg.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/notification_tile_bg.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_text_dark_focused.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_text_dark_focused.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_twitter.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_twitter.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_bombus.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_bombus.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_cab_background_internal_bg.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_cab_background_internal_bg.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_star_black_48dp.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_star_black_48dp.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_beagleim.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_beagleim.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_btn_default_mtrl_shape.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_btn_default_mtrl_shape.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_list_selector_holo_light.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_list_selector_holo_light.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_kopete.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_kopete.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_seekbar_tick_mark_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_seekbar_tick_mark_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_yaxim.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_yaxim.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_ab_back_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_ab_back_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_switch_thumb_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_switch_thumb_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ratingbar_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ratingbar_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_icon_light.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_icon_light.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_go_search_api_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_go_search_api_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/notification_bg.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/notification_bg.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_gajim.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_gajim.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_btn_radio_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_btn_radio_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_radio_on_to_off_mtrl_animation.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_radio_on_to_off_mtrl_animation.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_icon_dark_focused.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_icon_dark_focused.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_menu_paste_mtrl_am_alpha.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_menu_paste_mtrl_am_alpha.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_list_selector_background_transition_holo_dark.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_list_selector_background_transition_holo_dark.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_radio_off_to_on_mtrl_animation.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_radio_off_to_on_mtrl_animation.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_list_selector_background_transition_holo_light.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_list_selector_background_transition_holo_light.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_call_answer.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/ic_call_answer.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_radio_on_mtrl.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_radio_on_mtrl.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_pidgin.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_pidgin.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_cheogram.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_cheogram.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_menu_cut_mtrl_alpha.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_menu_cut_mtrl_alpha.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_archon.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_archon.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_btn_check_material_anim.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_btn_check_material_anim.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_miranda_ng.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_miranda_ng.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/notification_icon_background.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/notification_icon_background.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_item_background_holo_light.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_item_background_holo_light.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ratingbar_small_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ratingbar_small_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_item_background_holo_dark.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_item_background_holo_dark.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_seekbar_track_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_seekbar_track_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_slixmpp.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_slixmpp.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_movim.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_movim.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_tkabber.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_tkabber.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_c0nnect.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_c0nnect.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_menu_overflow_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_menu_overflow_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_btn_borderless_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_btn_borderless_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_vector_test.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-resources-1.6.1-25:/drawable/abc_vector_test.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/notification_bg_low.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-core-1.15.0-42:/drawable/notification_bg_low.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_icon_light_focused.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_icon_light_focused.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_jtalk.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_jtalk.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_list_selector_holo_dark.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_list_selector_holo_dark.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/common_google_signin_btn_text_light.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-play-services-base-18.5.0-2:/drawable/common_google_signin_btn_text_light.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_checkbox_unchecked_mtrl.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_checkbox_unchecked_mtrl.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_bombus_qd.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_bombus_qd.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_cab_background_top_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_cab_background_top_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_password.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-credentials-1.5.0-11:/drawable/ic_password.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_conversations.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_conversations.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_spinner_textfield_background_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_spinner_textfield_background_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_arrow_drop_right_black_24dp.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_arrow_drop_right_black_24dp.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_textfield_search_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_textfield_search_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ratingbar_indicator_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ratingbar_indicator_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/btn_checkbox_checked_mtrl.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/btn_checkbox_checked_mtrl.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_ic_menu_copy_mtrl_am_alpha.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_ic_menu_copy_mtrl_am_alpha.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_google.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_google.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/test_level_drawable.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/test_level_drawable.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_smartng.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_smartng.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_jimm.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_jimm.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_isida_bot.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_isida_bot.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/abc_text_cursor_material.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/abc_text_cursor_material.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_ya_online.png",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_ya_online.png"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/ic_client_dino.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-release-84:/drawable/ic_client_dino.xml"
+    },
+    {
+        "merged": "com.ndregil.inchat.featurechat.feature-chat-release-80:/drawable/tooltip_frame_light.xml",
+        "source": "com.ndregil.inchat.featurechat.feature-chat-appcompat-1.6.1-8:/drawable/tooltip_frame_light.xml"
+    }
+]

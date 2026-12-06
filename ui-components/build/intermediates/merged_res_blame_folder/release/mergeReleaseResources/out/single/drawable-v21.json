@@ -1,0 +1,6 @@
+[
+    {
+        "merged": "com.ndregil.inchat.uicomponents.ui-components-release-55:/drawable-v21/notification_action_background.xml",
+        "source": "com.ndregil.inchat.uicomponents.ui-components-core-1.15.0-25:/drawable-v21/notification_action_background.xml"
+    }
+]
