@@ -1,0 +1,185 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidJidDocId(jid) {
+      return jid is string && jid.size() >= 3 && jid.size() <= 256 && jid.matches('^[a-zA-Z0-9_.@+\\-]+$');
+    }
+
+    function isValidAdminDocId(adminId) {
+      return adminId is string && adminId.size() >= 3 && adminId.size() <= 256 && adminId.matches('^[a-zA-Z0-9_.@+\\-]+$');
+    }
+
+    function isOwner() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'kangndregil@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isOwner() || (
+        isSignedIn() &&
+        request.auth.token.email_verified == true && (
+          exists(/databases/$(database)/documents/jelajah_admins/$(request.auth.uid)) ||
+          (request.auth.token.email is string &&
+            exists(/databases/$(database)/documents/jelajah_admins/$(request.auth.token.email.lower())))
+        )
+      );
+    }
+
+    function isBannedJid(jid) {
+      return isValidJidDocId(jid) &&
+        exists(/databases/$(database)/documents/jelajah_banned/$(jid));
+    }
+
+    function isValidJelajahPost(data) {
+      return data.keys().hasAll(['id', 'authorJid', 'authorName', 'text', 'mediaType', 'timestamp', 'likes', 'comments']) &&
+        data.keys().hasOnly(['id', 'authorJid', 'authorName', 'authorUid', 'text', 'mediaUrl', 'mediaType', 'timestamp', 'likes', 'comments']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.authorJid is string && data.authorJid.size() >= 1 && data.authorJid.size() <= 256 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 128 &&
+        (!('authorUid' in data) || data.authorUid == null || (data.authorUid is string && data.authorUid.size() <= 128)) &&
+        data.text is string && data.text.size() <= 5000 &&
+        (!('mediaUrl' in data) || data.mediaUrl == null || (data.mediaUrl is string && data.mediaUrl.size() <= 2048)) &&
+        data.mediaType in ['TEXT', 'IMAGE', 'VIDEO', 'FILE'] &&
+        data.timestamp is number && data.timestamp > 0 &&
+        data.likes is list && data.likes.size() <= 5000 && (data.likes.size() == 0 || data.likes[0] is string) &&
+        data.comments is list && data.comments.size() <= 1000 && (data.comments.size() == 0 || data.comments[0] is map);
+    }
+
+    function isValidBannedUser(data, banId) {
+      return data.keys().hasAll(['jid', 'reason', 'bannedByUid', 'bannedAt']) &&
+        data.keys().hasOnly(['jid', 'reason', 'bannedByUid', 'bannedByEmail', 'bannedAt']) &&
+        data.jid is string && data.jid == banId && data.jid.size() >= 3 && data.jid.size() <= 256 &&
+        data.reason is string && data.reason.size() <= 500 &&
+        data.bannedByUid is string && data.bannedByUid == request.auth.uid && data.bannedByUid.size() <= 128 &&
+        (!('bannedByEmail' in data) || data.bannedByEmail == null || (data.bannedByEmail is string && data.bannedByEmail.size() <= 256)) &&
+        data.bannedAt is timestamp && data.bannedAt <= request.time;
+    }
+
+    function isValidReportCreate(data) {
+      return data.keys().hasAll(['postId', 'postAuthorJid', 'postAuthorName', 'postSnippet', 'reporterJid', 'reason', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['postId', 'commentId', 'postAuthorJid', 'postAuthorName', 'postSnippet', 'reporterJid', 'reason', 'status', 'createdAt']) &&
+        data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
+        (!('commentId' in data) || data.commentId == null || (data.commentId is string && data.commentId.size() <= 128)) &&
+        data.postAuthorJid is string && data.postAuthorJid.size() >= 1 && data.postAuthorJid.size() <= 256 &&
+        data.postAuthorName is string && data.postAuthorName.size() >= 1 && data.postAuthorName.size() <= 128 &&
+        data.postSnippet is string && data.postSnippet.size() <= 500 &&
+        data.reporterJid is string && data.reporterJid.size() >= 1 && data.reporterJid.size() <= 256 &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+        data.status == 'OPEN' &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidReportUpdate(data) {
+      return data.keys().hasAll(['postId', 'postAuthorJid', 'postAuthorName', 'postSnippet', 'reporterJid', 'reason', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['postId', 'commentId', 'postAuthorJid', 'postAuthorName', 'postSnippet', 'reporterJid', 'reason', 'status', 'createdAt', 'resolvedByUid']) &&
+        data.postId == existing().postId &&
+        data.postAuthorJid == existing().postAuthorJid &&
+        data.reporterJid == existing().reporterJid &&
+        data.createdAt == existing().createdAt &&
+        data.status in ['OPEN', 'RESOLVED', 'DISMISSED'] &&
+        (!('resolvedByUid' in data) || data.resolvedByUid == null || (data.resolvedByUid is string && data.resolvedByUid == request.auth.uid && data.resolvedByUid.size() <= 128));
+    }
+
+    function isValidAdminDoc(data, adminId) {
+      return data.keys().hasAll(['email', 'displayName', 'addedByUid', 'addedAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'addedByUid', 'addedAt']) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 256 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.email == data.email.lower() &&
+        (!adminId.matches('.*@.*') || data.email == adminId) &&
+        data.email != 'kangndregil@gmail.com' &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 128 &&
+        data.addedByUid is string && data.addedByUid == request.auth.uid && data.addedByUid.size() <= 128 &&
+        data.addedAt is timestamp && data.addedAt <= request.time;
+    }
+
+    // Public Jelajah posts: readable by all, writable with schema validation, moderation restricted to verified Google Admins
+    match /jelajah_posts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if true;
+
+      allow create: if isValidId(postId) &&
+        isValidJelajahPost(incoming()) &&
+        incoming().id == postId &&
+        (!('authorUid' in incoming()) || incoming().authorUid == null || (isSignedIn() && incoming().authorUid == request.auth.uid)) &&
+        (isAdmin() || !isBannedJid(incoming().authorJid));
+
+      allow update: if isValidId(postId) &&
+        isValidJelajahPost(incoming()) && (
+          isAdmin() || (
+            incoming().id == existing().id &&
+            incoming().authorJid == existing().authorJid &&
+            incoming().authorName == existing().authorName &&
+            (!('authorUid' in existing()) ? (!('authorUid' in incoming()) || incoming().authorUid == null) : incoming().authorUid == existing().authorUid) &&
+            incoming().text == existing().text &&
+            (!('mediaUrl' in existing()) ? (!('mediaUrl' in incoming()) || incoming().mediaUrl == null) : incoming().mediaUrl == existing().mediaUrl) &&
+            incoming().mediaType == existing().mediaType &&
+            incoming().timestamp == existing().timestamp &&
+            incoming().diff(existing()).affectedKeys().hasAny(['likes', 'comments']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'comments'])
+          )
+        );
+
+      allow delete: if isValidId(postId) && (
+        isAdmin() ||
+        (isSignedIn() && 'authorUid' in existing() && existing().authorUid == request.auth.uid)
+      );
+    }
+
+    // Banned XMPP JIDs: individual doc check allowed so client knows if current JID is banned; full list & mutations strictly Admin only
+    match /jelajah_banned/{banId} {
+      allow get: if isValidJidDocId(banId);
+      allow list: if isAdmin();
+      allow create, update: if isValidJidDocId(banId) && isAdmin() && isValidBannedUser(incoming(), banId);
+      allow delete: if isValidJidDocId(banId) && isAdmin();
+    }
+
+    // Reports queue: any non-banned user can submit a report; reading/updating/deleting restricted strictly to Admin
+    match /jelajah_reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(reportId) && isValidReportCreate(incoming()) && !isBannedJid(incoming().reporterJid);
+      allow update: if isValidId(reportId) && isAdmin() && isValidReportUpdate(incoming());
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // Admin registry: verified user can check their own UID/email doc;
+    // listing and adding/updating/removing admins strictly restricted to Owner only
+    match /jelajah_admins/{adminId} {
+      allow get: if isValidAdminDocId(adminId) && isSignedIn() && (
+        isOwner() || (
+          request.auth.token.email_verified == true && (
+            request.auth.uid == adminId ||
+            (request.auth.token.email is string && request.auth.token.email.lower() == adminId)
+          )
+        )
+      );
+      allow list: if isOwner();
+      allow create, update: if isValidAdminDocId(adminId) && isOwner() && isValidAdminDoc(incoming(), adminId);
+      allow delete: if isValidAdminDocId(adminId) && isOwner();
+    }
+  }
+}

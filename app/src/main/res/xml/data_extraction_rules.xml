@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="omemo_prefs.xml"/>
+        <exclude domain="sharedpref" path="omemo_trust_prefs.xml"/>
+        <exclude domain="sharedpref" path="omemo_room_prefs.xml"/>
+        <exclude domain="file" path="omemo"/>
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="omemo_prefs.xml"/>
+        <exclude domain="sharedpref" path="omemo_trust_prefs.xml"/>
+        <exclude domain="sharedpref" path="omemo_room_prefs.xml"/>
+        <exclude domain="file" path="omemo"/>
+    </device-transfer>
+</data-extraction-rules>

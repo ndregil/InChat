@@ -1,0 +1,1048 @@
+package com.ndregil.inchat.data.network
+
+import android.util.Log
+import com.ndregil.inchat.data.model.UserPresence
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.jivesoftware.smack.SmackException
+import org.jivesoftware.smack.StanzaListener
+import org.jivesoftware.smack.filter.StanzaTypeFilter
+import org.jivesoftware.smack.packet.Element
+import org.jivesoftware.smack.packet.Message
+import org.jivesoftware.smack.packet.Presence
+import org.jivesoftware.smack.packet.XmlEnvironment
+import org.jivesoftware.smack.tcp.XMPPTCPConnection
+import org.jivesoftware.smackx.pubsub.EventElement
+import org.jivesoftware.smackx.pubsub.ItemsExtension
+import org.jivesoftware.smackx.pubsub.LeafNode
+import org.jivesoftware.smackx.pubsub.PayloadItem
+import org.jivesoftware.smackx.pubsub.PubSubManager
+import org.jivesoftware.smackx.pubsub.SimplePayload
+import org.jivesoftware.smackx.vcardtemp.VCardManager
+import org.jivesoftware.smackx.vcardtemp.packet.VCard
+import org.jxmpp.jid.impl.JidCreate
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Manager class for fetching and caching user and room avatars via XMPP vCard-temp (XEP-0054),
+ * vCard-Based Avatars (XEP-0153), and User Avatar PEP/PubSub (XEP-0084).
+ * Caches avatars in memory and Room SQLite using room-scoped ("room@muc/nick") or real JID keys.
+ */
+class XmppAvatarManager(
+    private val connectionManager: XmppConnectionManager,
+    private val avatarDao: com.ndregil.inchat.data.local.dao.AvatarDao,
+    private val scope: CoroutineScope
+) {
+    private val TAG = "XmppAvatarManager"
+
+    // Optional resolver injected by XmppRepository to detect custom MUC room domains
+    var mucDomainResolver: ((String) -> Boolean)? = null
+
+    // In-memory cache: room-scoped/bare JID Avatar key -> Avatar ByteArray
+    private val avatarCache = ConcurrentHashMap<String, ByteArray>()
+
+    // Track last advertised SHA-1 hash per key (from XEP-0153 <photo> or XEP-0084 <info id>)
+    private val photoHashCache = ConcurrentHashMap<String, String>()
+
+    // Track SHA-1 hash of currently cached/stored bytes per key for integrity & freshness check
+    private val storedHashCache = ConcurrentHashMap<String, String>()
+
+    // Negative cache: track keys confirmed to have no avatar with a 10-minute TTL
+    private val noAvatarTtlMs = 600_000L
+    private val noAvatarCache = ConcurrentHashMap<String, Long>()
+    private val noAvatarSet = object : java.util.AbstractSet<String>() {
+        override val size: Int
+            get() {
+                pruneExpiredNoAvatar()
+                return noAvatarCache.size
+            }
+
+        override fun iterator(): MutableIterator<String> {
+            pruneExpiredNoAvatar()
+            return noAvatarCache.keys().asIterator()
+        }
+
+        override fun contains(element: String): Boolean {
+            val clean = element.lowercase()
+            val ts = noAvatarCache[clean] ?: return false
+            if (System.currentTimeMillis() - ts > noAvatarTtlMs) {
+                noAvatarCache.remove(clean)
+                return false
+            }
+            return true
+        }
+
+        override fun add(element: String): Boolean {
+            noAvatarCache[element.lowercase()] = System.currentTimeMillis()
+            return true
+        }
+
+        override fun remove(element: String): Boolean {
+            return noAvatarCache.remove(element.lowercase()) != null
+        }
+
+        override fun clear() {
+            noAvatarCache.clear()
+        }
+    }
+
+    private fun pruneExpiredNoAvatar() {
+        val now = System.currentTimeMillis()
+        noAvatarCache.entries.removeIf { now - it.value > noAvatarTtlMs }
+    }
+
+    // In-flight fetches to avoid duplicate concurrent queries for the same key
+    private val inFlightSet = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    // Flow to notify subscribers when a new avatar is fetched or cleared
+    private val _avatarUpdates = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val avatarUpdates: SharedFlow<String> = _avatarUpdates.asSharedFlow()
+
+    // Bounded concurrency so occupant avatar bursts do not saturate weak connections
+    private val fetchSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+    private var currentConnection: XMPPTCPConnection? = null
+    private var lastListenerConnection: XMPPTCPConnection? = null
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            try {
+                // Clean up legacy nick-only avatar rows without '@'
+                avatarDao.deleteAvatarsWithoutAt()
+
+                val dbAvatars = avatarDao.getAllAvatars()
+                var loadedCount = 0
+                dbAvatars.forEach { entity ->
+                    if (entity.avatarBytes.isNotEmpty() && entity.jid.contains("@")) {
+                        val key = resolveAvatarKey(entity.jid)
+                        if (key.isNotEmpty()) {
+                            avatarCache[key] = entity.avatarBytes
+                            storedHashCache[key] = sha1Hash(entity.avatarBytes)
+                            loadedCount++
+                        }
+                    }
+                }
+                Log.i(TAG, "Memuat $loadedCount avatar dari SQLite ke cache memori.")
+                if (loadedCount > 0) {
+                    _avatarUpdates.emit("preloaded")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal memuat avatar dari database: ${e.message}")
+            }
+        }
+    }
+
+    fun onConnectionReady(connection: XMPPTCPConnection) {
+        currentConnection = connection
+        noAvatarSet.clear()
+        inFlightSet.clear()
+        setupPepAndVCardUpdateListeners(connection)
+        scope.launch(Dispatchers.IO) {
+            val ownBareJid = connection.user?.asBareJid()?.toString()
+            if (!ownBareJid.isNullOrBlank()) {
+                val ownKey = resolveAvatarKey(ownBareJid)
+                storedHashCache[ownKey]?.let { cachedHash ->
+                    connectionManager.setOwnAvatarPhotoHash(cachedHash)
+                }
+                _avatarUpdates.emit("connection_ready")
+                refreshOwnAvatar(ownBareJid)
+            } else {
+                _avatarUpdates.emit("connection_ready")
+            }
+        }
+    }
+
+    /**
+     * Proactively fetches the authenticated user's own avatar from the server (PEP / VCard)
+     * so profile cards and own presence photo hash stay up to date after login/reconnect.
+     */
+    fun refreshOwnAvatar(ownJid: String) {
+        val bare = ownJid.trim().substringBefore("/")
+        if (bare.isBlank() || !bare.contains("@")) return
+        val key = resolveAvatarKey(bare)
+        if (key.isEmpty()) return
+        noAvatarSet.remove(key)
+        scope.launch(Dispatchers.IO) {
+            if (!inFlightSet.add(key)) return@launch
+            try {
+                val conn = currentConnection
+                if (conn == null || !conn.isAuthenticated) return@launch
+                fetchSemaphore.withPermit {
+                    val outcome = fetchAvatarInternal(bare)
+                    if (outcome.bytes != null && outcome.bytes.isNotEmpty()) {
+                        storeAvatarBytes(bare, outcome.bytes)
+                        val newHash = storedHashCache[key]
+                        if (!newHash.isNullOrBlank()) {
+                            connectionManager.setOwnAvatarPhotoHash(newHash)
+                        }
+                    } else if (outcome.confirmedMissing && currentConnection?.isAuthenticated == true) {
+                        clearAvatarForJid(bare)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal menyegarkan avatar sendiri untuk $bare: ${e.message}")
+            } finally {
+                inFlightSet.remove(key)
+            }
+        }
+    }
+
+    private fun extractPayloadXml(payload: Any?): String {
+        if (payload == null) return ""
+        return try {
+            when (payload) {
+                is SimplePayload -> payload.toXML().toString()
+                is Element -> payload.toXML(XmlEnvironment.EMPTY).toString()
+                else -> payload.toString()
+            }
+        } catch (_: Exception) {
+            payload.toString()
+        }
+    }
+
+    private fun setupPepAndVCardUpdateListeners(connection: XMPPTCPConnection) {
+        if (lastListenerConnection === connection) return
+        lastListenerConnection = connection
+        val pepListener = StanzaListener { stanza ->
+            val msg = stanza as Message
+            val event = try {
+                EventElement.from(msg)
+            } catch (_: Exception) {
+                null
+            }
+
+            if (event != null) {
+                val from = msg.from?.asBareJid()?.toString() ?: return@StanzaListener
+                event.extensions.filterIsInstance<ItemsExtension>().forEach { items ->
+                    if (items.node == "urn:xmpp:avatar:metadata") {
+                        handleMetadataEvent(from, items)
+                    }
+                }
+            }
+        }
+        connection.addAsyncStanzaListener(pepListener, StanzaTypeFilter(Message::class.java))
+
+        // Listen for XEP-0153 (<x xmlns='vcard-temp:x:update'><photo>HASH</photo></x> or <photo/>) in presence
+        val presenceListener = StanzaListener { stanza ->
+            val presence = stanza as Presence
+            val vcardUpdate = presence.getExtension<org.jivesoftware.smack.packet.ExtensionElement>("x", "vcard-temp:x:update")
+                ?: return@StanzaListener
+            val xml = extractPayloadXml(vcardUpdate)
+            val hasPhotoTag = Regex("<photo\\b", RegexOption.IGNORE_CASE).containsMatchIn(xml)
+            if (!hasPhotoTag) return@StanzaListener
+
+            val selfClosing = Regex("<photo\\b[^>]*/\\s*>", RegexOption.IGNORE_CASE).containsMatchIn(xml)
+            val contentMatch = Regex("<photo\\b[^>]*>(.*?)</photo>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).find(xml)
+            val hash = when {
+                contentMatch != null -> contentMatch.groupValues[1].trim()
+                selfClosing -> ""
+                else -> return@StanzaListener
+            }
+
+            val fromJid = presence.from?.toString() ?: return@StanzaListener
+            val bareJid = presence.from?.asBareJid()?.toString() ?: fromJid.substringBefore("/")
+
+            if (hash.isEmpty()) {
+                // Empty <photo/> signals avatar removal per XEP-0153
+                clearAvatarForJid(fromJid)
+                return@StanzaListener
+            }
+
+            val normHash = hash.lowercase()
+            val targetKey = resolveAvatarKey(fromJid)
+            if (targetKey.isEmpty()) return@StanzaListener
+
+            val prevAdvertised = photoHashCache[targetKey]
+            val currentStoredHash = storedHashCache[targetKey]
+            photoHashCache[targetKey] = normHash
+            noAvatarSet.remove(targetKey)
+
+            if (prevAdvertised != normHash || currentStoredHash != normHash || !avatarCache.containsKey(targetKey)) {
+                fetchAvatarAsync(
+                    jid = fromJid,
+                    cacheKey = targetKey,
+                    forceRefresh = true,
+                    expectedHash = normHash
+                )
+            }
+            if (isMucDomain(bareJid) && !avatarCache.containsKey(bareJid.lowercase())) {
+                noAvatarSet.remove(bareJid.lowercase())
+            }
+        }
+        connection.addAsyncStanzaListener(presenceListener, StanzaTypeFilter(Presence::class.java))
+    }
+
+    private fun handleMetadataEvent(fromJid: String, items: ItemsExtension) {
+        if (items.items.isEmpty()) {
+            clearAvatarForJid(fromJid)
+            return
+        }
+        val item = items.items.firstOrNull() as? PayloadItem<*>
+        if (item == null) {
+            clearAvatarForJid(fromJid)
+            return
+        }
+        val payload = extractPayloadXml(item.payload)
+
+        val hashRegex = "id=['\"]([^'\"]+)['\"]".toRegex()
+        val urlRegex = "url=['\"]([^'\"]+)['\"]".toRegex()
+        val hash = hashRegex.find(payload)?.groupValues?.get(1)?.trim()
+        val url = urlRegex.find(payload)?.groupValues?.get(1)?.trim()
+
+        if (!hash.isNullOrBlank() || !url.isNullOrBlank()) {
+            val targetKey = resolveAvatarKey(fromJid)
+            if (targetKey.isNotEmpty()) {
+                noAvatarSet.remove(targetKey)
+                if (!hash.isNullOrBlank()) {
+                    photoHashCache[targetKey] = hash.lowercase()
+                }
+            }
+            Log.d(TAG, "Menerima metadata avatar PEP untuk $fromJid (hash=$hash, url=$url)")
+            scope.launch {
+                if (!hash.isNullOrBlank()) {
+                    fetchPepAvatarData(fromJid, hash, url)
+                } else if (!url.isNullOrBlank()) {
+                    downloadHttpAvatar(url)?.let { bytes ->
+                        storeAvatarBytes(fromJid, bytes)
+                    }
+                }
+            }
+        } else {
+            // Empty <metadata/> disables/removes PEP avatar per XEP-0084
+            clearAvatarForJid(fromJid)
+        }
+    }
+
+    private fun clearAvatarForJid(jid: String) {
+        val key = resolveAvatarKey(jid)
+        if (key.isEmpty()) return
+        avatarCache.remove(key)
+        photoHashCache.remove(key)
+        storedHashCache.remove(key)
+        noAvatarSet.add(key)
+
+        val ownBare = currentConnection?.user?.asBareJid()?.toString()?.lowercase()
+        if (ownBare != null && key == resolveAvatarKey(ownBare)) {
+            connectionManager.setOwnAvatarPhotoHash(null)
+        }
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                avatarDao.deleteAvatar(key)
+                val rawLower = jid.trim().lowercase()
+                if (rawLower.isNotEmpty() && rawLower != key) {
+                    avatarDao.deleteAvatar(rawLower)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal menghapus avatar dari database untuk $key: ${e.message}")
+            }
+            _avatarUpdates.emit(key)
+            if (!jid.equals(key, ignoreCase = true)) {
+                _avatarUpdates.emit(jid)
+            }
+        }
+    }
+
+    private suspend fun storeAvatarBytes(jid: String, bytes: ByteArray, advertisedHash: String? = null) {
+        if (bytes.isEmpty()) return
+        val key = resolveAvatarKey(jid)
+        if (key.isEmpty()) return
+
+        val actualHash = sha1Hash(bytes)
+        avatarCache[key] = bytes
+        storedHashCache[key] = actualHash
+        photoHashCache[key] = advertisedHash?.trim()?.lowercase()?.ifBlank { null } ?: actualHash
+        noAvatarSet.remove(key)
+
+        avatarDao.insertAvatar(com.ndregil.inchat.data.local.entity.AvatarEntity(key, bytes))
+
+        val ownBare = currentConnection?.user?.asBareJid()?.toString()
+        if (!ownBare.isNullOrBlank() && key == resolveAvatarKey(ownBare)) {
+            connectionManager.setOwnAvatarPhotoHash(actualHash)
+        }
+
+        _avatarUpdates.emit(key)
+        if (!jid.equals(key, ignoreCase = true)) {
+            _avatarUpdates.emit(jid)
+        }
+    }
+
+    private suspend fun fetchPepAvatarData(
+        fromJid: String,
+        hash: String,
+        fallbackUrl: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val connection = currentConnection ?: return@withContext
+        val normHash = hash.trim().lowercase()
+        try {
+            val pubSubManager = PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(fromJid))
+            val node = pubSubManager.getLeafNode("urn:xmpp:avatar:data")
+            val items = node.getItems<PayloadItem<SimplePayload>>(listOf(hash))
+            val item = items.firstOrNull() as? PayloadItem<*>
+            val payload = extractPayloadXml(item?.payload)
+
+            val bytes = decodeBase64DataXml(payload)
+                ?: if (!fallbackUrl.isNullOrBlank()) downloadHttpAvatar(fallbackUrl) else null
+
+            if (bytes != null && bytes.isNotEmpty()) {
+                val actualHash = sha1Hash(bytes)
+                if (actualHash.equals(normHash, ignoreCase = true)) {
+                    storeAvatarBytes(fromJid, bytes, advertisedHash = normHash)
+                    Log.i(TAG, "Berhasil mengambil avatar PEP terverifikasi SHA-1 untuk $fromJid (${bytes.size} bytes)")
+                    return@withContext
+                } else {
+                    Log.w(TAG, "Hash PEP avatar tidak cocok untuk $fromJid (diharapkan=$normHash, aktual=$actualHash); beralih ke fallback.")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal mengambil data avatar PEP untuk $fromJid: ${e.message}")
+            if (!fallbackUrl.isNullOrBlank()) {
+                downloadHttpAvatar(fallbackUrl)?.let { bytes ->
+                    val actualHash = sha1Hash(bytes)
+                    if (actualHash.equals(normHash, ignoreCase = true)) {
+                        storeAvatarBytes(fromJid, bytes, advertisedHash = normHash)
+                        return@withContext
+                    }
+                }
+            }
+        }
+        fetchAvatarAsync(fromJid, forceRefresh = true, expectedHash = normHash)
+    }
+
+    private fun decodeBase64DataXml(xml: String): ByteArray? {
+        if (xml.isBlank()) return null
+        val dataStart = xml.indexOf(">") + 1
+        val dataEnd = xml.lastIndexOf("<")
+        if (dataStart in 1 until dataEnd) {
+            val base64Data = xml.substring(dataStart, dataEnd)
+                .replace("\\s+".toRegex(), "")
+            if (base64Data.isNotBlank()) {
+                return try {
+                    android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+                        .takeIf { it.isNotEmpty() }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        return null
+    }
+
+    private fun downloadHttpAvatar(url: String): ByteArray? {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        return try {
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", "InChat/1.0 (Android; XMPP)")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val bytes = resp.body?.bytes() ?: return null
+                bytes.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Unduhan HTTP avatar gagal untuk $cleanUrl: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun publishAvatar(bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
+        val connection = currentConnection ?: return@withContext Result.failure(IllegalStateException("Not connected"))
+        var pepPublished = false
+        var vCardPublished = false
+        var lastError: Exception? = null
+        val hash = sha1Hash(bytes)
+
+        // 1. Try publishing via XEP-0084 PEP
+        try {
+            val pubSubManager = PubSubManager.getInstanceFor(connection)
+
+            val dataNode = try {
+                pubSubManager.getLeafNode("urn:xmpp:avatar:data")
+            } catch (_: Exception) {
+                pubSubManager.createNode("urn:xmpp:avatar:data") as LeafNode
+            }
+
+            val base64Data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val dataPayload = SimplePayload("<data xmlns='urn:xmpp:avatar:data'>$base64Data</data>")
+            dataNode.publish(PayloadItem(hash, dataPayload))
+
+            val metadataNode = try {
+                pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
+            } catch (_: Exception) {
+                pubSubManager.createNode("urn:xmpp:avatar:metadata") as LeafNode
+            }
+
+            val mimeType = if (bytes.size >= 2 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) "image/png" else "image/jpeg"
+            val metadataPayload = SimplePayload(
+                "<metadata xmlns='urn:xmpp:avatar:metadata'>" +
+                    "<info bytes='${bytes.size}' id='$hash' type='$mimeType' />" +
+                    "</metadata>"
+            )
+            metadataNode.publish(PayloadItem(hash, metadataPayload))
+            pepPublished = true
+            Log.i(TAG, "Berhasil mempublikasikan PEP avatar dengan hash: $hash")
+        } catch (e: Exception) {
+            lastError = e
+            Log.w(TAG, "Publikasi PEP avatar gagal (mencoba fallback vCard): ${e.message}")
+        }
+
+        // 2. Save to VCard (XEP-0054 / XEP-0153) independently
+        try {
+            val vCardManager = VCardManager.getInstanceFor(connection)
+            val vCard = try {
+                vCardManager.loadVCard() ?: VCard()
+            } catch (_: Exception) {
+                VCard()
+            }
+            val mimeType = if (bytes.size >= 2 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) "image/png" else "image/jpeg"
+            vCard.setAvatar(bytes, mimeType)
+            vCardManager.saveVCard(vCard)
+            vCardPublished = true
+            Log.i(TAG, "Avatar berhasil disimpan ke vCard")
+        } catch (e: Exception) {
+            if (lastError == null) lastError = e
+            Log.w(TAG, "Gagal menyimpan avatar ke vCard: ${e.message}")
+        }
+
+        // Persist chosen avatar locally immediately
+        val myJid = connection.user?.asBareJid()?.toString()
+            ?: connectionManager.currentCredentials.jid
+        if (myJid.isNotBlank()) {
+            storeAvatarBytes(myJid, bytes, advertisedHash = hash)
+            val bare = myJid.substringBefore("/")
+            if (bare.isNotBlank() && bare != myJid) {
+                storeAvatarBytes(bare, bytes, advertisedHash = hash)
+            }
+            _avatarUpdates.emit("own_avatar_updated")
+        }
+
+        return@withContext if (pepPublished || vCardPublished) {
+            try {
+                val userBare = connection.user?.asBareJid()?.toString()?.lowercase() ?: ""
+                if (userBare.isNotBlank()) {
+                    photoHashCache[userBare] = hash
+                }
+                connectionManager.setOwnAvatarPhotoHash(hash)
+                val activePresence = connectionManager.currentUserPresence().let {
+                    if (it == UserPresence.OFFLINE) UserPresence.ONLINE else it
+                }
+                connectionManager.updatePresence(activePresence, connectionManager.currentStatusMessage())
+                connectionManager.onOwnAvatarHashUpdated?.invoke(hash)
+                Log.i(TAG, "Presence terpadu terkirim dengan hash XEP-0153: $hash")
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal menyiarkan presence photo hash: ${e.message}")
+            }
+            Result.success(Unit)
+        } else {
+            Log.e(TAG, "Gagal mempublikasikan avatar via PEP maupun vCard: ${lastError?.message}", lastError)
+            Result.failure(lastError ?: IllegalStateException("Failed to publish avatar"))
+        }
+    }
+
+    /**
+     * Updates and publishes a custom room avatar for a MUC room using XEP-0054 / XEP-0084.
+     */
+    suspend fun updateRoomAvatar(roomJid: String, bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val bareKey = roomJid.substringBefore("/").trim().lowercase()
+            if (!bareKey.contains("@")) {
+                return@withContext Result.failure(IllegalArgumentException("JID room tidak valid"))
+            }
+            val hash = sha1Hash(bytes)
+            avatarCache[bareKey] = bytes
+            storedHashCache[bareKey] = hash
+            photoHashCache[bareKey] = hash
+            noAvatarSet.remove(bareKey)
+            _avatarUpdates.emit(bareKey)
+            if (!roomJid.equals(bareKey, ignoreCase = true)) {
+                _avatarUpdates.emit(roomJid)
+            }
+
+            val connection = currentConnection
+            if (connection != null && connection.isConnected) {
+                try {
+                    val roomJidObj = JidCreate.from(bareKey)
+                    val vcardIq = VCard()
+                    vcardIq.to = roomJidObj
+                    vcardIq.type = org.jivesoftware.smack.packet.IQ.Type.set
+                    vcardIq.setAvatar(bytes, "image/png")
+                    connection.sendIqRequestAndWaitForResponse<org.jivesoftware.smack.packet.IQ>(vcardIq)
+                    Log.i(TAG, "Berhasil memperbarui avatar vCard room untuk $bareKey")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Pembaruan avatar vCard room untuk $bareKey gagal: ${e.message}")
+                }
+
+                try {
+                    val pubSubManager = PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(bareKey))
+                    val base64Data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+
+                    val dataNode = try {
+                        pubSubManager.getLeafNode("urn:xmpp:avatar:data")
+                    } catch (_: Exception) {
+                        pubSubManager.createNode("urn:xmpp:avatar:data") as LeafNode
+                    }
+                    dataNode.publish(PayloadItem(hash, SimplePayload("<data xmlns='urn:xmpp:avatar:data'>$base64Data</data>")))
+
+                    val metadataNode = try {
+                        pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
+                    } catch (_: Exception) {
+                        pubSubManager.createNode("urn:xmpp:avatar:metadata") as LeafNode
+                    }
+                    val metadataPayload = SimplePayload(
+                        "<metadata xmlns='urn:xmpp:avatar:metadata'>" +
+                            "<info bytes='${bytes.size}' id='$hash' type='image/png' />" +
+                            "</metadata>"
+                    )
+                    metadataNode.publish(PayloadItem(hash, metadataPayload))
+                    Log.i(TAG, "Berhasil mempublikasikan avatar XEP-0084 room untuk $bareKey")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Catatan publikasi PubSub/XEP-0084 avatar room untuk $bareKey: ${e.message}")
+                }
+            }
+
+            avatarDao.insertAvatar(com.ndregil.inchat.data.local.entity.AvatarEntity(bareKey, bytes))
+
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal memperbarui avatar room untuk $roomJid: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun sha1Hash(bytes: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-1")
+        val digest = md.digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun resolveAvatarKey(jid: String): String {
+        val clean = jid.trim()
+        if (clean.isEmpty() || !clean.contains("@")) return ""
+        if (!clean.contains("/")) {
+            return clean.lowercase()
+        }
+        val bare = clean.substringBefore("/").lowercase()
+        if (isMucDomain(bare)) {
+            return clean.lowercase()
+        }
+        return bare
+    }
+
+    private fun isMucDomain(bareJid: String): Boolean {
+        val cleanBare = bareJid.trim().substringBefore("/").lowercase()
+        if (cleanBare.isNotBlank() && mucDomainResolver?.invoke(cleanBare) == true) {
+            return true
+        }
+        val domain = cleanBare.substringAfter("@", "")
+        return domain.startsWith("conference.") ||
+            domain.startsWith("conf.") ||
+            domain.startsWith("muc.") ||
+            domain.startsWith("chat.") ||
+            domain.startsWith("rooms.") ||
+            domain.startsWith("room.") ||
+            domain.startsWith("group.") ||
+            domain.startsWith("groups.") ||
+            domain.startsWith("salons.") ||
+            domain.startsWith("channel.") ||
+            domain.startsWith("channels.") ||
+            domain.startsWith("discuss.") ||
+            domain.contains(".conference.") ||
+            domain.contains(".conf.") ||
+            domain.contains(".muc.") ||
+            domain.contains(".chat.") ||
+            domain.contains(".rooms.")
+    }
+
+    /**
+     * Returns cached avatar bytes in memory without triggering any network fetch.
+     */
+    fun getCachedAvatarOnly(jid: String): ByteArray? {
+        if (jid.isBlank()) return null
+        val key = resolveAvatarKey(jid)
+        if (key.isEmpty()) return null
+        avatarCache[key]?.let { return it }
+        val bareKey = key.substringBefore("/")
+        if (key.contains("/") && !isMucDomain(bareKey)) {
+            return avatarCache[bareKey]
+        }
+        return null
+    }
+
+    /**
+     * Retrieves an avatar from cache using room-scoped ("room@muc/nick") or bare JID keys,
+     * or triggers an asynchronous fetch if not cached.
+     * Never falls back to global nickname-only keys or room bare JID for MUC occupants.
+     */
+    fun getAvatar(jid: String): ByteArray? {
+        if (jid.isBlank()) return null
+        val key = resolveAvatarKey(jid)
+        if (key.isEmpty()) return null
+
+        avatarCache[key]?.let { return it }
+
+        // Only non-MUC full JIDs may fall back to their bare JID (room@muc/nick MUST NEVER inherit room@muc avatar)
+        if (key.contains("/")) {
+            val bareKey = key.substringBefore("/")
+            if (!isMucDomain(bareKey)) {
+                avatarCache[bareKey]?.let { bareCached ->
+                    avatarCache[key] = bareCached
+                    return bareCached
+                }
+            }
+        }
+
+        if (!noAvatarSet.contains(key)) {
+            fetchAvatarAsync(jid, key)
+        }
+        return null
+    }
+
+    /**
+     * Triggers an asynchronous fetch of the VCard / PEP avatar for the given JID.
+     */
+    fun fetchAvatarAsync(
+        jid: String,
+        cacheKey: String = resolveAvatarKey(jid),
+        forceRefresh: Boolean = false,
+        expectedHash: String? = null
+    ) {
+        if (cacheKey.isEmpty() || !cacheKey.contains("@")) return
+        val normalizedExpected = expectedHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        if (!forceRefresh && (avatarCache.containsKey(cacheKey) || noAvatarSet.contains(cacheKey))) return
+        if (!inFlightSet.add(cacheKey)) return
+
+        scope.launch {
+            try {
+                // 1. Check SQLite cache first (only for matching key & matching expected hash if known)
+                val dbAvatar = avatarDao.getAvatarByJid(cacheKey)
+                val targetExpectedHash = normalizedExpected ?: photoHashCache[cacheKey]
+                if (dbAvatar != null && dbAvatar.avatarBytes.isNotEmpty()) {
+                    val dbHash = sha1Hash(dbAvatar.avatarBytes)
+                    val hashMatches = targetExpectedHash == null || dbHash.equals(targetExpectedHash, ignoreCase = true)
+                    if (!forceRefresh || hashMatches) {
+                        avatarCache[cacheKey] = dbAvatar.avatarBytes
+                        storedHashCache[cacheKey] = dbHash
+                        _avatarUpdates.emit(cacheKey)
+                        if (!jid.equals(cacheKey, ignoreCase = true)) {
+                            _avatarUpdates.emit(jid)
+                        }
+                        if (hashMatches) {
+                            return@launch
+                        }
+                    }
+                }
+
+                // Do not poison noAvatarSet if not connected/authenticated yet
+                val conn = currentConnection
+                if (conn == null || !conn.isAuthenticated) {
+                    return@launch
+                }
+
+                // 2. Fetch from network with bounded throttling & timeouts
+                fetchSemaphore.withPermit {
+                    val outcome = fetchAvatarInternal(jid, targetExpectedHash)
+                    if (outcome.bytes != null && outcome.bytes.isNotEmpty()) {
+                        storeAvatarBytes(jid, outcome.bytes, advertisedHash = targetExpectedHash)
+                    } else if (outcome.confirmedMissing && currentConnection?.isAuthenticated == true) {
+                        noAvatarSet.add(cacheKey)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal mengambil avatar untuk $jid: ${e.message}")
+            } finally {
+                inFlightSet.remove(cacheKey)
+            }
+        }
+    }
+
+    private data class AvatarFetchOutcome(
+        val bytes: ByteArray? = null,
+        val confirmedMissing: Boolean = false
+    )
+
+    private fun extractAvatarFromVCard(vCard: VCard?): ByteArray? {
+        if (vCard == null) return null
+
+        val direct = vCard.avatar
+        if (direct != null && direct.isNotEmpty()) return direct
+
+        val xml = try {
+            vCard.toXML(XmlEnvironment.EMPTY).toString()
+        } catch (_: Exception) {
+            ""
+        }
+
+        if (xml.isNotBlank()) {
+            val binval = Regex("<BINVAL[^>]*>(.*?)</BINVAL>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                .find(xml)?.groupValues?.get(1)
+                ?.replace("\\s+".toRegex(), "")
+            if (!binval.isNullOrBlank()) {
+                val decoded = try {
+                    android.util.Base64.decode(binval, android.util.Base64.DEFAULT)
+                } catch (_: Exception) {
+                    null
+                }
+                if (decoded != null && decoded.isNotEmpty()) return decoded
+            }
+
+            val extval = vCard.getField("EXTVAL")?.trim()?.takeIf { it.isNotBlank() }
+                ?: Regex("<EXTVAL[^>]*>(.*?)</EXTVAL>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                    .find(xml)?.groupValues?.get(1)?.trim()
+            if (!extval.isNullOrBlank()) {
+                downloadHttpAvatar(extval)?.let { return it }
+            }
+        }
+
+        return null
+    }
+
+    private suspend fun fetchAvatarInternal(
+        targetJid: String,
+        expectedHash: String? = null
+    ): AvatarFetchOutcome = withContext(Dispatchers.IO) {
+        val connection = currentConnection ?: return@withContext AvatarFetchOutcome()
+        if (!connection.isAuthenticated) return@withContext AvatarFetchOutcome()
+        if (!targetJid.contains("@")) return@withContext AvatarFetchOutcome()
+
+        val resolvedKey = resolveAvatarKey(targetJid)
+        val advertisedHash = expectedHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: photoHashCache[resolvedKey]
+
+        var sawTimeoutOrTransientError = false
+        try {
+            val fullJid = JidCreate.from(targetJid.trim())
+            val bareJid = fullJid.asBareJid()
+            val bareJidStr = bareJid.toString()
+            val isMuc = isMucDomain(bareJidStr)
+            val hasResource = fullJid.hasResource()
+            val myBareJidStr = connection.user?.asBareJid()?.toString()
+            val isOwnJid = !isMuc && myBareJidStr != null && bareJidStr.equals(myBareJidStr, ignoreCase = true)
+
+            // 1. MUC room bare JID or MUC occupant JID -> query XEP-0054 vCard-temp directly
+            if (isMuc) {
+                try {
+                    val resultVCard = withTimeoutOrNull(4_500L) {
+                        val bareEntity = bareJid.asEntityBareJidIfPossible()
+                        if (!hasResource && bareEntity != null) {
+                            try {
+                                VCardManager.getInstanceFor(connection).loadVCard(bareEntity)
+                            } catch (_: Exception) {
+                                val vcardIq = VCard().apply {
+                                    to = fullJid
+                                    type = org.jivesoftware.smack.packet.IQ.Type.get
+                                }
+                                connection.sendIqRequestAndWaitForResponse<VCard>(vcardIq)
+                            }
+                        } else {
+                            val vcardIq = VCard().apply {
+                                to = fullJid
+                                type = org.jivesoftware.smack.packet.IQ.Type.get
+                            }
+                            connection.sendIqRequestAndWaitForResponse<VCard>(vcardIq)
+                        }
+                    }
+
+                    if (resultVCard == null) {
+                        sawTimeoutOrTransientError = true
+                    } else {
+                        val bytes = extractAvatarFromVCard(resultVCard)
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            val actualHash = sha1Hash(bytes)
+                            if (advertisedHash == null || actualHash.equals(advertisedHash, ignoreCase = true)) {
+                                Log.i(TAG, "Mengambil avatar vCard XEP-0054 untuk MUC $targetJid (${bytes.size} bytes)")
+                                return@withContext AvatarFetchOutcome(bytes = bytes)
+                            } else {
+                                Log.w(TAG, "Hash avatar vCard MUC tidak cocok untuk $targetJid (diharapkan=$advertisedHash, aktual=$actualHash)")
+                            }
+                        }
+                    }
+                } catch (e: SmackException) {
+                    sawTimeoutOrTransientError = true
+                    Log.d(TAG, "Kesalahan sementara vCard MUC untuk $targetJid: ${e.message}")
+                } catch (e: TimeoutCancellationException) {
+                    sawTimeoutOrTransientError = true
+                } catch (e: Exception) {
+                    Log.d(TAG, "Catatan ambil vCard MUC untuk $targetJid: ${e.message}")
+                }
+
+                // MUC occupants only use occupant vCard (not the room's PEP node)
+                if (hasResource) {
+                    return@withContext AvatarFetchOutcome(confirmedMissing = !sawTimeoutOrTransientError && advertisedHash == null)
+                }
+            }
+
+            // 2. Try XEP-0084 PEP / PubSub, verifying advertised SHA-1 hash so stale PEP never overrides newer vCard
+            try {
+                val pepBytes = withTimeoutOrNull(3_500L) {
+                    val pubSubManager = if (isOwnJid) {
+                        PubSubManager.getInstanceFor(connection)
+                    } else {
+                        PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(bareJidStr))
+                    }
+                    val metaNode = pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
+                    val metaItems = metaNode.getItems<PayloadItem<SimplePayload>>()
+                    val latestMetaItem = metaItems.lastOrNull() as? PayloadItem<*>
+                    val metaPayload = extractPayloadXml(latestMetaItem?.payload)
+
+                    val pepMetaHash = ("id=['\"]([^'\"]+)['\"]".toRegex().find(metaPayload)?.groupValues?.get(1)
+                        ?: latestMetaItem?.id?.takeIf { it.isNotBlank() })?.trim()?.lowercase()
+                    val infoUrl = "url=['\"]([^'\"]+)['\"]".toRegex().find(metaPayload)?.groupValues?.get(1)?.trim()
+
+                    // Skip stale PEP if presence already advertised a newer hash
+                    if (advertisedHash != null && !pepMetaHash.isNullOrBlank() && pepMetaHash != advertisedHash) {
+                        Log.d(TAG, "PEP hash ($pepMetaHash) berbeda dengan hash presence terbaru ($advertisedHash) untuk $targetJid; melewati PEP lama.")
+                        null
+                    } else {
+                        val candidateBytes = if (!pepMetaHash.isNullOrBlank()) {
+                            val dataBytes = try {
+                                val dataNode = pubSubManager.getLeafNode("urn:xmpp:avatar:data")
+                                val dataItems = dataNode.getItems<PayloadItem<SimplePayload>>(listOf(pepMetaHash))
+                                val dataItem = dataItems.firstOrNull() as? PayloadItem<*>
+                                val payload = extractPayloadXml(dataItem?.payload)
+                                decodeBase64DataXml(payload)
+                            } catch (_: Exception) {
+                                null
+                            }
+                            dataBytes ?: if (!infoUrl.isNullOrBlank()) downloadHttpAvatar(infoUrl) else null
+                        } else if (!infoUrl.isNullOrBlank()) {
+                            downloadHttpAvatar(infoUrl)
+                        } else {
+                            null
+                        }
+
+                        if (candidateBytes != null && candidateBytes.isNotEmpty()) {
+                            val actualHash = sha1Hash(candidateBytes)
+                            val expectedPepHash = advertisedHash ?: pepMetaHash
+                            if (expectedPepHash == null || actualHash.equals(expectedPepHash, ignoreCase = true)) {
+                                candidateBytes
+                            } else {
+                                Log.w(TAG, "Hash byte PEP avatar tidak cocok untuk $targetJid (diharapkan=$expectedPepHash, aktual=$actualHash)")
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+
+                if (pepBytes != null && pepBytes.isNotEmpty()) {
+                    Log.i(TAG, "Berhasil mengambil avatar PEP XEP-0084 untuk $targetJid (${pepBytes.size} bytes)")
+                    return@withContext AvatarFetchOutcome(bytes = pepBytes)
+                }
+            } catch (e: SmackException) {
+                sawTimeoutOrTransientError = true
+            } catch (e: TimeoutCancellationException) {
+                sawTimeoutOrTransientError = true
+            } catch (e: Exception) {
+                Log.d(TAG, "Pengambilan avatar PEP dilewati untuk $targetJid: ${e.message}")
+            }
+
+            // 3. Standard user vCard-temp fallback
+            if (!isMuc) {
+                val vCardManager = VCardManager.getInstanceFor(connection)
+                if (isOwnJid) {
+                    try {
+                        val ownVCard = withTimeoutOrNull(4_500L) {
+                            vCardManager.loadVCard()
+                        }
+                        if (ownVCard == null) {
+                            sawTimeoutOrTransientError = true
+                        } else {
+                            val bytes = extractAvatarFromVCard(ownVCard)
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val actualHash = sha1Hash(bytes)
+                                if (advertisedHash == null || actualHash.equals(advertisedHash, ignoreCase = true)) {
+                                    Log.i(TAG, "Mengambil avatar vCard XEP-0054 milik sendiri (${bytes.size} bytes)")
+                                    return@withContext AvatarFetchOutcome(bytes = bytes)
+                                } else {
+                                    Log.w(TAG, "Hash vCard sendiri tidak cocok (diharapkan=$advertisedHash, aktual=$actualHash)")
+                                }
+                            }
+                        }
+                    } catch (e: SmackException) {
+                        sawTimeoutOrTransientError = true
+                    } catch (e: TimeoutCancellationException) {
+                        sawTimeoutOrTransientError = true
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Catatan fallback loadVCard() sendiri untuk $targetJid: ${e.message}")
+                    }
+                }
+
+                try {
+                    val bareJidObj = bareJid.asEntityBareJidIfPossible()
+                    if (bareJidObj != null) {
+                        val vCard = withTimeoutOrNull(4_500L) {
+                            vCardManager.loadVCard(bareJidObj)
+                        }
+                        if (vCard == null) {
+                            sawTimeoutOrTransientError = true
+                        } else {
+                            val bytes = extractAvatarFromVCard(vCard)
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val actualHash = sha1Hash(bytes)
+                                if (advertisedHash == null || actualHash.equals(advertisedHash, ignoreCase = true)) {
+                                    Log.i(TAG, "Mengambil avatar vCard XEP-0054 untuk $targetJid (${bytes.size} bytes)")
+                                    return@withContext AvatarFetchOutcome(bytes = bytes)
+                                } else {
+                                    Log.w(TAG, "Hash avatar vCard tidak cocok untuk $targetJid (diharapkan=$advertisedHash, aktual=$actualHash)")
+                                }
+                            }
+                        }
+                    }
+                } catch (e: SmackException) {
+                    sawTimeoutOrTransientError = true
+                } catch (e: TimeoutCancellationException) {
+                    sawTimeoutOrTransientError = true
+                } catch (e: Exception) {
+                    Log.d(TAG, "Gagal mengambil avatar vCard untuk $targetJid: ${e.message}")
+                }
+            }
+
+            AvatarFetchOutcome(confirmedMissing = !sawTimeoutOrTransientError && advertisedHash == null)
+        } catch (e: Exception) {
+            Log.d(TAG, "Avatar tidak ditemukan untuk $targetJid: ${e.message}")
+            AvatarFetchOutcome(confirmedMissing = false)
+        }
+    }
+
+    /**
+     * Clears the in-memory avatar cache and optionally clears persisted SQLite avatars.
+     */
+    fun clearCache(clearDatabase: Boolean = true) {
+        avatarCache.clear()
+        photoHashCache.clear()
+        storedHashCache.clear()
+        noAvatarSet.clear()
+        inFlightSet.clear()
+        connectionManager.setOwnAvatarPhotoHash(null)
+        scope.launch {
+            if (clearDatabase) {
+                avatarDao.clearAllAvatars()
+            }
+            _avatarUpdates.emit("cleared")
+        }
+    }
+}

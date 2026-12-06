@@ -1,0 +1,39 @@
+http://ndregil.inchat,ndregil.inchat,inchat	InChat
+https://dev.narayana.im/narayana/Conversations-Classic,dev.narayana.im/narayana/Conversations-Classic,dev.narayana.im,narayana.im,anotherim,Another IM	Another IM
+ndregil.smart-ng,Smart Next-Gen XMPP Bot,Smart Next-Gen,smartng,smart-ng	SmartNG
+http://isida-bot.com,isida-bot,isida	Isida bot
+http://jabbrik.ru/caps,http://jabrvista.net.ru,bot,Bot,jabber-bot,freQ,freq	Jabber Bot
+bombusmod.net.ru,BombusMod	BombusMod
+bombus-im.org,voffk.org.ru/bombus	Bombus
+bombusmod-qd	Bombus-QD
+gajim.org,Gajim	Gajim
+google.com,gmail	Google
+jimm.net.ru	Jimm aspro
+kopete	Kopete
+miranda-im	Miranda
+pidgin,gaim.	Pidgin
+psi-im.org	Psi
+psi-plus,psi+,psi-plus.com,psi-dev.googlecode.com	Psi+
+pyicqt.googlecode.com	PyICQ-t
+qip	Qip
+tkabber.jabber.ru	Tkabber
+Ajabb,yandex	Ya.Online
+miranda-ng.org	Miranda NG
+mcabber	Mcabber
+twitter	Twitter bot
+JabRSS	RSS Bot
+http://conversations.im,conversations	Conversations
+blabber.im	Blabber
+monocles,http://monocles.chat	Monocles
+cheogram,https://cheogram.com/caps	Cheogram
+movim.eu,http://movim.eu	Movim
+http://monal.im,monal	Monal IM
+poezio,http://poez.io,poez.io	Poezio
+c0nnect,c0nnect.org	c0nnectPRO
+Yaxim,yaxim.org,http://yaxim.org	Yaxim
+archon,archon-bifrost,archon.im	Archon
+dino.im,http://dino.im	Dino
+profanity.im,http://profanity.im	Profanity
+beagleim.org,http://beagleim.org	BeagleIM
+jtalk.ustyugov.net/caps	jTalk
+slixmpp.com	Slixmpp
