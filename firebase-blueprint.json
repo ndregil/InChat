@@ -51,14 +51,15 @@
     },
     "jelajah_admins": {
       "title": "Jelajah Admins",
-      "description": "Additional Google-authenticated admin UIDs authorized for Jelajah moderation",
+      "description": "Additional verified-Google admin accounts (keyed by lowercase email or Firebase Auth UID) managed exclusively by the Owner",
       "type": "object",
       "properties": {
-        "email": { "type": "string", "description": "Admin email address" },
-        "displayName": { "type": "string", "description": "Admin display name" },
+        "email": { "type": "string", "description": "Lowercase verified Google email address of the admin" },
+        "displayName": { "type": "string", "description": "Admin display name or label" },
+        "addedByUid": { "type": "string", "description": "Owner Firebase Auth UID who authorized this admin" },
         "addedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when admin was added" }
       },
-      "required": ["email", "displayName", "addedAt"]
+      "required": ["email", "displayName", "addedByUid", "addedAt"]
     }
   },
   "firestore": {
@@ -74,9 +75,9 @@
       "schema": { "$ref": "#/entities/jelajah_reports" },
       "description": "Moderation reports queue readable only by admins"
     },
-    "/jelajah_admins/{uid}": {
+    "/jelajah_admins/{adminId}": {
       "schema": { "$ref": "#/entities/jelajah_admins" },
-      "description": "Authorized admin UID registry"
+      "description": "Authorized admin registry managed exclusively by the Owner"
     }
   }
 }

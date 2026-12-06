@@ -71,8 +71,11 @@ import androidx.compose.animation.AnimatedVisibility
 import com.ndregil.inchat.ui.theme.APP_FONT_OPTIONS
 import com.ndregil.inchat.ui.theme.resolveAppFontFamily
 import coil.compose.AsyncImage
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
 import com.ndregil.inchat.ui.model.GoogleAdminState
+import com.ndregil.inchat.ui.model.JelajahAdminEntry
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -184,8 +187,11 @@ fun SettingsScreen(
     googleAdminState: GoogleAdminState = GoogleAdminState(),
     openReportCount: Int = 0,
     bannedUserCount: Int = 0,
+    jelajahAdmins: List<JelajahAdminEntry> = emptyList(),
     onGoogleAdminSignedIn: () -> Unit = {},
-    onGoogleAdminSignOut: () -> Unit = {}
+    onGoogleAdminSignOut: () -> Unit = {},
+    onAddJelajahAdmin: suspend (String, String) -> Result<Unit> = { _, _ -> Result.failure(Exception("Unavailable")) },
+    onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) }
 ) {
     var selectedCategory by remember { mutableStateOf<SubSettingCategory?>(null) }
 
@@ -252,8 +258,11 @@ fun SettingsScreen(
                 googleAdminState = googleAdminState,
                 openReportCount = openReportCount,
                 bannedUserCount = bannedUserCount,
+                jelajahAdmins = jelajahAdmins,
                 onGoogleAdminSignedIn = onGoogleAdminSignedIn,
-                onGoogleAdminSignOut = onGoogleAdminSignOut
+                onGoogleAdminSignOut = onGoogleAdminSignOut,
+                onAddJelajahAdmin = onAddJelajahAdmin,
+                onRemoveJelajahAdmin = onRemoveJelajahAdmin
             )
         }
     }
@@ -607,8 +616,11 @@ fun SubSettingDetailScreen(
     googleAdminState: GoogleAdminState = GoogleAdminState(),
     openReportCount: Int = 0,
     bannedUserCount: Int = 0,
+    jelajahAdmins: List<JelajahAdminEntry> = emptyList(),
     onGoogleAdminSignedIn: () -> Unit = {},
-    onGoogleAdminSignOut: () -> Unit = {}
+    onGoogleAdminSignOut: () -> Unit = {},
+    onAddJelajahAdmin: suspend (String, String) -> Result<Unit> = { _, _ -> Result.failure(Exception("Unavailable")) },
+    onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) }
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -669,8 +681,11 @@ fun SubSettingDetailScreen(
                     googleAdminState = googleAdminState,
                     openReportCount = openReportCount,
                     bannedUserCount = bannedUserCount,
+                    jelajahAdmins = jelajahAdmins,
                     onGoogleAdminSignedIn = onGoogleAdminSignedIn,
-                    onGoogleAdminSignOut = onGoogleAdminSignOut
+                    onGoogleAdminSignOut = onGoogleAdminSignOut,
+                    onAddJelajahAdmin = onAddJelajahAdmin,
+                    onRemoveJelajahAdmin = onRemoveJelajahAdmin
                 )
                 SubSettingCategory.DISPLAY -> DisplaySubSettings(
                     isDarkMode = isDarkMode,
@@ -3654,8 +3669,11 @@ fun InChatAccountSubSettings(
     googleAdminState: GoogleAdminState,
     openReportCount: Int,
     bannedUserCount: Int,
+    jelajahAdmins: List<JelajahAdminEntry> = emptyList(),
     onGoogleAdminSignedIn: () -> Unit,
-    onGoogleAdminSignOut: () -> Unit
+    onGoogleAdminSignOut: () -> Unit,
+    onAddJelajahAdmin: suspend (String, String) -> Result<Unit> = { _, _ -> Result.failure(Exception("Unavailable")) },
+    onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) }
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
@@ -3663,6 +3681,12 @@ fun InChatAccountSubSettings(
     val coroutineScope = rememberCoroutineScope()
     var isSigningIn by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
+    var newAdminEmail by remember { mutableStateOf("") }
+    var newAdminName by remember { mutableStateOf("") }
+    var isSubmittingAdmin by remember { mutableStateOf(false) }
+    var manageAdminError by remember { mutableStateOf<String?>(null) }
+    var manageAdminSuccess by remember { mutableStateOf<String?>(null) }
+    var pendingRemoveAdmin by remember { mutableStateOf<JelajahAdminEntry?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -3896,7 +3920,11 @@ fun InChatAccountSubSettings(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
-                                                text = strings.inchatAccountAdminVerified,
+                                                text = if (googleAdminState.isOwner) {
+                                                    strings.inchatAccountOwnerVerified
+                                                } else {
+                                                    strings.inchatAccountAdminVerified
+                                                },
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold,
                                                 color = OnlineGreen
@@ -3983,6 +4011,265 @@ fun InChatAccountSubSettings(
             }
         }
 
+        if (googleAdminState.isOwner) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.testTag("card_manage_admins")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SupervisorAccount,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = strings.inchatAccountManageAdminsTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = jelajahAdmins.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = strings.inchatAccountManageAdminsDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = newAdminEmail,
+                            onValueChange = {
+                                newAdminEmail = it
+                                manageAdminError = null
+                                manageAdminSuccess = null
+                            },
+                            label = { Text(strings.inchatAccountAdminEmailLabel) },
+                            placeholder = { Text(strings.inchatAccountAdminEmailPlaceholder) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            enabled = !isSubmittingAdmin,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_admin_email")
+                        )
+
+                        OutlinedTextField(
+                            value = newAdminName,
+                            onValueChange = {
+                                newAdminName = it
+                                manageAdminError = null
+                            },
+                            label = { Text(strings.inchatAccountAdminNameLabel) },
+                            placeholder = { Text(strings.inchatAccountAdminNamePlaceholder) },
+                            singleLine = true,
+                            enabled = !isSubmittingAdmin,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_admin_name")
+                        )
+
+                        if (!manageAdminError.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = manageAdminError ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+
+                        if (!manageAdminSuccess.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = OnlineGreen.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, OnlineGreen.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = manageAdminSuccess ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OnlineGreen,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val targetEmail = newAdminEmail.trim().lowercase()
+                                val targetName = newAdminName.trim()
+                                isSubmittingAdmin = true
+                                manageAdminError = null
+                                manageAdminSuccess = null
+                                coroutineScope.launch {
+                                    val res = onAddJelajahAdmin(targetEmail, targetName)
+                                    isSubmittingAdmin = false
+                                    if (res.isSuccess) {
+                                        newAdminEmail = ""
+                                        newAdminName = ""
+                                        manageAdminSuccess = String.format(
+                                            strings.inchatAccountAddAdminSuccessFormat,
+                                            targetEmail
+                                        )
+                                    } else {
+                                        manageAdminError = res.exceptionOrNull()?.message
+                                            ?: "Gagal menambahkan admin."
+                                    }
+                                }
+                            },
+                            enabled = !isSubmittingAdmin && newAdminEmail.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_add_admin"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (isSubmittingAdmin) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.inchatAccountAddingAdmin)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.PersonAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.inchatAccountAddAdminBtn, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                        Text(
+                            text = strings.inchatAccountAdminListTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        if (jelajahAdmins.isEmpty()) {
+                            Text(
+                                text = strings.inchatAccountAdminListEmpty,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                jelajahAdmins.forEach { adminEntry ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_row_${adminEntry.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Surface(
+                                                modifier = Modifier.size(36.dp),
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = (adminEntry.displayName.ifBlank { adminEntry.email })
+                                                            .take(1)
+                                                            .uppercase(),
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = adminEntry.displayName.ifBlank { adminEntry.email },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = adminEntry.email,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { pendingRemoveAdmin = adminEntry },
+                                                enabled = !isSubmittingAdmin,
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .testTag("btn_remove_admin_${adminEntry.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = strings.inchatAccountRemoveAdminCd,
+                                                    tint = DndRed,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(
@@ -4021,6 +4308,58 @@ fun InChatAccountSubSettings(
                 }
             }
         }
+    }
+
+    val targetRemove = pendingRemoveAdmin
+    if (targetRemove != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isSubmittingAdmin) pendingRemoveAdmin = null },
+            title = { Text(strings.inchatAccountRemoveAdminConfirmTitle) },
+            text = {
+                Text(
+                    String.format(
+                        strings.inchatAccountRemoveAdminConfirmFormat,
+                        targetRemove.displayName.ifBlank { targetRemove.email },
+                        targetRemove.email
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val removing = targetRemove
+                        pendingRemoveAdmin = null
+                        isSubmittingAdmin = true
+                        manageAdminError = null
+                        manageAdminSuccess = null
+                        coroutineScope.launch {
+                            val res = onRemoveJelajahAdmin(removing.id)
+                            isSubmittingAdmin = false
+                            if (res.isSuccess) {
+                                manageAdminSuccess = String.format(
+                                    strings.inchatAccountRemoveAdminSuccessFormat,
+                                    removing.email
+                                )
+                            } else {
+                                manageAdminError = res.exceptionOrNull()?.message
+                                    ?: "Gagal menghapus admin."
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("btn_confirm_remove_admin")
+                ) {
+                    Text(strings.delete, color = DndRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRemoveAdmin = null },
+                    modifier = Modifier.testTag("btn_cancel_remove_admin")
+                ) {
+                    Text(strings.cancel)
+                }
+            }
+        )
     }
 }
 

@@ -2706,6 +2706,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val googleAdminState: StateFlow<com.ndregil.inchat.ui.model.GoogleAdminState> = repository.googleAdminState
     val jelajahReports: StateFlow<List<com.ndregil.inchat.ui.model.JelajahReport>> = repository.jelajahReports
     val jelajahBannedUsers: StateFlow<List<com.ndregil.inchat.ui.model.JelajahBannedUser>> = repository.jelajahBannedUsers
+    val jelajahAdmins: StateFlow<List<com.ndregil.inchat.ui.model.JelajahAdminEntry>> = repository.jelajahAdmins
     val currentUserJelajahBan: StateFlow<com.ndregil.inchat.ui.model.JelajahBannedUser?> = repository.currentUserJelajahBan
 
     private val _moderationFeedback = MutableStateFlow<String?>(null)
@@ -2726,6 +2727,14 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             repository.signOutGoogleAdmin(getApplication())
             _moderationFeedback.value = "Berhasil keluar dari akun Google Admin."
         }
+    }
+
+    suspend fun addJelajahAdmin(email: String, displayName: String): Result<Unit> {
+        return repository.addJelajahAdmin(email, displayName)
+    }
+
+    suspend fun removeJelajahAdmin(adminDocId: String): Result<Unit> {
+        return repository.removeJelajahAdmin(adminDocId)
     }
 
     fun refreshFeed() {

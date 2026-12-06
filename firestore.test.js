@@ -222,3 +222,175 @@ test("Regular Google user: can create report and delete own post, cannot read re
   // Owner USER_UID can delete own post
   await assertSucceeds(userDb.collection("jelajah_posts").doc(postId).delete());
 });
+
+test("Owner vs Admin separation: only verified Owner can manage jelajah_admins; verified additional admins can moderate but cannot manage admins", async () => {
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  const modEmail = "moderator1@gmail.com";
+  const modUid = "mod_uid_100";
+  const modDb = testEnv.authenticatedContext(modUid, {
+    email: modEmail,
+    email_verified: true,
+  }).firestore();
+
+  const uidAdminUid = "mod_uid_200";
+  const uidAdminEmail = "moderator2@gmail.com";
+  const uidAdminDb = testEnv.authenticatedContext(uidAdminUid, {
+    email: uidAdminEmail,
+    email_verified: true,
+  }).firestore();
+
+  const otherModUid = "other_mod_uid";
+  const postId = "post-multiadmin-1";
+  const reportId = "rep-multiadmin-1";
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("jelajah_posts").doc(postId).set(validPostPayload(postId));
+    await context.firestore().collection("jelajah_reports").doc(reportId).set({
+      postId,
+      postAuthorJid: "alice@example.com",
+      postAuthorName: "Alice",
+      postSnippet: "Spam",
+      reporterJid: "bob@example.com",
+      reason: "Spam",
+      status: "OPEN",
+      createdAt: new Date(Date.now() - 2000),
+    });
+    await context.firestore().collection("jelajah_admins").doc(otherModUid).set({
+      email: "othermod@gmail.com",
+      displayName: "Other Mod",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 2000),
+    });
+  });
+
+  // Owner can add admin by lowercase email and by UID, and list jelajah_admins
+  await assertSucceeds(
+    ownerDb.collection("jelajah_admins").doc(modEmail).set({
+      email: modEmail,
+      displayName: "Moderator Satu",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("jelajah_admins").doc(uidAdminUid).set({
+      email: uidAdminEmail,
+      displayName: "Moderator Dua",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(ownerDb.collection("jelajah_admins").get());
+
+  // Negative schema checks on Owner write: ghost field, mismatched email, or adding owner email
+  await assertFails(
+    ownerDb.collection("jelajah_admins").doc("bad@gmail.com").set({
+      email: "bad@gmail.com",
+      displayName: "Bad",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 1000),
+      extraRole: "owner",
+    })
+  );
+  await assertFails(
+    ownerDb.collection("jelajah_admins").doc("mismatch@gmail.com").set({
+      email: "other@gmail.com",
+      displayName: "Mismatch",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("jelajah_admins").doc(ADMIN_EMAIL).set({
+      email: ADMIN_EMAIL,
+      displayName: "Owner",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Verified additional admin (email-keyed & UID-keyed) can get own doc and perform moderation
+  await assertSucceeds(modDb.collection("jelajah_admins").doc(modEmail).get());
+  await assertSucceeds(uidAdminDb.collection("jelajah_admins").doc(uidAdminUid).get());
+  await assertSucceeds(modDb.collection("jelajah_reports").get());
+  await assertSucceeds(
+    modDb.collection("jelajah_reports").doc(reportId).update({
+      status: "RESOLVED",
+      resolvedByUid: modUid,
+    })
+  );
+  await assertSucceeds(
+    uidAdminDb.collection("jelajah_banned").doc("spammer@example.com").set({
+      jid: "spammer@example.com",
+      reason: "Spam",
+      bannedByUid: uidAdminUid,
+      bannedByEmail: uidAdminEmail,
+      bannedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Additional admin CANNOT read other admins' docs, list jelajah_admins, or add/update/delete admins
+  await assertFails(modDb.collection("jelajah_admins").doc(otherModUid).get());
+  await assertFails(modDb.collection("jelajah_admins").get());
+  await assertFails(
+    modDb.collection("jelajah_admins").doc("newmod@gmail.com").set({
+      email: "newmod@gmail.com",
+      displayName: "Rogue",
+      addedByUid: modUid,
+      addedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(modDb.collection("jelajah_admins").doc(otherModUid).delete());
+  await assertFails(uidAdminDb.collection("jelajah_admins").doc(modEmail).delete());
+
+  // Owner can remove an admin, immediately revoking their moderation access
+  await assertSucceeds(ownerDb.collection("jelajah_admins").doc(modEmail).delete());
+  await assertFails(modDb.collection("jelajah_reports").get());
+  await assertFails(modDb.collection("jelajah_posts").doc(postId).delete());
+});
+
+test("Unverified additional admin (email_verified: false) is blocked from moderation even if listed in jelajah_admins", async () => {
+  const unverifiedModUid = "unverified_mod_uid";
+  const unverifiedModEmail = "unverifiedmod@gmail.com";
+  const postId = "post-unverified-mod";
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("jelajah_posts").doc(postId).set(validPostPayload(postId));
+    await context.firestore().collection("jelajah_admins").doc(unverifiedModUid).set({
+      email: unverifiedModEmail,
+      displayName: "Unverified Mod",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 2000),
+    });
+    await context.firestore().collection("jelajah_admins").doc(unverifiedModEmail).set({
+      email: unverifiedModEmail,
+      displayName: "Unverified Mod Email",
+      addedByUid: ADMIN_UID,
+      addedAt: new Date(Date.now() - 2000),
+    });
+  });
+
+  const unverifiedModDb = testEnv.authenticatedContext(unverifiedModUid, {
+    email: unverifiedModEmail,
+    email_verified: false,
+  }).firestore();
+
+  await assertFails(unverifiedModDb.collection("jelajah_admins").doc(unverifiedModUid).get());
+  await assertFails(unverifiedModDb.collection("jelajah_admins").doc(unverifiedModEmail).get());
+  await assertFails(unverifiedModDb.collection("jelajah_reports").get());
+  await assertFails(unverifiedModDb.collection("jelajah_posts").doc(postId).delete());
+  await assertFails(
+    unverifiedModDb.collection("jelajah_banned").doc("alice@example.com").set({
+      jid: "alice@example.com",
+      reason: "Unauthorized",
+      bannedByUid: unverifiedModUid,
+      bannedByEmail: unverifiedModEmail,
+      bannedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+

@@ -41,6 +41,7 @@ import com.ndregil.inchat.data.network.XmppConnectionManager
 import com.ndregil.inchat.data.network.XmppConnectionService
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -51,6 +52,7 @@ import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
 import com.ndregil.inchat.data.network.OperationType
 import com.ndregil.inchat.ui.model.FeedSource
 import com.ndregil.inchat.ui.model.GoogleAdminState
+import com.ndregil.inchat.ui.model.JelajahAdminEntry
 import com.ndregil.inchat.ui.model.JelajahBannedUser
 import com.ndregil.inchat.ui.model.JelajahReport
 import com.ndregil.inchat.data.network.fcm.FcmPushManager
@@ -139,6 +141,7 @@ class XmppRepository(
         const val JELAJAH_MUC_JID = "inchat@conference.siacs.eu"
         const val JELAJAH_OWNER_ADMIN_EMAIL = "kangndregil@gmail.com"
         private val VALID_JID_DOC_REGEX = Regex("^[a-zA-Z0-9_.@+\\-]+$")
+        private val VALID_EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
         private const val OMEMO_RETRY_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
         private const val MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION = 2
         private const val MAM_SYNC_TOTAL_TIMEOUT_MS = 60_000L
@@ -398,11 +401,15 @@ class XmppRepository(
     private val _jelajahBannedUsers = MutableStateFlow<List<JelajahBannedUser>>(emptyList())
     val jelajahBannedUsers: StateFlow<List<JelajahBannedUser>> = _jelajahBannedUsers.asStateFlow()
 
+    private val _jelajahAdmins = MutableStateFlow<List<JelajahAdminEntry>>(emptyList())
+    val jelajahAdmins: StateFlow<List<JelajahAdminEntry>> = _jelajahAdmins.asStateFlow()
+
     private val _currentUserJelajahBan = MutableStateFlow<JelajahBannedUser?>(null)
     val currentUserJelajahBan: StateFlow<JelajahBannedUser?> = _currentUserJelajahBan.asStateFlow()
 
     private var jelajahReportsListener: ListenerRegistration? = null
     private var jelajahBannedListListener: ListenerRegistration? = null
+    private var jelajahAdminsListener: ListenerRegistration? = null
     private var currentUserBanListener: ListenerRegistration? = null
     private val firebaseAuthListener = FirebaseAuth.AuthStateListener { auth ->
         updateGoogleAdminState(auth.currentUser)
@@ -5958,44 +5965,93 @@ class XmppRepository(
     private fun updateGoogleAdminState(user: FirebaseUser?) {
         if (user == null) {
             detachAdminModerationListeners()
+            detachOwnerAdminRegistryListener()
             _jelajahReports.value = emptyList()
             _jelajahBannedUsers.value = emptyList()
+            _jelajahAdmins.value = emptyList()
             _googleAdminState.value = GoogleAdminState()
             return
         }
 
-        val isOwnerEmail = user.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
+        val normalizedEmail = user.email?.trim()?.lowercase().orEmpty()
+        val isVerified = user.isEmailVerified
+        val isOwnerAccount = isVerified && normalizedEmail == JELAJAH_OWNER_ADMIN_EMAIL.lowercase()
+
+        if (!isVerified) {
+            detachAdminModerationListeners()
+            detachOwnerAdminRegistryListener()
+            _jelajahReports.value = emptyList()
+            _jelajahBannedUsers.value = emptyList()
+            _jelajahAdmins.value = emptyList()
+            _googleAdminState.value = GoogleAdminState(
+                isSignedIn = true,
+                uid = user.uid,
+                email = user.email,
+                displayName = user.displayName,
+                photoUrl = user.photoUrl?.toString(),
+                isEmailVerified = false,
+                isAdmin = false,
+                isOwner = false,
+                isCheckingAdminRole = false
+            )
+            return
+        }
+
         _googleAdminState.value = GoogleAdminState(
             isSignedIn = true,
             uid = user.uid,
             email = user.email,
             displayName = user.displayName,
             photoUrl = user.photoUrl?.toString(),
-            isEmailVerified = user.isEmailVerified,
-            isAdmin = isOwnerEmail,
-            isCheckingAdminRole = !isOwnerEmail
+            isEmailVerified = true,
+            isAdmin = isOwnerAccount,
+            isOwner = isOwnerAccount,
+            isCheckingAdminRole = !isOwnerAccount
         )
 
-        if (isOwnerEmail) {
+        if (isOwnerAccount) {
             attachAdminModerationListeners()
+            attachOwnerAdminRegistryListener()
             return
         }
 
+        detachOwnerAdminRegistryListener()
+        _jelajahAdmins.value = emptyList()
+
         val uid = user.uid
         scope.launch(Dispatchers.IO) {
-            val isRegistryAdmin = try {
-                val doc = firestoreDb.collection("jelajah_admins").document(uid).get().await()
-                doc.exists()
+            var isRegistryAdmin = try {
+                if (uid.matches(VALID_JID_DOC_REGEX)) {
+                    firestoreDb.collection("jelajah_admins").document(uid).get().await().exists()
+                } else {
+                    false
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "jelajah_admins/$uid")
                 false
             }
-            val stillSameUser = runCatching { FirebaseAuth.getInstance().currentUser?.uid == uid }.getOrDefault(false)
+
+            if (!isRegistryAdmin && normalizedEmail.isNotBlank() && normalizedEmail.matches(VALID_JID_DOC_REGEX)) {
+                isRegistryAdmin = try {
+                    firestoreDb.collection("jelajah_admins").document(normalizedEmail).get().await().exists()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "jelajah_admins/$normalizedEmail")
+                    false
+                }
+            }
+
+            val stillSameUser = runCatching {
+                val cur = FirebaseAuth.getInstance().currentUser
+                cur != null && cur.uid == uid && cur.isEmailVerified
+            }.getOrDefault(false)
             if (!stillSameUser) return@launch
             _googleAdminState.value = _googleAdminState.value.copy(
                 isAdmin = isRegistryAdmin,
+                isOwner = false,
                 isCheckingAdminRole = false
             )
             if (isRegistryAdmin) {
@@ -6024,8 +6080,10 @@ class XmppRepository(
 
     suspend fun signOutGoogleAdmin(context: android.content.Context) {
         detachAdminModerationListeners()
+        detachOwnerAdminRegistryListener()
         _jelajahReports.value = emptyList()
         _jelajahBannedUsers.value = emptyList()
+        _jelajahAdmins.value = emptyList()
         _googleAdminState.value = GoogleAdminState()
         GoogleAdminAuthHelper.signOutGoogle(context)
     }
@@ -6110,6 +6168,52 @@ class XmppRepository(
         jelajahReportsListener = null
         jelajahBannedListListener?.remove()
         jelajahBannedListListener = null
+    }
+
+    private fun attachOwnerAdminRegistryListener() {
+        if (!_googleAdminState.value.isOwner) return
+        if (jelajahAdminsListener == null) {
+            try {
+                jelajahAdminsListener = firestoreDb.collection("jelajah_admins")
+                    .orderBy("addedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            FirestoreErrorHandler.handleFirestoreError(
+                                error,
+                                OperationType.LIST,
+                                "jelajah_admins"
+                            )
+                            return@addSnapshotListener
+                        }
+                        if (snapshot != null) {
+                            _jelajahAdmins.value = snapshot.documents.mapNotNull { doc ->
+                                try {
+                                    JelajahAdminEntry(
+                                        id = doc.id,
+                                        email = doc.getString("email") ?: doc.id,
+                                        displayName = doc.getString("displayName") ?: doc.id,
+                                        addedByUid = doc.getString("addedByUid") ?: "",
+                                        addedAtMs = doc.getTimestamp(
+                                            "addedAt",
+                                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                        )?.toDate()?.time ?: 0L
+                                    )
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                    }
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Failed to attach jelajah_admins listener: ${e.message}")
+            }
+        }
+    }
+
+    private fun detachOwnerAdminRegistryListener() {
+        jelajahAdminsListener?.remove()
+        jelajahAdminsListener = null
     }
 
     private fun normalizeBanJid(rawJid: String): String {
@@ -6980,6 +7084,73 @@ class XmppRepository(
             throw e
         } catch (e: Exception) {
             Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "jelajah_reports/$reportId"))
+        }
+    }
+
+    suspend fun addJelajahAdmin(rawEmail: String, rawDisplayName: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val isVerifiedOwner = currentUser != null &&
+            currentUser.isEmailVerified &&
+            currentUser.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) &&
+            _googleAdminState.value.isOwner
+        if (!isVerifiedOwner || currentUser == null) {
+            return@withContext Result.failure(Exception("Hanya akun Owner terverifikasi yang dapat menambah admin."))
+        }
+
+        val cleanEmail = rawEmail.trim().lowercase()
+        if (cleanEmail.length < 5 || cleanEmail.length > 256 ||
+            !cleanEmail.matches(VALID_EMAIL_REGEX) ||
+            !cleanEmail.matches(VALID_JID_DOC_REGEX)
+        ) {
+            return@withContext Result.failure(Exception("Masukkan alamat email Google yang valid."))
+        }
+        if (cleanEmail == JELAJAH_OWNER_ADMIN_EMAIL.lowercase()) {
+            return@withContext Result.failure(Exception("Email Owner sudah memiliki akses penuh secara permanen."))
+        }
+        val cleanDisplayName = rawDisplayName.trim()
+            .ifBlank { cleanEmail.substringBefore("@").ifBlank { "Admin" } }
+            .take(128)
+
+        try {
+            val data = hashMapOf<String, Any>(
+                "email" to cleanEmail,
+                "displayName" to cleanDisplayName,
+                "addedByUid" to currentUser.uid,
+                "addedAt" to FieldValue.serverTimestamp()
+            )
+            firestoreDb.collection("jelajah_admins").document(cleanEmail).set(data).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "jelajah_admins/$cleanEmail"))
+        }
+    }
+
+    suspend fun removeJelajahAdmin(adminDocId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val isVerifiedOwner = currentUser != null &&
+            currentUser.isEmailVerified &&
+            currentUser.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) &&
+            _googleAdminState.value.isOwner
+        if (!isVerifiedOwner) {
+            return@withContext Result.failure(Exception("Hanya akun Owner terverifikasi yang dapat menghapus admin."))
+        }
+
+        val cleanDocId = adminDocId.trim()
+        if (cleanDocId.length < 3 || cleanDocId.length > 256 || !cleanDocId.matches(VALID_JID_DOC_REGEX)) {
+            return@withContext Result.failure(Exception("ID admin tidak valid."))
+        }
+        if (cleanDocId.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true)) {
+            return@withContext Result.failure(Exception("Akun Owner tidak dapat dihapus."))
+        }
+        try {
+            firestoreDb.collection("jelajah_admins").document(cleanDocId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "jelajah_admins/$cleanDocId"))
         }
     }
 

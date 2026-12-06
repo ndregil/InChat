@@ -2671,8 +2671,11 @@ fun MultiRoomMainScreen(
                             googleAdminState = viewModel.googleAdminState.collectAsStateWithLifecycle().value,
                             openReportCount = viewModel.jelajahReports.collectAsStateWithLifecycle().value.count { it.status == "OPEN" },
                             bannedUserCount = viewModel.jelajahBannedUsers.collectAsStateWithLifecycle().value.size,
+                            jelajahAdmins = viewModel.jelajahAdmins.collectAsStateWithLifecycle().value,
                             onGoogleAdminSignedIn = { viewModel.refreshGoogleAdminState() },
-                            onGoogleAdminSignOut = { viewModel.signOutGoogleAdmin() }
+                            onGoogleAdminSignOut = { viewModel.signOutGoogleAdmin() },
+                            onAddJelajahAdmin = { email, name -> viewModel.addJelajahAdmin(email, name) },
+                            onRemoveJelajahAdmin = { docId -> viewModel.removeJelajahAdmin(docId) }
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {

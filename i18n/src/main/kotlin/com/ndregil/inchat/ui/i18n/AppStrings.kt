@@ -1103,6 +1103,22 @@ interface AppStrings {
     val inchatAccountXmppJidFormat: String get() = "JID: %1\$s"
     val inchatAccountXmppNotConnected: String get() = "Belum terhubung"
     val inchatAccountXmppStatusFormat: String get() = "Status koneksi XMPP: %1\$s"
+    val inchatAccountOwnerVerified: String get() = "Owner Utama • Kelola Admin Aktif"
+    val inchatAccountManageAdminsTitle: String get() = "Kelola Admin"
+    val inchatAccountManageAdminsDesc: String get() = "Khusus Owner: tambahkan akun Gmail terverifikasi sebagai Admin moderator Jelajah. Admin tambahan dapat memoderasi konten, tetapi tidak bisa menambah atau menghapus admin lain."
+    val inchatAccountAdminEmailLabel: String get() = "Email Gmail Admin"
+    val inchatAccountAdminEmailPlaceholder: String get() = "contoh: moderator@gmail.com"
+    val inchatAccountAdminNameLabel: String get() = "Nama / Label Admin (opsional)"
+    val inchatAccountAdminNamePlaceholder: String get() = "contoh: Moderator 1"
+    val inchatAccountAddAdminBtn: String get() = "Tambah Admin"
+    val inchatAccountAddingAdmin: String get() = "Menambahkan Admin…"
+    val inchatAccountAdminListTitle: String get() = "Daftar Admin Terdaftar"
+    val inchatAccountAdminListEmpty: String get() = "Belum ada admin tambahan terdaftar."
+    val inchatAccountRemoveAdminCd: String get() = "Hapus Admin"
+    val inchatAccountRemoveAdminConfirmTitle: String get() = "Hapus Akses Admin?"
+    val inchatAccountRemoveAdminConfirmFormat: String get() = "Cabut akses moderasi Jelajah untuk %1\$s (%2\$s)?"
+    val inchatAccountAddAdminSuccessFormat: String get() = "Admin %1\$s berhasil ditambahkan."
+    val inchatAccountRemoveAdminSuccessFormat: String get() = "Akses admin %1\$s dihapus."
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

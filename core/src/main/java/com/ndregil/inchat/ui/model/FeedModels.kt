@@ -144,6 +144,15 @@ data class GoogleAdminState(
     val photoUrl: String? = null,
     val isEmailVerified: Boolean = false,
     val isAdmin: Boolean = false,
+    val isOwner: Boolean = false,
     val isCheckingAdminRole: Boolean = false
+)
+
+data class JelajahAdminEntry(
+    val id: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val addedByUid: String = "",
+    val addedAtMs: Long = 0L
 )
 
