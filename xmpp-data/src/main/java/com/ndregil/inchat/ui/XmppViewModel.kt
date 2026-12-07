@@ -91,6 +91,10 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val myPresence: StateFlow<UserPresence> = repository.userPresence
     val myStatusMessage: StateFlow<String> = repository.userStatusMessage
     val currentCall: StateFlow<com.ndregil.inchat.data.model.CallInfo?> = repository.currentCall
+    val callLocalVideoTrack: StateFlow<org.webrtc.VideoTrack?> = repository.callLocalVideoTrack
+    val callRemoteVideoTrack: StateFlow<org.webrtc.VideoTrack?> = repository.callRemoteVideoTrack
+    val callEglBaseContext: org.webrtc.EglBase.Context
+        get() = repository.callEglBaseContext
     
     val myAvatar: StateFlow<ByteArray?> = combine(
         currentAccount,
@@ -1472,6 +1476,10 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissEndedCall() {
         repository.smackCallManager.dismissEndedCall()
+    }
+
+    fun refreshCallPermissions() {
+        repository.smackCallManager.refreshCallPermissions()
     }
 
     fun joinOrCreateRoom(

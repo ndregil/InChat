@@ -3,19 +3,18 @@ package com.ndregil.inchat.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Outline
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.util.Log
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -81,7 +80,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ndregil.inchat.data.model.CallInfo
 import com.ndregil.inchat.data.model.CallState
@@ -90,6 +88,10 @@ import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OnlineGreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 import java.util.Locale
 
 private const val TAG_CALL_SCREEN = "PanggilanScreen"
@@ -97,6 +99,8 @@ private const val TAG_CALL_SCREEN = "PanggilanScreen"
 @Composable
 fun PanggilanOverlay(viewModel: XmppViewModel) {
     val currentCall by viewModel.currentCall.collectAsStateWithLifecycle()
+    val localVideoTrack by viewModel.callLocalVideoTrack.collectAsStateWithLifecycle()
+    val remoteVideoTrack by viewModel.callRemoteVideoTrack.collectAsStateWithLifecycle()
 
     AnimatedVisibility(
         visible = currentCall != null,
@@ -106,6 +110,9 @@ fun PanggilanOverlay(viewModel: XmppViewModel) {
         currentCall?.let { call ->
             PanggilanScreen(
                 call = call,
+                localVideoTrack = localVideoTrack,
+                remoteVideoTrack = remoteVideoTrack,
+                eglBaseContext = viewModel.callEglBaseContext,
                 onAccept = { viewModel.acceptCall() },
                 onReject = { viewModel.rejectCall() },
                 onEnd = { viewModel.endCall() },
@@ -113,7 +120,8 @@ fun PanggilanOverlay(viewModel: XmppViewModel) {
                 onToggleVideo = { viewModel.toggleVideo() },
                 onToggleSpeaker = { viewModel.toggleSpeaker() },
                 onSwitchCamera = { viewModel.switchCamera() },
-                onDismissEnded = { viewModel.dismissEndedCall() }
+                onDismissEnded = { viewModel.dismissEndedCall() },
+                onPermissionsUpdated = { viewModel.refreshCallPermissions() }
             )
         }
     }
@@ -122,6 +130,9 @@ fun PanggilanOverlay(viewModel: XmppViewModel) {
 @Composable
 fun PanggilanScreen(
     call: CallInfo,
+    localVideoTrack: VideoTrack? = null,
+    remoteVideoTrack: VideoTrack? = null,
+    eglBaseContext: EglBase.Context? = null,
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onEnd: () -> Unit,
@@ -129,7 +140,8 @@ fun PanggilanScreen(
     onToggleVideo: () -> Unit,
     onToggleSpeaker: () -> Unit = {},
     onSwitchCamera: () -> Unit = {},
-    onDismissEnded: () -> Unit = {}
+    onDismissEnded: () -> Unit = {},
+    onPermissionsUpdated: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -163,6 +175,9 @@ fun PanggilanScreen(
     ) { results ->
         results[Manifest.permission.RECORD_AUDIO]?.let { hasMicPermission = it }
         results[Manifest.permission.CAMERA]?.let { hasCameraPermission = it }
+        if (results.values.any { it }) {
+            onPermissionsUpdated()
+        }
     }
 
     LaunchedEffect(call.callId, isVideoCall) {
@@ -255,11 +270,20 @@ fun PanggilanScreen(
         }
     }
 
-    val showLiveVideo = isVideoCall &&
+    val showLocalVideo = isVideoCall &&
         call.isVideoEnabled &&
         hasCameraPermission &&
         call.state != CallState.ENDED &&
-        !cameraUnavailable
+        !cameraUnavailable &&
+        localVideoTrack != null &&
+        eglBaseContext != null
+
+    val showRemoteVideo = isVideoCall &&
+        call.state == CallState.CONNECTED &&
+        remoteVideoTrack != null &&
+        eglBaseContext != null
+
+    val showLiveVideo = showRemoteVideo || showLocalVideo
 
     val backdropBrush = Brush.verticalGradient(
         colors = listOf(
@@ -274,13 +298,28 @@ fun PanggilanScreen(
             .fillMaxSize()
             .background(backdropBrush)
     ) {
-        // Real CameraX live preview when Video is enabled
-        if (showLiveVideo) {
-            CameraPreviewSurface(
-                isFrontCamera = call.isFrontCamera,
-                onCameraError = { cameraUnavailable = true },
+        // Real WebRTC Remote Video (or full-screen Local preview while ringing)
+        if (showRemoteVideo && remoteVideoTrack != null && eglBaseContext != null) {
+            WebRtcVideoSurface(
+                track = remoteVideoTrack,
+                eglBaseContext = eglBaseContext,
+                mirror = false,
+                isOverlay = false,
+                onSurfaceError = { },
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (showLocalVideo && localVideoTrack != null && eglBaseContext != null) {
+            WebRtcVideoSurface(
+                track = localVideoTrack,
+                eglBaseContext = eglBaseContext,
+                mirror = call.isFrontCamera,
+                isOverlay = false,
+                onSurfaceError = { cameraUnavailable = true },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (showLiveVideo) {
             // Subtle top & bottom gradient scrims for crisp readability over video
             Box(
                 modifier = Modifier
@@ -304,6 +343,34 @@ fun PanggilanScreen(
                         )
                     )
             )
+        }
+
+        // Local camera Picture-in-Picture when remote video is active
+        if (showRemoteVideo && showLocalVideo && localVideoTrack != null && eglBaseContext != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, end = 16.dp)
+                    .width(112.dp)
+                    .height(156.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(
+                        width = 1.5.dp,
+                        color = Color.White.copy(alpha = 0.4f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+            ) {
+                WebRtcVideoSurface(
+                    track = localVideoTrack,
+                    eglBaseContext = eglBaseContext,
+                    mirror = call.isFrontCamera,
+                    isOverlay = true,
+                    cornerRadiusDp = 18f,
+                    onSurfaceError = { cameraUnavailable = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         Column(
@@ -418,6 +485,18 @@ fun PanggilanScreen(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center
                 )
+                if (call.state == CallState.CONNECTED &&
+                    call.statusDetail.isNotBlank() &&
+                    call.statusDetail != "Terhubung"
+                ) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = call.statusDetail,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
 
             // Middle Banners (Missing Permissions / Camera Off / Camera Unavailable)
@@ -660,73 +739,77 @@ fun PanggilanScreen(
 }
 
 @Composable
-private fun CameraPreviewSurface(
-    isFrontCamera: Boolean,
-    onCameraError: () -> Unit,
+private fun WebRtcVideoSurface(
+    track: VideoTrack,
+    eglBaseContext: EglBase.Context,
+    mirror: Boolean,
+    isOverlay: Boolean,
+    cornerRadiusDp: Float = 0f,
+    onSurfaceError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView: androidx.camera.view.PreviewView = remember(context) {
-        androidx.camera.view.PreviewView(context).apply {
-            scaleType = androidx.camera.view.PreviewView.ScaleType.FILL_CENTER
-            implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
+    val renderer = remember(context) {
+        SurfaceViewRenderer(context).apply {
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+            setEnableHardwareScaler(true)
+            setZOrderMediaOverlay(isOverlay)
+            if (cornerRadiusDp > 0f) {
+                val radiusPx = cornerRadiusDp * context.resources.displayMetrics.density
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                    }
+                }
+                clipToOutline = true
+            }
         }
     }
 
-    DisposableEffect(previewView, lifecycleOwner, isFrontCamera) {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        val executor = ContextCompat.getMainExecutor(context)
-        var providerRef: ProcessCameraProvider? = null
-        var disposed = false
-
-        cameraProviderFuture.addListener(
-            {
-                if (disposed) return@addListener
-                try {
-                    val cameraProvider = cameraProviderFuture.get()
-                    providerRef = cameraProvider
-                    val preview: Preview = Preview.Builder().build().also { p: Preview ->
-                        p.setSurfaceProvider(previewView.surfaceProvider)
-                    }
-                    val preferredSelector = if (isFrontCamera) {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    }
-                    val selector = when {
-                        cameraProvider.hasCamera(preferredSelector) -> preferredSelector
-                        cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
-                        cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
-                        else -> {
-                            onCameraError()
-                            return@addListener
-                        }
-                    }
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview)
-                } catch (e: Exception) {
-                    Log.w(TAG_CALL_SCREEN, "CameraX bind failed: ${e.message}")
-                    onCameraError()
-                }
-            },
-            executor
-        )
-
+    DisposableEffect(renderer, eglBaseContext) {
+        var initialized = false
+        try {
+            renderer.init(eglBaseContext, null)
+            initialized = true
+        } catch (e: Exception) {
+            Log.w(TAG_CALL_SCREEN, "SurfaceViewRenderer init error: ${e.message}")
+            onSurfaceError()
+        }
         onDispose {
-            disposed = true
+            if (initialized) {
+                try {
+                    renderer.clearImage()
+                } catch (_: Exception) {
+                }
+                try {
+                    renderer.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    DisposableEffect(renderer, track) {
+        var attached: VideoTrack? = null
+        try {
+            track.addSink(renderer)
+            attached = track
+        } catch (e: Exception) {
+            Log.w(TAG_CALL_SCREEN, "VideoTrack addSink error: ${e.message}")
+            onSurfaceError()
+        }
+        onDispose {
             try {
-                providerRef?.unbindAll()
+                attached?.removeSink(renderer)
             } catch (_: Exception) {
             }
         }
     }
 
     AndroidView(
-        factory = { ctx: Context ->
-            previewView
-        },
-        update = { view: androidx.camera.view.PreviewView ->
+        factory = { renderer },
+        update = { view ->
+            view.setMirror(mirror)
         },
         modifier = modifier
     )

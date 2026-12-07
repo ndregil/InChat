@@ -195,7 +195,7 @@ class XmppRepository(
     val smackDiscoManager = ServiceDiscoveryManager(smackConnectionManager)
     val smackRosterManager = RosterManager(smackConnectionManager, smackAvatarManager, scope)
     val smackFileUploadManager = com.ndregil.inchat.data.network.FileTransferManager(context)
-    val smackCallManager = JingleCallManager(smackConnectionManager, scope)
+    val smackCallManager = JingleCallManager(context, smackConnectionManager, scope)
     val jabberSearchManager = com.ndregil.inchat.data.network.JabberNetworkSearchManager()
     val backupManager = com.ndregil.inchat.data.local.backup.ChatBackupManager(context, database)
     val themePreferencesManager = com.ndregil.inchat.data.local.ThemePreferencesManager(context)
@@ -338,6 +338,10 @@ class XmppRepository(
     val stanzaLogs: StateFlow<List<StanzaLog>> = smackConnectionManager.stanzaLogs
     val roomOccupants: StateFlow<Map<String, List<RoomOccupant>>> = smackMucManager.roomOccupants
     val currentCall: StateFlow<CallInfo?> = smackCallManager.currentCall
+    val callLocalVideoTrack: StateFlow<org.webrtc.VideoTrack?> = smackCallManager.localVideoTrack
+    val callRemoteVideoTrack: StateFlow<org.webrtc.VideoTrack?> = smackCallManager.remoteVideoTrack
+    val callEglBaseContext: org.webrtc.EglBase.Context
+        get() = smackCallManager.eglBaseContext
     val discoveredRooms: StateFlow<List<DiscoveredRoom>> = smackDiscoManager.discoveredRooms
     val isDiscovering: StateFlow<Boolean> = smackDiscoManager.isDiscovering
     val mucServiceDomains: StateFlow<List<String>> = smackDiscoManager.mucServiceDomains

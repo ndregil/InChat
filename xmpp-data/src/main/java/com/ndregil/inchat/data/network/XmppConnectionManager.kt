@@ -1379,6 +1379,10 @@ class XmppConnectionManager(
                 sdm.addFeature("urn:xmpp:jingle:apps:rtp:audio")
                 sdm.addFeature("urn:xmpp:jingle:apps:rtp:video")
                 sdm.addFeature("urn:xmpp:jingle:transports:ice-udp:1")
+                sdm.addFeature("urn:xmpp:jingle:apps:dtls:0")
+                sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtcp-fb:0")
+                sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtp-hdrext:0")
+                sdm.addFeature("urn:ietf:rfc:5761")
                 sdm.addFeature("urn:xmpp:jingle-message:0")
                 val capsManager = org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(connection)
                 if (!capsManager.entityCapsEnabled()) {

@@ -21,4 +21,6 @@
 #-renamesourcefileattribute SourceFile
 
 -keep class org.jivesoftware.smackx.muc.MultiUserChat { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
 
