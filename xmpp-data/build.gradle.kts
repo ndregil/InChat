@@ -37,6 +37,7 @@ dependencies {
   api(libs.converter.moshi)
   api(libs.okhttp)
   api(libs.retrofit)
+  api(libs.stream.webrtc)
   api(libs.smack.android) {
     exclude(group = "xpp3", module = "xpp3")
   }

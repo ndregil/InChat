@@ -11,6 +11,9 @@ import com.ndregil.inchat.data.model.ClientDefinition
 import com.ndregil.inchat.data.model.ClientPlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -80,6 +83,9 @@ object ClientRegistryManager {
     private val discoFallbackSemaphore = Semaphore(3)
 
     private val STANDALONE_BOT_REGEX = Regex("(?i)(?:^|[^a-z0-9])bot(?:$|[^a-z0-9])")
+
+    private val _capsRevision = MutableStateFlow(0)
+    val capsRevision: StateFlow<Int> = _capsRevision.asStateFlow()
 
     @Volatile
     private var appContext: Context? = null
@@ -175,8 +181,11 @@ object ClientRegistryManager {
                     val patterns = patternsStr.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
                     if (patterns.isNotEmpty() && clientName.isNotEmpty()) {
-                        val iconRes = resolveIconRes(clientName, context)
-                        val canonicalUri = when {
+                        val staticMatch = staticRegistry.firstOrNull {
+                            it.clientName.equals(clientName, ignoreCase = true)
+                        }
+                        val iconRes = staticMatch?.iconResId ?: resolveIconRes(clientName, context)
+                        val canonicalUri = staticMatch?.canonicalNodeUri ?: when {
                             patterns.any { it.startsWith("http://") || it.startsWith("https://") } ->
                                 patterns.first { it.startsWith("http://") || it.startsWith("https://") }
                             patterns.any { it.contains(".") } ->
@@ -190,19 +199,22 @@ object ClientRegistryManager {
                                 patterns = patterns,
                                 clientName = clientName,
                                 canonicalNodeUri = canonicalUri,
-                                platform = determinePlatform(clientName),
+                                platform = staticMatch?.platform ?: determinePlatform(clientName),
                                 iconResId = iconRes,
-                                defaultVersion = "1.0",
-                                defaultOs = determineDefaultOs(clientName)
+                                defaultVersion = staticMatch?.defaultVersion ?: "1.0",
+                                defaultOs = staticMatch?.defaultOs ?: determineDefaultOs(clientName)
                             )
                         )
                     }
                 }
             }
             if (loadedClients.isNotEmpty()) {
+                val loadedNames = loadedClients.map { it.clientName.lowercase() }.toSet()
+                val missingStatic = staticRegistry.filter { it.clientName.lowercase() !in loadedNames }
                 synchronized(dynamicRegistry) {
                     dynamicRegistry.clear()
                     dynamicRegistry.addAll(loadedClients)
+                    dynamicRegistry.addAll(missingStatic)
                 }
                 isInitialized = true
                 Log.i(TAG, "Memuat ${loadedClients.size} definisi klien dari clients.txt")
@@ -246,16 +258,36 @@ object ClientRegistryManager {
                     val sanitizedOs = sanitizeClientField(entity.os, 512)
                     val savedSource = runCatching { ClientCapsSource.valueOf(entity.source) }.getOrDefault(ClientCapsSource.PRESENCE)
                     val isVersion = savedSource == ClientCapsSource.VERSION && !isVersionExpired
+                    val sanitizedSoftware = if (isVersion) sanitizeClientField(entity.softwareName, 512) else ""
+                    val effectiveNode = entity.rawNode.ifBlank { entity.nodeUri }
+
+                    // Re-resolve drawable ID from current APK resources instead of trusting persisted R.drawable int across builds
+                    val resolvedDef = resolve(
+                        name = "",
+                        jid = cleanJid,
+                        node = effectiveNode,
+                        identityName = sanitizedName,
+                        versionName = sanitizedSoftware
+                    )
+                    val resolvedIcon = resolvedDef?.iconResId
+                        ?: resolveExactIconRes(sanitizedName)
+                        ?: if (sanitizedSoftware.isNotBlank()) resolveExactIconRes(sanitizedSoftware) else null
+                    val resolvedPlatform = if (entity.platform != ClientPlatform.UNKNOWN) {
+                        entity.platform
+                    } else {
+                        resolvedDef?.platform ?: ClientPlatform.UNKNOWN
+                    }
+
                     val caps = ClientCaps(
                         clientName = sanitizedName,
-                        softwareName = if (isVersion) sanitizeClientField(entity.softwareName, 512) else "",
+                        softwareName = sanitizedSoftware,
                         version = if (isVersion) sanitizedVersion else "",
                         os = if (isVersion) sanitizedOs else "",
-                        platform = entity.platform,
+                        platform = resolvedPlatform,
                         nodeUri = entity.nodeUri,
                         hash = entity.hash.ifBlank { "sha-1" },
                         ver = entity.ver.ifBlank { PLACEHOLDER_VER },
-                        iconResId = entity.iconResId?.takeIf { it != 0 },
+                        iconResId = resolvedIcon,
                         rawNode = entity.rawNode,
                         features = if (entity.rawNode.isNotBlank()) {
                             listOf("http://jabber.org/protocol/caps", "http://jabber.org/protocol/muc")
@@ -269,6 +301,9 @@ object ClientRegistryManager {
                         }
                         loadedCount++
                     }
+                }
+                if (loadedCount > 0) {
+                    _capsRevision.value += 1
                 }
                 Log.i(TAG, "Memuat $loadedCount entri client_capabilities dari Room ke cache.")
             } catch (e: Exception) {
@@ -533,6 +568,16 @@ object ClientRegistryManager {
                 verCapsCache[key] = sanitizedCaps
             }
         }
+        _capsRevision.value += 1
+    }
+
+    fun buildOwnInChatCaps(jid: String = "", ver: String? = null): ClientCaps {
+        return ClientCaps.resolveFor(
+            name = "",
+            jid = jid,
+            node = "http://ndregil.inchat",
+            ver = ver?.takeIf { it.isNotBlank() } ?: PLACEHOLDER_VER
+        )
     }
 
     fun clearAll(clearDatabase: Boolean = false) {

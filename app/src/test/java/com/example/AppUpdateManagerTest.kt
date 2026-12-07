@@ -235,4 +235,55 @@ class AppUpdateManagerTest {
         assertEquals(1, workInfos.size)
         assertEquals(WorkInfo.State.ENQUEUED, workInfos[0].state)
     }
+
+    @Test
+    fun `downloadAndInstall skips non-apk assets and picks the apk asset`() = runBlocking {
+        val apkBytes = "REAL_APK_BYTES".toByteArray()
+        var requestedUrl: String? = null
+        val fakeService = object : GitHubReleaseService {
+            override suspend fun getLatestRelease(): GitHubReleaseDto {
+                return GitHubReleaseDto(
+                    tagName = "v2.2.0",
+                    body = "Multi-asset release",
+                    assets = listOf(
+                        GitHubReleaseAssetDto(
+                            name = "SHA256SUMS.txt",
+                            browserDownloadUrl = "https://example.com/SHA256SUMS.txt",
+                            contentType = "text/plain"
+                        ),
+                        GitHubReleaseAssetDto(
+                            name = "InChat-2.2.0.apk",
+                            browserDownloadUrl = "https://example.com/InChat-2.2.0.apk",
+                            contentType = "application/vnd.android.package-archive"
+                        )
+                    )
+                )
+            }
+        }
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                requestedUrl = chain.request().url.toString()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(apkBytes.toResponseBody("application/vnd.android.package-archive".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val manager = AppUpdateManager.createForTest(context, fakeService, fakeClient)
+        manager.checkForUpdates(isManual = true, installedVersionName = "1.0")
+        manager.startDownloadAndInstall(context)
+
+        var attempts = 0
+        while (manager.uiState.value.downloadedApkFile == null && attempts < 50) {
+            delay(50)
+            attempts++
+        }
+
+        assertEquals("https://example.com/InChat-2.2.0.apk", requestedUrl)
+        assertNotNull(manager.uiState.value.downloadedApkFile)
+    }
 }

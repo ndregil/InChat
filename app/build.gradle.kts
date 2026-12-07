@@ -19,8 +19,8 @@ android {
     applicationId = "com.ndregil.inchat"
     minSdk = 24
     targetSdk = 35
-    versionCode = 9
-    versionName = "1.6.3-feed"
+    versionCode = 10
+    versionName = "1.6.4-feed"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     multiDexEnabled = true
@@ -103,12 +103,13 @@ dependencies {
   implementation(project(":feature-chat"))
 
   implementation(libs.androidx.lifecycle.process)
-  val cameraxVersion = "1.3.4"
-  implementation("androidx.camera:camera-core:$cameraxVersion")
-  implementation("androidx.camera:camera-camera2:$cameraxVersion")
-  implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
-  implementation("androidx.camera:camera-view:$cameraxVersion")
-  implementation("com.google.guava:guava:33.3.1-android")
+  // CameraX replaced by WebRTC CameraVideoCapturer / SurfaceViewRenderer
+  // val cameraxVersion = "1.3.4"
+  // implementation("androidx.camera:camera-core:$cameraxVersion")
+  // implementation("androidx.camera:camera-camera2:$cameraxVersion")
+  // implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+  // implementation("androidx.camera:camera-view:$cameraxVersion")
+  // implementation("com.google.guava:guava:33.3.1-android")
   implementation(libs.accompanist.permissions)
   // implementation(libs.androidx.navigation.compose) // Unused in source; commented out to reduce APK size
   // implementation(libs.logging.interceptor)

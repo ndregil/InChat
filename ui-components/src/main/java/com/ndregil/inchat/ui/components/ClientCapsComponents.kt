@@ -95,20 +95,29 @@ fun ClientCapsIcon(
     val effectivePlatform = if (platform != ClientPlatform.UNKNOWN) platform else (clientCaps?.platform ?: ClientPlatform.UNKNOWN)
     val context = LocalContext.current
 
-    val isValidResource = remember(iconRes) {
-        if (iconRes != null && iconRes != 0) {
-            try {
-                context.resources.getResourceName(iconRes)
-                true
+    val resolvedDrawableRes = remember(iconRes, clientCaps?.clientName) {
+        fun isDrawableRes(resId: Int?): Boolean {
+            if (resId == null || resId == 0) return false
+            return try {
+                context.resources.getResourceTypeName(resId) == "drawable"
             } catch (_: Exception) {
                 false
             }
-        } else false
+        }
+        when {
+            isDrawableRes(iconRes) -> iconRes
+            !clientCaps?.clientName.isNullOrBlank() -> {
+                val fallback = com.ndregil.inchat.core.ClientRegistryBridge.get()
+                    ?.resolveExactIconRes(clientCaps!!.clientName)
+                if (isDrawableRes(fallback)) fallback else null
+            }
+            else -> null
+        }
     }
 
-    if (isValidResource && iconRes != null) {
+    if (resolvedDrawableRes != null) {
         Image(
-            painter = painterResource(id = iconRes),
+            painter = painterResource(id = resolvedDrawableRes),
             contentDescription = contentDescription ?: clientCaps?.clientName,
             modifier = modifier
         )

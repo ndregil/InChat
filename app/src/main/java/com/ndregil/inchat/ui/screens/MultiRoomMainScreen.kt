@@ -54,7 +54,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.AlternateEmail
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -679,7 +679,7 @@ fun MultiRoomMainScreen(
                     NavigationDrawerItem(
                         icon = {
                             Icon(
-                                imageVector = Icons.Default.Chat,
+                                imageVector = Icons.AutoMirrored.Filled.Chat,
                                 contentDescription = strings.tabChat
                             )
                         },
@@ -2602,23 +2602,8 @@ fun MultiRoomMainScreen(
                         SettingsScreen(
                             currentAccount = currentAccount,
                             connectionStatus = connectionStatus,
-                            registrationState = registrationState,
                             onConnect = { acc, pwd -> viewModel.connectAccount(acc, pwd) },
                             onDisconnect = { viewModel.disconnect() },
-                            onRegisterAccount = { user, pass, dom, host, port, nick, email, tls ->
-                                viewModel.registerAccount(
-                                    username = user,
-                                    password = pass,
-                                    domain = dom,
-                                    host = host,
-                                    port = port,
-                                    nickname = nick,
-                                    email = email,
-                                    useTls = tls,
-                                    autoLogin = true
-                                )
-                            },
-                            onResetRegistrationState = { viewModel.resetRegistrationState() },
                             backupStatus = backupStatus,
                             isBackupLoading = isBackupLoading,
                             onExportBackup = { uri, pwd -> viewModel.exportBackup(uri, pwd) },
@@ -2799,11 +2784,11 @@ fun MultiRoomMainScreen(
     }
 
     // Modal Bottom Sheets & Dialogs
-    if (selectedOccupantForMenu != null) {
-        val occ = selectedOccupantForMenu!!
+    selectedOccupantForMenu?.let { occ ->
+        val roomSnapshot = activeRoom
         OccupantActionDialog(
             occupant = occ,
-            roomJid = activeRoom?.jid ?: "",
+            roomJid = roomSnapshot?.jid ?: "",
             onDismiss = { selectedOccupantForMenu = null },
             onMention = {
                 viewModel.insertMention(occ.nickname)
@@ -2813,13 +2798,13 @@ fun MultiRoomMainScreen(
             },
             onQueryVersion = {
                 // Open ClientCapsDialog directly for this occupant
-                val populatedOcc = if (occ.fullJid.isBlank() && activeRoom != null && occ.nickname.isNotBlank()) {
-                    occ.copy(fullJid = "${activeRoom!!.jid}/${occ.nickname}")
+                val populatedOcc = if (occ.fullJid.isBlank() && roomSnapshot != null && occ.nickname.isNotBlank()) {
+                    occ.copy(fullJid = "${roomSnapshot.jid}/${occ.nickname}")
                 } else occ
                 selectedCapsOccupant = populatedOcc
             },
             onViewProfile = {
-                val target = occ.fullJid.ifBlank { occ.jid.ifBlank { if (activeRoom != null) "${activeRoom!!.jid}/${occ.nickname}" else "" } }
+                val target = occ.fullJid.ifBlank { occ.jid.ifBlank { if (roomSnapshot != null) "${roomSnapshot.jid}/${occ.nickname}" else "" } }
                 if (target.isNotBlank()) {
                     isLoadingProfile = true
                     coroutineScope.launch {
@@ -2859,7 +2844,8 @@ fun MultiRoomMainScreen(
 
     // Rich Profile Dialog (vCard)
     selectedProfileOccupant?.let { (occupant, vCard) ->
-        val effectiveJid = occupant.fullJid.ifBlank { occupant.jid.ifBlank { if (activeRoom != null) "${activeRoom!!.jid}/${occupant.nickname}" else "" } }
+        val roomSnapshot = activeRoom
+        val effectiveJid = occupant.fullJid.ifBlank { occupant.jid.ifBlank { if (roomSnapshot != null) "${roomSnapshot.jid}/${occupant.nickname}" else "" } }
         val displayName = if (vCard != null) {
             val nick = vCard.nickName ?: occupant.nickname
             val first = vCard.firstName ?: ""
@@ -3145,66 +3131,70 @@ fun MultiRoomMainScreen(
         )
     }
 
-    if (isAdminPanelOpen && activeRoom != null) {
-        val occupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
-        val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-        com.ndregil.inchat.ui.components.RoomAdminPanel(
-            roomJid = activeRoom!!.jid,
-            roomName = activeRoom!!.name,
-            occupants = occupants,
-            initialInfo = roomAdminInfo,
-            isLoadingConfig = isRoomConfigLoading,
-            ownersList = ownersList,
-            adminsList = adminsList,
-            membersList = membersList,
-            outcastsList = outcastsList,
-            isLoadingAffiliations = isLoadingAffiliations,
-            onDismiss = { viewModel.isAdminPanelOpen.value = false },
-            onLoadAffiliations = { viewModel.loadRoomAffiliations(activeRoom!!.jid) },
-            onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
-            onUpdateNickname = { newNick -> viewModel.updateRoomNickname(activeRoom!!.jid, newNick) },
-            onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(activeRoom!!.jid, activeRoom!!.name, uri) },
-            roomAvatar = remember(activeRoom!!.jid, adminAvatarRev) { viewModel.getRoomAvatar(activeRoom!!.jid) },
-            onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, maxUsers, enableLogging, allowInvites, whois ->
-                viewModel.configureRoom(
-                    roomJid = activeRoom!!.jid,
-                    roomName = name,
-                    description = desc,
-                    subject = subj,
-                    isPersistent = persistent,
-                    isPublic = public,
-                    isMembersOnly = membersOnly,
-                    isModerated = moderated,
-                    allowSubjectChange = allowSubjChange,
-                    password = pass,
-                    maxUsers = maxUsers,
-                    enableLogging = enableLogging,
-                    allowInvites = allowInvites,
-                    whois = whois
-                )
-            },
-            onGrantModerator = { nick -> viewModel.grantModerator(activeRoom!!.jid, nick) },
-            onRevokeModerator = { nick -> viewModel.revokeModerator(activeRoom!!.jid, nick) },
-            onGrantMembership = { jid -> viewModel.grantMembership(activeRoom!!.jid, jid) },
-            onRevokeMembership = { jid -> viewModel.revokeMembership(activeRoom!!.jid, jid) },
-            onGrantAdmin = { jid -> viewModel.grantAdmin(activeRoom!!.jid, jid) },
-            onRevokeAdmin = { jid -> viewModel.revokeAdmin(activeRoom!!.jid, jid) },
-            onGrantOwnership = { jid -> viewModel.grantOwnership(activeRoom!!.jid, jid) },
-            onRevokeOwnership = { jid -> viewModel.revokeOwnership(activeRoom!!.jid, jid) },
-            onGrantNone = { jid -> viewModel.grantNone(activeRoom!!.jid, jid) },
-            onGrantVoice = { nick -> viewModel.grantVoice(activeRoom!!.jid, nick) },
-            onRevokeVoice = { nick -> viewModel.revokeVoice(activeRoom!!.jid, nick) },
-            onBanUser = { jid, reason -> viewModel.banUser(activeRoom!!.jid, jid, reason) },
-            onUnbanUser = { jid -> viewModel.unbanUser(activeRoom!!.jid, jid) },
-            onKickUser = { nick, reason -> viewModel.kickParticipant(activeRoom!!.jid, nick, reason) },
-            moderationMessages = moderationHistory
-        )
+    if (isAdminPanelOpen) {
+        activeRoom?.let { adminRoom ->
+            val roomJid = adminRoom.jid
+            val occupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
+            val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+            com.ndregil.inchat.ui.components.RoomAdminPanel(
+                roomJid = roomJid,
+                roomName = adminRoom.name,
+                occupants = occupants,
+                initialInfo = roomAdminInfo,
+                isLoadingConfig = isRoomConfigLoading,
+                ownersList = ownersList,
+                adminsList = adminsList,
+                membersList = membersList,
+                outcastsList = outcastsList,
+                isLoadingAffiliations = isLoadingAffiliations,
+                onDismiss = { viewModel.isAdminPanelOpen.value = false },
+                onLoadAffiliations = { viewModel.loadRoomAffiliations(roomJid) },
+                onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
+                onUpdateNickname = { newNick -> viewModel.updateRoomNickname(roomJid, newNick) },
+                onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(roomJid, adminRoom.name, uri) },
+                roomAvatar = remember(roomJid, adminAvatarRev) { viewModel.getRoomAvatar(roomJid) },
+                onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, maxUsers, enableLogging, allowInvites, whois ->
+                    viewModel.configureRoom(
+                        roomJid = roomJid,
+                        roomName = name,
+                        description = desc,
+                        subject = subj,
+                        isPersistent = persistent,
+                        isPublic = public,
+                        isMembersOnly = membersOnly,
+                        isModerated = moderated,
+                        allowSubjectChange = allowSubjChange,
+                        password = pass,
+                        maxUsers = maxUsers,
+                        enableLogging = enableLogging,
+                        allowInvites = allowInvites,
+                        whois = whois
+                    )
+                },
+                onGrantModerator = { nick -> viewModel.grantModerator(roomJid, nick) },
+                onRevokeModerator = { nick -> viewModel.revokeModerator(roomJid, nick) },
+                onGrantMembership = { jid -> viewModel.grantMembership(roomJid, jid) },
+                onRevokeMembership = { jid -> viewModel.revokeMembership(roomJid, jid) },
+                onGrantAdmin = { jid -> viewModel.grantAdmin(roomJid, jid) },
+                onRevokeAdmin = { jid -> viewModel.revokeAdmin(roomJid, jid) },
+                onGrantOwnership = { jid -> viewModel.grantOwnership(roomJid, jid) },
+                onRevokeOwnership = { jid -> viewModel.revokeOwnership(roomJid, jid) },
+                onGrantNone = { jid -> viewModel.grantNone(roomJid, jid) },
+                onGrantVoice = { nick -> viewModel.grantVoice(roomJid, nick) },
+                onRevokeVoice = { nick -> viewModel.revokeVoice(roomJid, nick) },
+                onBanUser = { jid, reason -> viewModel.banUser(roomJid, jid, reason) },
+                onUnbanUser = { jid -> viewModel.unbanUser(roomJid, jid) },
+                onKickUser = { nick, reason -> viewModel.kickParticipant(roomJid, nick, reason) },
+                moderationMessages = moderationHistory
+            )
+        }
     }
 
     selectedCapsOccupant?.let { occ ->
+        val roomSnapshot = activeRoom
         val resolvedTargetJid = occ.fullJid.ifBlank {
-            if (activeRoom != null && occ.nickname.isNotBlank()) {
-                "${activeRoom!!.jid}/${occ.nickname}"
+            if (roomSnapshot != null && occ.nickname.isNotBlank()) {
+                "${roomSnapshot.jid}/${occ.nickname}"
             } else occ.jid
         }
         ClientCapsDialog(
@@ -3217,112 +3207,115 @@ fun MultiRoomMainScreen(
         )
     }
 
-    if (showTopicDetailDialog && activeRoom != null) {
-        val currentTopic = activeRoom!!.topic
-        AlertDialog(
-            onDismissRequest = { showTopicDetailDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("${strings.roomTopicHeaderPrefix} ${activeRoom!!.name}", style = MaterialTheme.typography.titleMedium)
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .testTag("topic_detail_scroll_container"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+    if (showTopicDetailDialog) {
+        activeRoom?.let { topicRoom ->
+            val currentTopic = topicRoom.topic
+            AlertDialog(
+                onDismissRequest = { showTopicDetailDialog = false },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("${strings.roomTopicHeaderPrefix} ${topicRoom.name}", style = MaterialTheme.typography.titleMedium)
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .testTag("topic_detail_scroll_container"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                com.ndregil.inchat.ui.components.LinkifiedText(
+                                    text = if (currentTopic.isNotBlank()) currentTopic else strings.noRoomTopicSetNotice,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    linkColor = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                        if (currentTopic.isNotBlank()) {
+                            com.ndregil.inchat.ui.components.InlineUrlImagePreviews(
+                                text = currentTopic
+                            )
+                        }
                         androidx.compose.foundation.text.selection.SelectionContainer {
-                            com.ndregil.inchat.ui.components.LinkifiedText(
-                                text = if (currentTopic.isNotBlank()) currentTopic else strings.noRoomTopicSetNotice,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                linkColor = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(12.dp)
+                            Text(
+                                text = "${strings.roomJidShortPrefix} ${topicRoom.jid}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    if (currentTopic.isNotBlank()) {
-                        com.ndregil.inchat.ui.components.InlineUrlImagePreviews(
-                            text = currentTopic
-                        )
+                },
+                confirmButton = {
+                    val isOwner = topicRoom.myRole == OccupantRole.OWNER || topicRoom.myAffiliation == OccupantAffiliation.OWNER
+                    val isAdmin = topicRoom.myRole == OccupantRole.ADMIN || topicRoom.myAffiliation == OccupantAffiliation.ADMIN
+                    val allowSubjectChange = roomAdminInfo?.isSubjectModifiable ?: false
+                    val canChange = isOwner || isAdmin || allowSubjectChange
+                    if (canChange) {
+                        Button(
+                            onClick = {
+                                showTopicDetailDialog = false
+                                editTopicText = currentTopic
+                                viewModel.isTopicModalOpen.value = true
+                            },
+                            modifier = Modifier.testTag("btn_topic_detail_edit")
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.editTopicDesc)
+                        }
                     }
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(
-                            text = "${strings.roomJidShortPrefix} ${activeRoom!!.jid}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                val isOwner = activeRoom!!.myRole == OccupantRole.OWNER || activeRoom!!.myAffiliation == OccupantAffiliation.OWNER
-                val isAdmin = activeRoom!!.myRole == OccupantRole.ADMIN || activeRoom!!.myAffiliation == OccupantAffiliation.ADMIN
-                val allowSubjectChange = roomAdminInfo?.isSubjectModifiable ?: false
-                val canChange = isOwner || isAdmin || allowSubjectChange
-                if (canChange) {
-                    Button(
-                        onClick = {
-                            showTopicDetailDialog = false
-                            editTopicText = currentTopic
-                            viewModel.isTopicModalOpen.value = true
-                        },
-                        modifier = Modifier.testTag("btn_topic_detail_edit")
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showTopicDetailDialog = false },
+                        modifier = Modifier.testTag("btn_topic_detail_close")
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(strings.editTopicDesc)
+                        Text(strings.close)
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showTopicDetailDialog = false },
-                    modifier = Modifier.testTag("btn_topic_detail_close")
-                ) {
-                    Text(strings.close)
-                }
-            }
-        )
+            )
+        }
     }
 
-    if (isTopicModalOpen && activeRoom != null) {
-        AlertDialog(
-            onDismissRequest = { viewModel.isTopicModalOpen.value = false },
-            title = { Text(strings.editRoomTopicTitle) },
-            text = {
-                Column {
-                    Text(
-                        text = "${strings.topicBroadcastPrefix} (${activeRoom!!.name}).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    OutlinedTextField(
-                        value = editTopicText,
-                        onValueChange = { editTopicText = it },
-                        label = { Text(strings.newTopicLabel) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = false,
-                        maxLines = 3
-                    )
-                }
+    if (isTopicModalOpen) {
+        activeRoom?.let { topicModalRoom ->
+            AlertDialog(
+                onDismissRequest = { viewModel.isTopicModalOpen.value = false },
+                title = { Text(strings.editRoomTopicTitle) },
+                text = {
+                    Column {
+                        Text(
+                            text = "${strings.topicBroadcastPrefix} (${topicModalRoom.name}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                        OutlinedTextField(
+                            value = editTopicText,
+                            onValueChange = { editTopicText = it },
+                            label = { Text(strings.newTopicLabel) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = false,
+                            maxLines = 3
+                        )
+                    }
             },
             confirmButton = {
                 Button(
@@ -3339,7 +3332,8 @@ fun MultiRoomMainScreen(
                     Text(strings.cancel)
                 }
             }
-        )
+            )
+        }
     }
 
     val confirmActionEnum = pendingConfirmActionType?.let { typeName ->

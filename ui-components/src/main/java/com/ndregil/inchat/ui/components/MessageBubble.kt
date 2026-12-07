@@ -1508,53 +1508,6 @@ fun OutgoingAvatar(
 }
 
 @Composable
-private fun rememberAvatarImageRequest(avatarKey: String): Any? {
-    val context = LocalContext.current
-    val provider = remember { AvatarCacheRegistry.provider }
-    var avatarBytes by remember(avatarKey, provider) {
-        mutableStateOf(
-            if (avatarKey.isNotBlank()) {
-                try { provider?.getRoomAvatar(context, avatarKey) } catch (_: Exception) { null }
-            } else null
-        )
-    }
-    LaunchedEffect(avatarKey, provider) {
-        if (avatarKey.isNotBlank() && provider != null) {
-            val keyBare = avatarKey.substringBefore("/").lowercase()
-            val isMucKey = provider.isMucDomain(context, keyBare) ||
-                keyBare.contains("@conference.") || keyBare.contains("@muc.") ||
-                keyBare.contains("@chat.") || keyBare.contains("@room.") || keyBare.contains("@group.")
-            try {
-                provider.avatarUpdates(context)?.collect { updated ->
-                    val matches = updated == "preloaded" ||
-                        updated == "connection_ready" ||
-                        updated == "cleared" ||
-                        updated == "own_avatar_updated" ||
-                        updated.equals(avatarKey, ignoreCase = true) ||
-                        (!isMucKey && avatarKey.contains("/") && updated.equals(keyBare, ignoreCase = true))
-                    if (matches) {
-                        val fetched = if (updated == "cleared") {
-                            null
-                        } else {
-                            provider.getCachedAvatarOnly(context, avatarKey)
-                        }
-                        avatarBytes = fetched?.takeIf { it.isNotEmpty() }
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-    }
-    return remember(avatarKey, avatarBytes) {
-        if (avatarBytes != null) {
-            coil.request.ImageRequest.Builder(context)
-                .data(avatarBytes)
-                .memoryCacheKey("avatar_${avatarKey}_${avatarBytes?.contentHashCode() ?: 0}")
-                .build()
-        } else null
-    }
-}
-
-@Composable
 fun VCardProfileDialog(
     message: XmppMessage,
     onDismiss: () -> Unit

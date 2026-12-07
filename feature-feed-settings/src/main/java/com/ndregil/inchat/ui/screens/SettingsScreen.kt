@@ -52,7 +52,6 @@ import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.data.network.fcm.FcmPushManager
 import com.ndregil.inchat.data.network.fcm.PushMessagePayload
 import com.ndregil.inchat.data.network.fcm.XmppForegroundService
-import com.ndregil.inchat.ui.RegistrationState
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OnlineGreen
@@ -73,6 +72,7 @@ import com.ndregil.inchat.ui.theme.resolveAppFontFamily
 import coil.compose.AsyncImage
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
 import com.ndregil.inchat.ui.model.GoogleAdminState
 import com.ndregil.inchat.ui.model.JelajahAdminEntry
@@ -146,11 +146,8 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
 fun SettingsScreen(
     currentAccount: XmppAccount,
     connectionStatus: ConnectionStatus,
-    registrationState: RegistrationState,
     onConnect: (XmppAccount, String) -> Unit,
     onDisconnect: () -> Unit,
-    onRegisterAccount: (String, String, String, String, Int, String, String, Boolean) -> Unit,
-    onResetRegistrationState: () -> Unit,
     backupStatus: String?,
     isBackupLoading: Boolean,
     onExportBackup: (Uri?, String) -> Unit,
@@ -234,6 +231,11 @@ fun SettingsScreen(
                 onUpdateAvatar = onUpdateAvatar,
                 onConnect = onConnect,
                 onDisconnect = onDisconnect,
+                backupStatus = backupStatus,
+                isBackupLoading = isBackupLoading,
+                onExportBackup = onExportBackup,
+                onImportBackup = onImportBackup,
+                onClearBackupStatus = onClearBackupStatus,
                 autoApproveSubscription = autoApproveSubscription,
                 onToggleAutoApproveSubscription = onToggleAutoApproveSubscription,
                 translationPreferences = translationPreferences,
@@ -592,6 +594,11 @@ fun SubSettingDetailScreen(
     onUpdateAvatar: (Uri) -> Unit,
     onConnect: (XmppAccount, String) -> Unit,
     onDisconnect: () -> Unit,
+    backupStatus: String? = null,
+    isBackupLoading: Boolean = false,
+    onExportBackup: (Uri?, String) -> Unit = { _, _ -> },
+    onImportBackup: (Uri, String) -> Unit = { _, _ -> },
+    onClearBackupStatus: () -> Unit = {},
     autoApproveSubscription: Boolean,
     onToggleAutoApproveSubscription: (Boolean) -> Unit,
     translationPreferences: com.ndregil.inchat.data.model.TranslationPreferences = com.ndregil.inchat.data.model.TranslationPreferences(),
@@ -672,6 +679,11 @@ fun SubSettingDetailScreen(
                     onSwitchToAccountTab = onSwitchToAccountTab,
                     onConnect = onConnect,
                     onDisconnect = onDisconnect,
+                    backupStatus = backupStatus,
+                    isBackupLoading = isBackupLoading,
+                    onExportBackup = onExportBackup,
+                    onImportBackup = onImportBackup,
+                    onClearBackupStatus = onClearBackupStatus,
                     onSignOut = onSignOut,
                     onExitApp = onExitApp
                 )
@@ -787,7 +799,7 @@ fun SecurityEncryptionSubSettings(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "XEP-0384: Protokol enkripsi mutakhir berbasis Signal Double Ratchet untuk obrolan 1-on-1 dan grup (MUC).",
+                            text = "XEP-0384: Protokol enkripsi mutakhir berbasis Signal Double Ratchet untuk obrolan langsung 1-on-1.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -919,7 +931,7 @@ fun SecurityEncryptionSubSettings(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "• OMEMO (XEP-0384): Menggunakan algoritma Signal Protocol dengan Perfect Forward Secrecy (PFS), kompatibel dengan klien XMPP seperti Conversations, Dino, Gajim, Monocles, dan Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): Pesan terenkripsi OpenPGP dari klien desktop juga dideteksi otomatis pada riwayat obrolan.\n• Cara Pakai: Di ruang obrolan mana pun atau obrolan langsung, sentuh ikon Gembok di bar atas atau di samping kolom input untuk mengaktifkan/menonaktifkan enkripsi.",
+                        text = "• OMEMO (XEP-0384): Menggunakan algoritma Signal Protocol dengan Perfect Forward Secrecy (PFS), kompatibel dengan klien XMPP seperti Conversations, Dino, Gajim, Monocles, dan Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): Pesan terenkripsi OpenPGP dari klien desktop juga dideteksi otomatis pada riwayat obrolan.\n• Cara Pakai: Pada obrolan langsung (1-on-1), sentuh ikon Gembok di bar atas atau di samping kolom input untuk mengaktifkan/menonaktifkan enkripsi.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 18.sp
@@ -1027,6 +1039,11 @@ fun AccountSubSettings(
     onSwitchToAccountTab: () -> Unit,
     onConnect: (XmppAccount, String) -> Unit,
     onDisconnect: () -> Unit,
+    backupStatus: String? = null,
+    isBackupLoading: Boolean = false,
+    onExportBackup: (Uri?, String) -> Unit = { _, _ -> },
+    onImportBackup: (Uri, String) -> Unit = { _, _ -> },
+    onClearBackupStatus: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onExitApp: () -> Unit = {}
 ) {
@@ -1035,6 +1052,20 @@ fun AccountSubSettings(
     val activity = remember(context) { context.findActivity() }
     var showSignOutDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    var backupValidationError by remember { mutableStateOf<String?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        uri?.let { onExportBackup(it, backupPassphrase) }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        uri?.let { onImportBackup(it, backupPassphrase) }
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -1117,6 +1148,122 @@ fun AccountSubSettings(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(strings.connectBtn)
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Encrypted Backup & Restore (AES-256)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Backup,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.backupHeader,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = {
+                            backupPassphrase = it
+                            backupValidationError = null
+                        },
+                        label = { Text(strings.aesKeyLabel, fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Default.Key, null, modifier = Modifier.size(18.dp)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    backupValidationError?.let { err ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+                        ) {
+                            Text(
+                                text = err,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                    backupStatus?.takeIf { it.isNotBlank() }?.let { statusText ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = onClearBackupStatus,
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (backupPassphrase.isBlank()) {
+                                    backupValidationError = "Passphrase AES-256 tidak boleh kosong sebelum ekspor cadangan"
+                                } else {
+                                    backupValidationError = null
+                                    exportBackupLauncher.launch("inchat_backup_${System.currentTimeMillis()}.enc")
+                                }
+                            },
+                            enabled = !isBackupLoading,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.SystemUpdateAlt, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.exportBtn, fontSize = 12.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (backupPassphrase.isBlank()) {
+                                    backupValidationError = "Passphrase AES-256 tidak boleh kosong sebelum impor cadangan"
+                                } else {
+                                    backupValidationError = null
+                                    importBackupLauncher.launch("*/*")
+                                }
+                            },
+                            enabled = !isBackupLoading,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Sync, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.importBtn, fontSize = 12.5.sp)
                         }
                     }
                 }

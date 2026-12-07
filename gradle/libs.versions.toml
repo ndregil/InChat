@@ -44,6 +44,7 @@ workManager = "2.10.0"
 protobufJava = "3.25.1"
 credentials = "1.5.0"
 googleid = "1.1.1"
+streamWebrtc = "1.3.10"
 
 
 [libraries]
@@ -112,6 +113,7 @@ smack-omemo = { group = "org.igniterealtime.smack", name = "smack-omemo", versio
 smack-omemo-signal = { group = "org.igniterealtime.smack", name = "smack-omemo-signal", version.ref = "smack" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
 protobuf-java = { group = "com.google.protobuf", name = "protobuf-java", version.ref = "protobufJava" }
+stream-webrtc = { group = "io.getstream", name = "stream-webrtc-android", version.ref = "streamWebrtc" }
 
 
 [plugins]

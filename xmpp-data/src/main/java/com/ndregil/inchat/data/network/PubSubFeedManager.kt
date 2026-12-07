@@ -152,7 +152,7 @@ class PubSubFeedManager(private val context: Context) {
         if (payload == null) return ""
         return try {
             payload.toXML(XmlEnvironment.EMPTY).toString()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             payload.toString()
         }
     }

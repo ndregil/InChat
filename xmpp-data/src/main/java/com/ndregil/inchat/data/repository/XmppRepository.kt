@@ -195,9 +195,23 @@ class XmppRepository(
     val smackDiscoManager = ServiceDiscoveryManager(smackConnectionManager)
     val smackRosterManager = RosterManager(smackConnectionManager, smackAvatarManager, scope)
     val smackFileUploadManager = com.ndregil.inchat.data.network.FileTransferManager(context)
-    val smackCallManager = JingleCallManager(smackConnectionManager, scope)
+    val smackCallManager = JingleCallManager(context, smackConnectionManager, scope)
     val jabberSearchManager = com.ndregil.inchat.data.network.JabberNetworkSearchManager()
     val backupManager = com.ndregil.inchat.data.local.backup.ChatBackupManager(context, database)
+
+    private fun buildOwnClientCaps(): com.ndregil.inchat.data.model.ClientCaps {
+        val myCapsVer = try {
+            smackConnectionManager.getRawConnection()?.let {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(it)?.capsVersionAndHash?.version
+            }
+        } catch (_: Exception) {
+            null
+        }
+        return ClientRegistryManager.buildOwnInChatCaps(
+            jid = currentAccount.value.jid,
+            ver = myCapsVer
+        )
+    }
     val themePreferencesManager = com.ndregil.inchat.data.local.ThemePreferencesManager(context)
     val translationService = com.ndregil.inchat.data.network.TranslationService()
     val translationPreferencesManager = com.ndregil.inchat.data.local.TranslationPreferencesManager(context)
@@ -338,6 +352,10 @@ class XmppRepository(
     val stanzaLogs: StateFlow<List<StanzaLog>> = smackConnectionManager.stanzaLogs
     val roomOccupants: StateFlow<Map<String, List<RoomOccupant>>> = smackMucManager.roomOccupants
     val currentCall: StateFlow<CallInfo?> = smackCallManager.currentCall
+    val callLocalVideoTrack: StateFlow<org.webrtc.VideoTrack?> = smackCallManager.localVideoTrack
+    val callRemoteVideoTrack: StateFlow<org.webrtc.VideoTrack?> = smackCallManager.remoteVideoTrack
+    val callEglBaseContext: org.webrtc.EglBase.Context
+        get() = smackCallManager.eglBaseContext
     val discoveredRooms: StateFlow<List<DiscoveredRoom>> = smackDiscoManager.discoveredRooms
     val isDiscovering: StateFlow<Boolean> = smackDiscoManager.isDiscovering
     val mucServiceDomains: StateFlow<List<String>> = smackDiscoManager.mucServiceDomains
@@ -564,7 +582,7 @@ class XmppRepository(
                     resolveDirectContactName(bareRoom, xmppMsg.senderNickname)
                 }
                 val resolvedCaps = if (xmppMsg.isMine) {
-                    xmppMsg.senderClientCaps
+                    buildOwnClientCaps()
                 } else {
                     contactMatch?.clientCaps ?: xmppMsg.senderClientCaps
                 }
@@ -1058,8 +1076,9 @@ class XmppRepository(
         }
         return combine(
             roomFlow,
-            translationPreferencesManager.translationPreferences.distinctUntilChanged()
-        ) { entities, prefs ->
+            translationPreferencesManager.translationPreferences.distinctUntilChanged(),
+            ClientRegistryManager.capsRevision
+        ) { entities, prefs, _ ->
             val list = entities ?: emptyList()
             if (list.isNotEmpty()) {
                 val isGroup = isMucJid(roomJid)
@@ -1109,15 +1128,24 @@ class XmppRepository(
             }
 
             val myJid = currentAccount.value.jid
+            val ownCaps = buildOwnClientCaps()
+            val isGroup = isMucJid(roomJid)
             list.map { entity ->
                 val model = entity.toModel()
                 val avatarJid = if (model.isMine && myJid.isNotBlank()) myJid else model.senderJid
-                val enrichedCaps = if (!model.senderClientCaps.hasClientInfo()) {
-                    ClientRegistryManager.getCachedCaps(avatarJid)
-                        ?: ClientRegistryManager.getCachedCaps(model.senderJid)
-                        ?: model.senderClientCaps
-                } else {
-                    model.senderClientCaps
+                val enrichedCaps = when {
+                    model.isMine -> ownCaps
+                    model.senderClientCaps.hasClientInfo() -> model.senderClientCaps
+                    else -> {
+                        val mucNickCaps = if (isGroup && model.senderNickname.isNotBlank()) {
+                            smackMucManager.getOccupantCaps(roomJid, model.senderNickname)
+                                ?: ClientRegistryManager.getCachedCaps("$roomJid/${model.senderNickname}")
+                        } else null
+                        mucNickCaps?.takeIf { it.hasClientInfo() }
+                            ?: ClientRegistryManager.getCachedCaps(avatarJid)
+                            ?: ClientRegistryManager.getCachedCaps(model.senderJid)
+                            ?: model.senderClientCaps
+                    }
                 }
                 model.copy(avatarKey = avatarJid, senderClientCaps = enrichedCaps)
             }
@@ -2363,11 +2391,20 @@ class XmppRepository(
                 (!liveMucNick.isNullOrBlank() && msg.senderNickname.equals(liveMucNick, ignoreCase = true)) ||
                 (!storedRoomNick.isNullOrBlank() && msg.senderNickname.equals(storedRoomNick, ignoreCase = true))
 
-            // Enhanced Client Caps Resolution: Try global cache if not identified or is placeholder
-            val withCaps = if (!msg.senderClientCaps.hasClientInfo()) {
-                val cached = com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps(msg.senderJid)
-                if (cached != null) msg.copy(senderClientCaps = cached) else msg
-            } else msg
+            // Enhanced Client Caps Resolution: ensure own messages and cached/disco peers have resolved caps
+            val withCaps = when {
+                effectiveIsMine -> msg.copy(senderClientCaps = buildOwnClientCaps())
+                !msg.senderClientCaps.hasClientInfo() -> {
+                    val mucCaps = if (isMucJid(canonicalRoomJid) && msg.senderNickname.isNotBlank()) {
+                        smackMucManager.getOccupantCaps(canonicalRoomJid, msg.senderNickname)
+                            ?: ClientRegistryManager.getCachedCaps("$canonicalRoomJid/${msg.senderNickname}")
+                    } else null
+                    val cached = mucCaps?.takeIf { it.hasClientInfo() }
+                        ?: ClientRegistryManager.getCachedCaps(msg.senderJid)
+                    if (cached != null) msg.copy(senderClientCaps = cached) else msg
+                }
+                else -> msg
+            }
 
             val finalMsg = withCaps.copy(
                 roomJid = canonicalRoomJid,
@@ -3367,11 +3404,26 @@ class XmppRepository(
             ?: serverMsgId?.let { "mam_$it" }
             ?: "${canonicalJid}_${timestamp}_${senderNick.hashCode()}_${cleanBody.hashCode()}"
 
+        val resolvedSenderJid = mucUserRealJid ?: fromJid?.toString() ?: canonicalJid
+        val myJid = currentAccount.value.jid
+        val mamAvatarKey = if (isMine && myJid.isNotBlank()) myJid else resolvedSenderJid
+        val mamCaps = if (isMine) {
+            buildOwnClientCaps()
+        } else {
+            (if (isMucJid(canonicalJid) && senderNick.isNotBlank()) {
+                smackMucManager.getOccupantCaps(canonicalJid, senderNick)
+            } else null)
+                ?: ClientRegistryManager.getCachedCaps(resolvedSenderJid)
+                ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", resolvedSenderJid)
+        }
+
         return XmppMessage(
             id = stanzaId,
             roomJid = canonicalJid,
-            senderJid = mucUserRealJid ?: fromJid?.toString() ?: canonicalJid,
+            senderJid = resolvedSenderJid,
             senderNickname = senderNick,
+            avatarKey = mamAvatarKey,
+            senderClientCaps = mamCaps,
             body = cleanBody,
             timestamp = timestamp,
             isMine = isMine,
@@ -4182,6 +4234,8 @@ class XmppRepository(
             roomJid = cleanJid,
             senderJid = myJid,
             senderNickname = myNickname,
+            avatarKey = myJid,
+            senderClientCaps = buildOwnClientCaps(),
             body = text,
             timestamp = timestamp,
             isMine = true,
@@ -4526,6 +4580,7 @@ class XmppRepository(
             status = if (isSentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED,
             recipientNickname = targetNickname,
             avatarKey = myJid,
+            senderClientCaps = buildOwnClientCaps(),
             translatedBody = if (textToSend != text && targetLangCode != null) textToSend else null,
             translationLanguage = if (textToSend != text && targetLangCode != null) targetLangCode else null
         )
@@ -4620,6 +4675,7 @@ class XmppRepository(
                 senderJid = myJidFallback,
                 senderNickname = displayNickFallback,
                 avatarKey = myJidFallback,
+                senderClientCaps = buildOwnClientCaps(),
                 body = "$label\n⚠️ Gagal OMEMO: $reason",
                 timestamp = now,
                 isMine = true,
@@ -4703,6 +4759,7 @@ class XmppRepository(
                         senderJid = myJid,
                         senderNickname = displayNick,
                         avatarKey = myJid,
+                        senderClientCaps = buildOwnClientCaps(),
                         body = bodyText,
                         timestamp = now,
                         isMine = true,
@@ -4909,6 +4966,7 @@ class XmppRepository(
                 senderJid = myJidFallback,
                 senderNickname = myNickname,
                 avatarKey = myJidFallback,
+                senderClientCaps = buildOwnClientCaps(),
                 body = "$baseLabel\n⚠️ Gagal OMEMO: $reason",
                 timestamp = now,
                 isMine = true,
@@ -4987,6 +5045,7 @@ class XmppRepository(
             senderJid = myJid,
             senderNickname = myNickname,
             avatarKey = myJid,
+            senderClientCaps = buildOwnClientCaps(),
             body = body,
             timestamp = now,
             isMine = true,
@@ -5323,7 +5382,8 @@ class XmppRepository(
                 body = "[STORY_VIEWED] $viewJson"
             }
             conn.sendStanza(msg)
-            Log.i("XmppRepository", "Sent story viewed notification to $targetBareJid for story ${story.id} with stanza: ${msg.toXML()}")
+            val logXml = try { msg.toXML().toString() } catch (_: Throwable) { "" }
+            Log.i("XmppRepository", "Sent story viewed notification to $targetBareJid for story ${story.id} with stanza: $logXml")
         } catch (e: Exception) {
             Log.w("XmppRepository", "Failed to send story viewed notification: ${e.message}")
         }
@@ -6316,6 +6376,12 @@ class XmppRepository(
         text: String,
         mediaUri: android.net.Uri? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        if (cleanText.isBlank() && mediaUri == null) {
+            return@withContext Result.failure(
+                Exception("Isi postingan atau lampiran media tidak boleh kosong.")
+            )
+        }
         _isPublishingExplorePost.value = true
         val postId = java.util.UUID.randomUUID().toString()
         try {
@@ -6342,31 +6408,39 @@ class XmppRepository(
             var uploadedUrl: String? = null
             var mediaTypeStr = "TEXT"
             if (mediaUri != null) {
-                try {
-                    val conn = smackConnectionManager.getRawConnection()
-                    if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-                        val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
-                        val uploadRes = smackFileUploadManager.uploadFileDetailed(
-                            connection = conn,
-                            uri = mediaUri,
-                            fileName = meta.fileName,
-                            fileSize = meta.fileSize,
-                            mimeType = meta.mimeType
+                val conn = smackConnectionManager.getRawConnection()
+                if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                    return@withContext Result.failure(
+                        Exception("Harus terhubung ke server XMPP untuk mengunggah media Jelajah.")
+                    )
+                }
+                val uploaded = try {
+                    val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
+                    val uploadRes = smackFileUploadManager.uploadFileDetailed(
+                        connection = conn,
+                        uri = mediaUri,
+                        fileName = meta.fileName,
+                        fileSize = meta.fileSize,
+                        mimeType = meta.mimeType
+                    )
+                    uploadRes.getOrElse { ex ->
+                        return@withContext Result.failure(
+                            Exception(ex.message ?: "Gagal mengunggah media postingan Jelajah.")
                         )
-                        val uploaded = uploadRes.getOrNull()
-                        if (uploaded != null) {
-                            uploadedUrl = uploaded.url
-                            mediaTypeStr = when {
-                                uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
-                                uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
-                                else -> "FILE"
-                            }
-                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w("XmppRepository", "Upload media for Firestore jelajah post failed: ${e.message}")
+                    return@withContext Result.failure(
+                        Exception(e.message ?: "Gagal mengunggah media postingan Jelajah.")
+                    )
+                }
+                uploadedUrl = uploaded.url
+                mediaTypeStr = when {
+                    uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
+                    uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
+                    else -> "FILE"
                 }
             }
 
@@ -6375,7 +6449,7 @@ class XmppRepository(
                 "id" to postId,
                 "authorJid" to myJid,
                 "authorName" to myName,
-                "text" to text.trim().take(5000),
+                "text" to cleanText.take(5000),
                 "mediaUrl" to uploadedUrl,
                 "mediaType" to mediaTypeStr,
                 "timestamp" to System.currentTimeMillis(),
@@ -6404,6 +6478,7 @@ class XmppRepository(
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
+                if (_currentUserJelajahBan.value != null && !_googleAdminState.value.isAdmin) return@launch
                 try {
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
                     var targetAuthorBare = ""
@@ -6523,39 +6598,46 @@ class XmppRepository(
                     var commentMime: String? = null
 
                     if (mediaUri != null) {
-                        try {
-                            val conn = smackConnectionManager.getRawConnection()
-                            if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-                                val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
-                                val uploadRes = smackFileUploadManager.uploadFileDetailed(
-                                    connection = conn,
-                                    uri = mediaUri,
-                                    fileName = meta.fileName,
-                                    fileSize = meta.fileSize,
-                                    mimeType = meta.mimeType
-                                )
-                                val uploaded = uploadRes.getOrNull()
-                                if (uploaded != null) {
-                                    commentMediaUrl = uploaded.url
-                                    commentFileName = uploaded.fileName
-                                    commentMime = uploaded.mimeType
-                                    commentMediaTypeStr = when {
-                                        uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
-                                        uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
-                                        else -> "FILE"
-                                    }
-                                }
+                        val conn = smackConnectionManager.getRawConnection()
+                        if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                            _feedCommentError.value = "Harus terhubung ke server XMPP untuk mengirim lampiran komentar."
+                            return@launch
+                        }
+                        val uploaded = try {
+                            val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
+                            val uploadRes = smackFileUploadManager.uploadFileDetailed(
+                                connection = conn,
+                                uri = mediaUri,
+                                fileName = meta.fileName,
+                                fileSize = meta.fileSize,
+                                mimeType = meta.mimeType
+                            )
+                            uploadRes.getOrElse { ex ->
+                                _feedCommentError.value = ex.message ?: "Gagal mengunggah lampiran komentar."
+                                return@launch
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             Log.w("XmppRepository", "Upload comment media failed: ${e.message}")
+                            _feedCommentError.value = e.message ?: "Gagal mengunggah lampiran komentar."
+                            return@launch
+                        }
+                        commentMediaUrl = uploaded.url
+                        commentFileName = uploaded.fileName
+                        commentMime = uploaded.mimeType
+                        commentMediaTypeStr = when {
+                            uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
+                            uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
+                            else -> "FILE"
                         }
                     }
 
                     val targetNick = replyToTargetNick?.takeIf { it.isNotBlank() } ?: replyToAuthorName
-                    val formattedText = if (!targetNick.isNullOrBlank()) {
+                    val formattedText = if (!targetNick.isNullOrBlank() && cleanText.isNotBlank()) {
                         "@$targetNick $cleanText"
+                    } else if (!targetNick.isNullOrBlank()) {
+                        "@$targetNick"
                     } else {
                         cleanText
                     }
@@ -6566,9 +6648,10 @@ class XmppRepository(
                         "authorJid" to myJid,
                         "authorName" to myName,
                         "senderNickname" to myName,
-                        "text" to formattedText,
+                        "text" to formattedText.take(5000),
                         "timestamp" to System.currentTimeMillis(),
-                        "likes" to emptyList<String>()
+                        "likes" to emptyList<String>(),
+                        "mediaType" to commentMediaTypeStr
                     )
                     if (!targetNick.isNullOrBlank()) {
                         commentMap["replyToNickname"] = targetNick
@@ -6578,7 +6661,6 @@ class XmppRepository(
                     }
                     if (!commentMediaUrl.isNullOrBlank()) {
                         commentMap["mediaUrl"] = commentMediaUrl
-                        commentMap["mediaType"] = commentMediaTypeStr
                         commentFileName?.let { commentMap["fileName"] = it }
                         commentMime?.let { commentMap["fileMimeType"] = it }
                     }
@@ -6846,6 +6928,7 @@ class XmppRepository(
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
+                if (_currentUserJelajahBan.value != null && !_googleAdminState.value.isAdmin) return@launch
                 try {
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
                     firestoreDb.runTransaction { transaction ->
@@ -7093,11 +7176,11 @@ class XmppRepository(
 
     suspend fun addJelajahAdmin(rawEmail: String, rawDisplayName: String): Result<Unit> = withContext(Dispatchers.IO) {
         val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
-        val isVerifiedOwner = currentUser != null &&
-            currentUser.isEmailVerified &&
-            currentUser.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) &&
-            _googleAdminState.value.isOwner
-        if (!isVerifiedOwner || currentUser == null) {
+        if (currentUser == null ||
+            !currentUser.isEmailVerified ||
+            !currentUser.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) ||
+            !_googleAdminState.value.isOwner
+        ) {
             return@withContext Result.failure(Exception("Hanya akun Owner terverifikasi yang dapat menambah admin."))
         }
 
