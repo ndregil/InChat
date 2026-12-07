@@ -56,10 +56,15 @@ beforeEach(async () => {
   }
 });
 
-test("Public Jelajah users: can read, create valid post, like/comment, but cannot edit post text or delete others' posts", async () => {
+test("Public Jelajah users: can read, create valid post, like/comment, but cannot edit post text, wipe comments/likes, post empty, or delete others' posts", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const postId = "post-uuid-1001";
 
+  await assertFails(
+    unauthDb.collection("jelajah_posts").doc("post-empty").set(
+      validPostPayload("post-empty", { text: "", mediaUrl: null })
+    )
+  );
   await assertSucceeds(
     unauthDb.collection("jelajah_posts").doc(postId).set(validPostPayload(postId))
   );
@@ -69,6 +74,27 @@ test("Public Jelajah users: can read, create valid post, like/comment, but canno
   await assertSucceeds(
     unauthDb.collection("jelajah_posts").doc(postId).update({
       likes: ["bob@example.com"],
+    })
+  );
+  await assertSucceeds(
+    unauthDb.collection("jelajah_posts").doc(postId).update({
+      comments: [
+        {
+          id: "c-valid-1",
+          authorJid: "bob@example.com",
+          authorName: "Bob",
+          senderNickname: "Bob",
+          text: "Komentar valid",
+          timestamp: Date.now() - 500,
+          likes: [],
+          mediaType: "TEXT",
+        },
+      ],
+    })
+  );
+  await assertFails(
+    unauthDb.collection("jelajah_posts").doc(postId).update({
+      comments: [],
     })
   );
   await assertFails(

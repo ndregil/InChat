@@ -212,7 +212,7 @@ class XmppAvatarManager(
                 is Element -> payload.toXML(XmlEnvironment.EMPTY).toString()
                 else -> payload.toString()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             payload.toString()
         }
     }
@@ -791,7 +791,7 @@ class XmppAvatarManager(
 
         val xml = try {
             vCard.toXML(XmlEnvironment.EMPTY).toString()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             ""
         }
 

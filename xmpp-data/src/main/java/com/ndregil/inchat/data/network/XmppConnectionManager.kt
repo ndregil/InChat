@@ -2272,7 +2272,7 @@ class XmppConnectionManager(
         cleanUser: String
     ): Exception {
         val stanzaErr = e.stanzaError
-        val errXml = stanzaErr?.toXML()?.toString() ?: ""
+        val errXml = try { stanzaErr?.toXML()?.toString() ?: "" } catch (_: Throwable) { "" }
         val desc = stanzaErr?.descriptiveText?.trim()?.takeIf { it.isNotBlank() }
             ?: extractInstructionsFromXml(errXml)
             ?: e.message?.trim()?.takeIf { it.isNotBlank() }
@@ -2348,8 +2348,8 @@ class XmppConnectionManager(
             val typeStr = field.type?.toString()?.lowercase(Locale.ROOT).orEmpty()
             val fieldXml = try {
                 field.toXML(XmlEnvironment.EMPTY).toString()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed converting DataForm field $rawVar to XML: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed converting DataForm field $rawVar to XML: ${t.message}")
                 ""
             }
             val fieldHasMedia = fieldXml.contains("urn:xmpp:media-elements", ignoreCase = true) ||
@@ -2555,7 +2555,7 @@ class XmppConnectionManager(
                 throw mapRegistrationError(e, cleanDomain, cleanUser)
             }
 
-            val responseXml = response.toXML().toString()
+            val responseXml = safeStanzaToXml(response)
             Log.d(TAG, "Registration GET response stanza XML: $responseXml")
 
             val regResponse = response as? Registration
@@ -2627,7 +2627,7 @@ class XmppConnectionManager(
                 try {
                     sendRegistrationIq(tempConnection, submitIq)
                 } catch (e: XMPPException.XMPPErrorException) {
-                    val errXml = e.stanzaError?.toXML()?.toString() ?: ""
+                    val errXml = try { e.stanzaError?.toXML()?.toString() ?: "" } catch (_: Throwable) { "" }
                     val errForm = e.stanzaError?.getExtension<org.jivesoftware.smack.packet.ExtensionElement>("x", "jabber:x:data") as? DataForm
                     val errBob = XmppBobManager.extractBytesFromStanza(errXml)
                     val errDesc = extractInstructionsFromXml(errXml) ?: e.stanzaError?.descriptiveText
@@ -2699,7 +2699,7 @@ class XmppConnectionManager(
                 try {
                     sendRegistrationIq(tempConnection, submitLegacy)
                 } catch (e: XMPPException.XMPPErrorException) {
-                    val errXml = e.stanzaError?.toXML()?.toString() ?: ""
+                    val errXml = try { e.stanzaError?.toXML()?.toString() ?: "" } catch (_: Throwable) { "" }
                     val errBobBytes = XmppBobManager.extractBytesFromStanza(errXml)
                     val errForm = e.stanzaError?.getExtension<org.jivesoftware.smack.packet.ExtensionElement>("x", "jabber:x:data") as? DataForm
                     val errDesc = extractInstructionsFromXml(errXml) ?: e.stanzaError?.descriptiveText

@@ -126,12 +126,28 @@ class AppUpdateManager private constructor(
             )
 
             if (isNewer) {
-                val primaryAsset = release.assets.firstOrNull()
+                val primaryAsset = selectApkAsset(release.assets)
+                if (primaryAsset == null) {
+                    clearCachedRelease()
+                    _uiState.update {
+                        it.copy(
+                            isChecking = false,
+                            hasCheckedOnce = true,
+                            availableRelease = null,
+                            showDialog = false,
+                            isUpToDate = false,
+                            errorMessage = if (isManual) "APK tidak ditemukan pada rilis ${release.tagName}" else null,
+                            lastCheckedTimestampMs = now
+                        )
+                    }
+                    return@withContext Result.success(null)
+                }
+
                 prefs.edit()
                     .putString(KEY_CACHED_TAG, release.tagName)
                     .putString(KEY_CACHED_BODY, release.body ?: "")
-                    .putString(KEY_CACHED_APK_URL, primaryAsset?.browserDownloadUrl ?: "")
-                    .putString(KEY_CACHED_ASSET_NAME, primaryAsset?.name ?: "")
+                    .putString(KEY_CACHED_APK_URL, primaryAsset.browserDownloadUrl)
+                    .putString(KEY_CACHED_ASSET_NAME, primaryAsset.name)
                     .apply()
 
                 _uiState.update {
@@ -246,8 +262,7 @@ class AppUpdateManager private constructor(
         val release = _uiState.value.availableRelease ?: return
         if (_uiState.value.isDownloading) return
 
-        // Always download from assets[0].browser_download_url per release spec
-        val downloadUrl = release.assets.firstOrNull()?.browserDownloadUrl
+        val downloadUrl = selectApkAsset(release.assets)?.browserDownloadUrl
         if (downloadUrl.isNullOrBlank()) {
             _uiState.update {
                 it.copy(errorMessage = "APK download URL not found in latest release assets.")
@@ -391,6 +406,19 @@ class AppUpdateManager private constructor(
             _uiState.update {
                 it.copy(errorMessage = e.localizedMessage ?: "Failed to open APK installer")
             }
+        }
+    }
+
+    internal fun selectApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
+        return assets.firstOrNull { asset ->
+            val urlPath = asset.browserDownloadUrl
+                .substringBefore("?")
+                .substringBefore("#")
+                .trim()
+            val isApk = asset.name.trim().endsWith(".apk", ignoreCase = true) ||
+                urlPath.endsWith(".apk", ignoreCase = true) ||
+                asset.contentType.equals("application/vnd.android.package-archive", ignoreCase = true)
+            isApk && asset.browserDownloadUrl.isNotBlank()
         }
     }
 

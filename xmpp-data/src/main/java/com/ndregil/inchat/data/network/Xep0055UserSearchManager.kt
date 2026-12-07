@@ -179,7 +179,8 @@ class Xep0055UserSearchManager {
             )
         }
 
-        val legacyFields = extractLegacySearchFields(getResponse.toXML().toString())
+        val responseXml = try { getResponse.toXML().toString() } catch (_: Throwable) { "" }
+        val legacyFields = extractLegacySearchFields(responseXml)
         return@withContext executeLegacyIqSearch(
             conn = conn,
             serviceJid = serviceJid,
@@ -335,7 +336,8 @@ class Xep0055UserSearchManager {
                             aggregated.putIfAbsent(it.jid.lowercase(), it)
                         }
                     } else {
-                        parseLegacySearchItems(res.toXML().toString(), targetServiceStr, serverDomainHint).forEach {
+                        val resXml = try { res.toXML().toString() } catch (_: Throwable) { "" }
+                        parseLegacySearchItems(resXml, targetServiceStr, serverDomainHint).forEach {
                             aggregated.putIfAbsent(it.jid.lowercase(), it)
                         }
                     }

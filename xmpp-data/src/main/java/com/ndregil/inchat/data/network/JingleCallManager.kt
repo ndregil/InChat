@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.jivesoftware.smack.StanzaListener
 import org.jivesoftware.smack.filter.StanzaTypeFilter
@@ -130,7 +131,12 @@ class JingleCallManager(
 
     private fun handleJingleMessageStanza(msg: Message) {
         val ext = msg.extensions.firstOrNull { it.namespace == NS_JINGLE_MESSAGE } ?: return
-        val xml = ext.toXML(XmlEnvironment.EMPTY).toString()
+        val xml = try {
+            ext.toXML(XmlEnvironment.EMPTY).toString()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (xml.isBlank()) return
         val elemName = ext.elementName
         val sid = Regex("id=['\"]([^'\"]+)['\"]").find(xml)?.groupValues?.get(1) ?: return
         val fromJid = msg.from ?: return
@@ -206,9 +212,14 @@ class JingleCallManager(
         val jingleXml = try {
             val childXml = iq.childElementXML?.toString()
             if (!childXml.isNullOrBlank()) childXml else iq.toXML(XmlEnvironment.EMPTY).toString()
-        } catch (_: Exception) {
-            iq.toXML(XmlEnvironment.EMPTY).toString()
+        } catch (_: Throwable) {
+            try {
+                iq.toXML(XmlEnvironment.EMPTY).toString()
+            } catch (_: Throwable) {
+                ""
+            }
         }
+        if (jingleXml.isBlank()) return
 
         val action = ATTR_ACTION_REGEX.find(jingleXml)?.groupValues?.get(1) ?: return
         val sid = ATTR_SID_REGEX.find(jingleXml)?.groupValues?.get(1) ?: return
@@ -622,38 +633,51 @@ class JingleCallManager(
         durationJob = scope.launch(Dispatchers.Default) {
             while (true) {
                 delay(1000)
-                val call = _currentCall.value ?: break
-                if (call.state == CallState.CONNECTED) {
-                    val duration = ((System.currentTimeMillis() - call.startTime) / 1000).toInt()
-                    _currentCall.value = call.copy(durationSeconds = duration)
-                } else {
-                    break
+                var keepGoing = false
+                _currentCall.update { current ->
+                    if (current != null && current.state == CallState.CONNECTED) {
+                        keepGoing = true
+                        val duration = ((System.currentTimeMillis() - current.startTime) / 1000).toInt()
+                        current.copy(durationSeconds = duration)
+                    } else {
+                        keepGoing = false
+                        current
+                    }
                 }
+                if (!keepGoing) break
             }
         }
     }
 
     fun toggleMute() {
-        val call = _currentCall.value ?: return
-        _currentCall.value = call.copy(isAudioMuted = !call.isAudioMuted)
+        _currentCall.update { current ->
+            current?.copy(isAudioMuted = !current.isAudioMuted)
+        }
     }
 
     fun toggleVideo() {
-        val call = _currentCall.value ?: return
-        if (call.callType.equals("Video", ignoreCase = true)) {
-            _currentCall.value = call.copy(isVideoEnabled = !call.isVideoEnabled)
+        _currentCall.update { current ->
+            if (current != null && current.callType.equals("Video", ignoreCase = true)) {
+                current.copy(isVideoEnabled = !current.isVideoEnabled)
+            } else {
+                current
+            }
         }
     }
 
     fun toggleSpeaker() {
-        val call = _currentCall.value ?: return
-        _currentCall.value = call.copy(isSpeakerOn = !call.isSpeakerOn)
+        _currentCall.update { current ->
+            current?.copy(isSpeakerOn = !current.isSpeakerOn)
+        }
     }
 
     fun switchCamera() {
-        val call = _currentCall.value ?: return
-        if (call.callType.equals("Video", ignoreCase = true)) {
-            _currentCall.value = call.copy(isFrontCamera = !call.isFrontCamera)
+        _currentCall.update { current ->
+            if (current != null && current.callType.equals("Video", ignoreCase = true)) {
+                current.copy(isFrontCamera = !current.isFrontCamera)
+            } else {
+                current
+            }
         }
     }
 }

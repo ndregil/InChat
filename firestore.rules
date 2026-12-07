@@ -62,10 +62,31 @@ service cloud.firestore {
         (!('authorUid' in data) || data.authorUid == null || (data.authorUid is string && data.authorUid.size() <= 128)) &&
         data.text is string && data.text.size() <= 5000 &&
         (!('mediaUrl' in data) || data.mediaUrl == null || (data.mediaUrl is string && data.mediaUrl.size() <= 2048)) &&
+        (data.text.size() >= 1 || ('mediaUrl' in data && data.mediaUrl != null && data.mediaUrl.size() >= 1)) &&
         data.mediaType in ['TEXT', 'IMAGE', 'VIDEO', 'FILE'] &&
         data.timestamp is number && data.timestamp > 0 &&
         data.likes is list && data.likes.size() <= 5000 && (data.likes.size() == 0 || data.likes[0] is string) &&
         data.comments is list && data.comments.size() <= 1000 && (data.comments.size() == 0 || data.comments[0] is map);
+    }
+
+    function isValidJelajahComment(c) {
+      return c is map &&
+        c.keys().hasAll(['id', 'authorJid', 'authorName', 'text', 'timestamp', 'likes']) &&
+        c.keys().hasOnly(['id', 'authorJid', 'authorName', 'senderNickname', 'text', 'timestamp', 'likes', 'replyToNickname', 'parentCommentId', 'mediaUrl', 'mediaType', 'fileName', 'fileMimeType']) &&
+        c.id is string && c.id.size() >= 1 && c.id.size() <= 128 &&
+        c.authorJid is string && c.authorJid.size() >= 3 && c.authorJid.size() <= 256 &&
+        c.authorName is string && c.authorName.size() >= 1 && c.authorName.size() <= 128 &&
+        (!('senderNickname' in c) || c.senderNickname == null || (c.senderNickname is string && c.senderNickname.size() <= 128)) &&
+        c.text is string && c.text.size() <= 5000 &&
+        c.timestamp is number && c.timestamp > 0 &&
+        c.likes is list && c.likes.size() <= 5000 &&
+        (!('replyToNickname' in c) || c.replyToNickname == null || (c.replyToNickname is string && c.replyToNickname.size() <= 128)) &&
+        (!('parentCommentId' in c) || c.parentCommentId == null || (c.parentCommentId is string && c.parentCommentId.size() <= 128)) &&
+        (!('mediaUrl' in c) || c.mediaUrl == null || (c.mediaUrl is string && c.mediaUrl.size() <= 2048)) &&
+        (!('mediaType' in c) || c.mediaType == null || c.mediaType in ['TEXT', 'IMAGE', 'VIDEO', 'FILE']) &&
+        (!('fileName' in c) || c.fileName == null || (c.fileName is string && c.fileName.size() <= 256)) &&
+        (!('fileMimeType' in c) || c.fileMimeType == null || (c.fileMimeType is string && c.fileMimeType.size() <= 128)) &&
+        (c.text.size() >= 1 || ('mediaUrl' in c && c.mediaUrl != null && c.mediaUrl.size() >= 1));
     }
 
     function isValidBannedUser(data, banId) {
@@ -139,7 +160,15 @@ service cloud.firestore {
             incoming().mediaType == existing().mediaType &&
             incoming().timestamp == existing().timestamp &&
             incoming().diff(existing()).affectedKeys().hasAny(['likes', 'comments']) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'comments'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'comments']) &&
+            incoming().likes.size() <= existing().likes.size() + 1 &&
+            incoming().likes.size() + 1 >= existing().likes.size() &&
+            incoming().comments.size() >= existing().comments.size() &&
+            incoming().comments.size() <= existing().comments.size() + 1 &&
+            (incoming().comments.size() == existing().comments.size() || (
+              isValidJelajahComment(incoming().comments[incoming().comments.size() - 1]) &&
+              !isBannedJid(incoming().comments[incoming().comments.size() - 1].authorJid)
+            ))
           )
         );
 

@@ -5323,7 +5323,8 @@ class XmppRepository(
                 body = "[STORY_VIEWED] $viewJson"
             }
             conn.sendStanza(msg)
-            Log.i("XmppRepository", "Sent story viewed notification to $targetBareJid for story ${story.id} with stanza: ${msg.toXML()}")
+            val logXml = try { msg.toXML().toString() } catch (_: Throwable) { "" }
+            Log.i("XmppRepository", "Sent story viewed notification to $targetBareJid for story ${story.id} with stanza: $logXml")
         } catch (e: Exception) {
             Log.w("XmppRepository", "Failed to send story viewed notification: ${e.message}")
         }
@@ -6316,6 +6317,12 @@ class XmppRepository(
         text: String,
         mediaUri: android.net.Uri? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        if (cleanText.isBlank() && mediaUri == null) {
+            return@withContext Result.failure(
+                Exception("Isi postingan atau lampiran media tidak boleh kosong.")
+            )
+        }
         _isPublishingExplorePost.value = true
         val postId = java.util.UUID.randomUUID().toString()
         try {
@@ -6342,31 +6349,39 @@ class XmppRepository(
             var uploadedUrl: String? = null
             var mediaTypeStr = "TEXT"
             if (mediaUri != null) {
-                try {
-                    val conn = smackConnectionManager.getRawConnection()
-                    if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-                        val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
-                        val uploadRes = smackFileUploadManager.uploadFileDetailed(
-                            connection = conn,
-                            uri = mediaUri,
-                            fileName = meta.fileName,
-                            fileSize = meta.fileSize,
-                            mimeType = meta.mimeType
+                val conn = smackConnectionManager.getRawConnection()
+                if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                    return@withContext Result.failure(
+                        Exception("Harus terhubung ke server XMPP untuk mengunggah media Jelajah.")
+                    )
+                }
+                val uploaded = try {
+                    val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
+                    val uploadRes = smackFileUploadManager.uploadFileDetailed(
+                        connection = conn,
+                        uri = mediaUri,
+                        fileName = meta.fileName,
+                        fileSize = meta.fileSize,
+                        mimeType = meta.mimeType
+                    )
+                    uploadRes.getOrElse { ex ->
+                        return@withContext Result.failure(
+                            Exception(ex.message ?: "Gagal mengunggah media postingan Jelajah.")
                         )
-                        val uploaded = uploadRes.getOrNull()
-                        if (uploaded != null) {
-                            uploadedUrl = uploaded.url
-                            mediaTypeStr = when {
-                                uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
-                                uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
-                                else -> "FILE"
-                            }
-                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w("XmppRepository", "Upload media for Firestore jelajah post failed: ${e.message}")
+                    return@withContext Result.failure(
+                        Exception(e.message ?: "Gagal mengunggah media postingan Jelajah.")
+                    )
+                }
+                uploadedUrl = uploaded.url
+                mediaTypeStr = when {
+                    uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
+                    uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
+                    else -> "FILE"
                 }
             }
 
@@ -6375,7 +6390,7 @@ class XmppRepository(
                 "id" to postId,
                 "authorJid" to myJid,
                 "authorName" to myName,
-                "text" to text.trim().take(5000),
+                "text" to cleanText.take(5000),
                 "mediaUrl" to uploadedUrl,
                 "mediaType" to mediaTypeStr,
                 "timestamp" to System.currentTimeMillis(),
@@ -6404,6 +6419,7 @@ class XmppRepository(
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
+                if (_currentUserJelajahBan.value != null && !_googleAdminState.value.isAdmin) return@launch
                 try {
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
                     var targetAuthorBare = ""
@@ -6523,39 +6539,46 @@ class XmppRepository(
                     var commentMime: String? = null
 
                     if (mediaUri != null) {
-                        try {
-                            val conn = smackConnectionManager.getRawConnection()
-                            if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-                                val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
-                                val uploadRes = smackFileUploadManager.uploadFileDetailed(
-                                    connection = conn,
-                                    uri = mediaUri,
-                                    fileName = meta.fileName,
-                                    fileSize = meta.fileSize,
-                                    mimeType = meta.mimeType
-                                )
-                                val uploaded = uploadRes.getOrNull()
-                                if (uploaded != null) {
-                                    commentMediaUrl = uploaded.url
-                                    commentFileName = uploaded.fileName
-                                    commentMime = uploaded.mimeType
-                                    commentMediaTypeStr = when {
-                                        uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
-                                        uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
-                                        else -> "FILE"
-                                    }
-                                }
+                        val conn = smackConnectionManager.getRawConnection()
+                        if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                            _feedCommentError.value = "Harus terhubung ke server XMPP untuk mengirim lampiran komentar."
+                            return@launch
+                        }
+                        val uploaded = try {
+                            val meta = smackFileUploadManager.resolveUriMetadata(mediaUri)
+                            val uploadRes = smackFileUploadManager.uploadFileDetailed(
+                                connection = conn,
+                                uri = mediaUri,
+                                fileName = meta.fileName,
+                                fileSize = meta.fileSize,
+                                mimeType = meta.mimeType
+                            )
+                            uploadRes.getOrElse { ex ->
+                                _feedCommentError.value = ex.message ?: "Gagal mengunggah lampiran komentar."
+                                return@launch
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             Log.w("XmppRepository", "Upload comment media failed: ${e.message}")
+                            _feedCommentError.value = e.message ?: "Gagal mengunggah lampiran komentar."
+                            return@launch
+                        }
+                        commentMediaUrl = uploaded.url
+                        commentFileName = uploaded.fileName
+                        commentMime = uploaded.mimeType
+                        commentMediaTypeStr = when {
+                            uploaded.mimeType.startsWith("video", ignoreCase = true) -> "VIDEO"
+                            uploaded.mimeType.startsWith("image", ignoreCase = true) -> "IMAGE"
+                            else -> "FILE"
                         }
                     }
 
                     val targetNick = replyToTargetNick?.takeIf { it.isNotBlank() } ?: replyToAuthorName
-                    val formattedText = if (!targetNick.isNullOrBlank()) {
+                    val formattedText = if (!targetNick.isNullOrBlank() && cleanText.isNotBlank()) {
                         "@$targetNick $cleanText"
+                    } else if (!targetNick.isNullOrBlank()) {
+                        "@$targetNick"
                     } else {
                         cleanText
                     }
@@ -6566,9 +6589,10 @@ class XmppRepository(
                         "authorJid" to myJid,
                         "authorName" to myName,
                         "senderNickname" to myName,
-                        "text" to formattedText,
+                        "text" to formattedText.take(5000),
                         "timestamp" to System.currentTimeMillis(),
-                        "likes" to emptyList<String>()
+                        "likes" to emptyList<String>(),
+                        "mediaType" to commentMediaTypeStr
                     )
                     if (!targetNick.isNullOrBlank()) {
                         commentMap["replyToNickname"] = targetNick
@@ -6578,7 +6602,6 @@ class XmppRepository(
                     }
                     if (!commentMediaUrl.isNullOrBlank()) {
                         commentMap["mediaUrl"] = commentMediaUrl
-                        commentMap["mediaType"] = commentMediaTypeStr
                         commentFileName?.let { commentMap["fileName"] = it }
                         commentMime?.let { commentMap["fileMimeType"] = it }
                     }
@@ -6846,6 +6869,7 @@ class XmppRepository(
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
+                if (_currentUserJelajahBan.value != null && !_googleAdminState.value.isAdmin) return@launch
                 try {
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
                     firestoreDb.runTransaction { transaction ->
@@ -7093,11 +7117,11 @@ class XmppRepository(
 
     suspend fun addJelajahAdmin(rawEmail: String, rawDisplayName: String): Result<Unit> = withContext(Dispatchers.IO) {
         val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
-        val isVerifiedOwner = currentUser != null &&
-            currentUser.isEmailVerified &&
-            currentUser.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) &&
-            _googleAdminState.value.isOwner
-        if (!isVerifiedOwner || currentUser == null) {
+        if (currentUser == null ||
+            !currentUser.isEmailVerified ||
+            !currentUser.email.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true) ||
+            !_googleAdminState.value.isOwner
+        ) {
             return@withContext Result.failure(Exception("Hanya akun Owner terverifikasi yang dapat menambah admin."))
         }
 
