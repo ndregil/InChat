@@ -258,28 +258,54 @@ class XmppAvatarManager(
 
             val fromJid = presence.from?.toString() ?: return@StanzaListener
             val bareJid = presence.from?.asBareJid()?.toString() ?: fromJid.substringBefore("/")
+            val mucRealBareJid = try {
+                org.jivesoftware.smackx.muc.packet.MUCUser.from(presence)
+                    ?.item?.jid?.asBareJid()?.toString()
+            } catch (_: Exception) {
+                null
+            }?.takeIf { it.contains("@") && !it.equals(bareJid, ignoreCase = true) }
 
             if (hash.isEmpty()) {
                 // Empty <photo/> signals avatar removal per XEP-0153
                 clearAvatarForJid(fromJid)
+                if (!mucRealBareJid.isNullOrBlank()) {
+                    clearAvatarForJid(mucRealBareJid)
+                }
                 return@StanzaListener
             }
 
             val normHash = hash.lowercase()
             val targetKey = resolveAvatarKey(fromJid)
             if (targetKey.isEmpty()) return@StanzaListener
+            val aliasKey = mucRealBareJid?.let { resolveAvatarKey(it) }?.takeIf { it.isNotEmpty() && it != targetKey }
 
             val prevAdvertised = photoHashCache[targetKey]
             val currentStoredHash = storedHashCache[targetKey]
             photoHashCache[targetKey] = normHash
             noAvatarSet.remove(targetKey)
+            if (aliasKey != null) {
+                photoHashCache[aliasKey] = normHash
+                noAvatarSet.remove(aliasKey)
+            }
 
-            if (prevAdvertised != normHash || currentStoredHash != normHash || !avatarCache.containsKey(targetKey)) {
+            val existingTargetBytes = avatarCache[targetKey]
+            val targetUpToDate = prevAdvertised == normHash &&
+                currentStoredHash == normHash &&
+                existingTargetBytes != null
+
+            if (targetUpToDate && existingTargetBytes != null) {
+                if (aliasKey != null && (!avatarCache.containsKey(aliasKey) || storedHashCache[aliasKey] != normHash)) {
+                    scope.launch(Dispatchers.IO) {
+                        storeAvatarBytes(mucRealBareJid!!, existingTargetBytes, advertisedHash = normHash)
+                    }
+                }
+            } else {
                 fetchAvatarAsync(
                     jid = fromJid,
                     cacheKey = targetKey,
                     forceRefresh = true,
-                    expectedHash = normHash
+                    expectedHash = normHash,
+                    aliasJid = mucRealBareJid
                 )
             }
             if (isMucDomain(bareJid) && !avatarCache.containsKey(bareJid.lowercase())) {
@@ -727,7 +753,8 @@ class XmppAvatarManager(
         jid: String,
         cacheKey: String = resolveAvatarKey(jid),
         forceRefresh: Boolean = false,
-        expectedHash: String? = null
+        expectedHash: String? = null,
+        aliasJid: String? = null
     ) {
         if (cacheKey.isEmpty() || !cacheKey.contains("@")) return
         val normalizedExpected = expectedHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
@@ -749,6 +776,9 @@ class XmppAvatarManager(
                         if (!jid.equals(cacheKey, ignoreCase = true)) {
                             _avatarUpdates.emit(jid)
                         }
+                        if (!aliasJid.isNullOrBlank()) {
+                            storeAvatarBytes(aliasJid, dbAvatar.avatarBytes, advertisedHash = targetExpectedHash)
+                        }
                         if (hashMatches) {
                             return@launch
                         }
@@ -763,9 +793,18 @@ class XmppAvatarManager(
 
                 // 2. Fetch from network with bounded throttling & timeouts
                 fetchSemaphore.withPermit {
-                    val outcome = fetchAvatarInternal(jid, targetExpectedHash)
-                    if (outcome.bytes != null && outcome.bytes.isNotEmpty()) {
-                        storeAvatarBytes(jid, outcome.bytes, advertisedHash = targetExpectedHash)
+                    var outcome = fetchAvatarInternal(jid, targetExpectedHash)
+                    if ((outcome.bytes == null || outcome.bytes!!.isEmpty()) && !aliasJid.isNullOrBlank()) {
+                        val aliasOutcome = fetchAvatarInternal(aliasJid, targetExpectedHash)
+                        if (aliasOutcome.bytes != null && aliasOutcome.bytes.isNotEmpty()) {
+                            outcome = aliasOutcome
+                        }
+                    }
+                    if (outcome.bytes != null && outcome.bytes!!.isNotEmpty()) {
+                        storeAvatarBytes(jid, outcome.bytes!!, advertisedHash = targetExpectedHash)
+                        if (!aliasJid.isNullOrBlank()) {
+                            storeAvatarBytes(aliasJid, outcome.bytes!!, advertisedHash = targetExpectedHash)
+                        }
                     } else if (outcome.confirmedMissing && currentConnection?.isAuthenticated == true) {
                         noAvatarSet.add(cacheKey)
                     }

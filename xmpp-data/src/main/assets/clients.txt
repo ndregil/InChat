@@ -1,0 +1,47 @@
+# XMPP Client Capabilities Registry (XEP-0115 node patterns -> Canonical Client Name)
+# Format: pattern1, pattern2<TAB>ClientName
+
+http://ndregil.inchat, ndregil.inchat, inchat, inchat-android	InChat
+https://dev.narayana.im/narayana/Conversations-Classic, http://dev.narayana.im/narayana/Conversations-Classic, dev.narayana.im/narayana/Conversations-Classic, dev.narayana.im, narayana.im, anotherim, another im	Another IM
+ndregil.smart-ng, smartng, smart-ng, Smart Next-Gen XMPP Bot, Smart Next-Gen	SmartNG
+http://isida-bot.com, isida-bot, isida	Isida bot
+http://jabbrik.ru/caps, http://jabrvista.net.ru, jabber-bot, freq	Jabber Bot
+slixmpp.com, slixmpp	Slixmpp
+jtalk.ustyugov.net/caps, jtalk.ustyugov.net, jtalk	jTalk
+bombusmod.net.ru, bombusmod	BombusMod
+bombus-im.org, voffk.org.ru/bombus, bombus	Bombus
+bombusmod-qd, bombus-qd	Bombus-QD
+gajim.org, http://gajim.org, gajim	Gajim
+google.com, gmail, google talk	Google
+jimm.net.ru, jimm	Jimm aspro
+kopete.kde.org, kopete	Kopete
+miranda-im, miranda	Miranda
+miranda-ng.org, miranda-ng	Miranda NG
+pidgin.im, pidgin, gaim.	Pidgin
+psi-plus.com, psi-dev.googlecode.com, psi-plus, psi+	Psi+
+psi-im.org, psi	Psi
+pyicqt.googlecode.com, pyicqt, pyicq	PyICQ-t
+qip.ru, qip	Qip
+tkabber.jabber.ru, tkabber	Tkabber
+online.yandex.ru, ajabb, yandex, ya.online	Ya.Online
+twitter.com, twitter	Twitter bot
+jabrss.ru, jabrss, rss bot	RSS Bot
+mcabber.com, mcabber	Mcabber
+http://conversations.im, conversations.im, conversations	Conversations
+blabber.im, blabber	Blabber
+http://monocles.chat, monocles.chat, monocles	Monocles
+https://cheogram.com/caps, cheogram.com, cheogram	Cheogram
+http://movim.eu, movim.eu, movim	Movim
+http://monal.im, monal.im, monal	Monal IM
+http://poez.io, poez.io, poezio	Poezio
+c0nnect.org, c0nnect	c0nnectPRO
+http://yaxim.org, yaxim.org, yaxim	Yaxim
+archon-bifrost, archon.im, archon	Archon
+http://dino.im, dino.im, dino	Dino
+http://profanity.im, profanity.im, profanity	Profanity
+http://beagleim.org, beagleim.org, beagleim	BeagleIM
+conversejs.org, converse.js, converse	Converse.js
+siskin.im, siskinim, siskin	Siskin IM
+xabber.com, xabber.org, xabber	Xabber
+kaidan.im, kaidan	Kaidan
+astrachat.com, astrachat	AstraChat

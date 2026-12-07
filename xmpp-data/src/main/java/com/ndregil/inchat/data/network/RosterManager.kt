@@ -116,18 +116,38 @@ class RosterManager(
                     updatedJid == "cleared" -> {
                         _contacts.update { list -> list.map { it.copy(avatar = null) } }
                     }
-                    updatedJid.isNotBlank() && updatedJid != "preloaded" && updatedJid != "connection_ready" && updatedJid != "own_avatar_updated" -> {
-                        val newAvatar = avatarManager.getCachedAvatarOnly(updatedJid)
-                        _contacts.update { list ->
-                            list.map { contact ->
-                                if (contact.jid.equals(updatedJid, ignoreCase = true)) {
-                                    contact.copy(avatar = newAvatar)
-                                } else contact
+                    updatedJid == "preloaded" || updatedJid == "connection_ready" || updatedJid == "own_avatar_updated" -> {
+                        if (activeRoster?.isLoaded == true) {
+                            refreshContactsFromRoster()
+                        } else {
+                            _contacts.update { list ->
+                                var anyChanged = false
+                                val updated = list.map { contact ->
+                                    val cached = avatarManager.getCachedAvatarOnly(contact.jid)
+                                    if (cached != null && !cached.contentEquals(contact.avatar)) {
+                                        anyChanged = true
+                                        contact.copy(avatar = cached)
+                                    } else contact
+                                }
+                                if (anyChanged) updated else list
                             }
                         }
                     }
-                    activeRoster?.isLoaded == true -> {
-                        refreshContactsFromRoster()
+                    updatedJid.isNotBlank() -> {
+                        val updatedBare = normalizeBareJidKey(updatedJid)
+                        val newAvatar = avatarManager.getCachedAvatarOnly(updatedBare)
+                        _contacts.update { list ->
+                            var anyChanged = false
+                            val updated = list.map { contact ->
+                                if (normalizeBareJidKey(contact.jid) == updatedBare &&
+                                    !newAvatar.contentEquals(contact.avatar)
+                                ) {
+                                    anyChanged = true
+                                    contact.copy(avatar = newAvatar)
+                                } else contact
+                            }
+                            if (anyChanged) updated else list
+                        }
                     }
                 }
             }
@@ -229,19 +249,34 @@ class RosterManager(
             val userPresence = aggregatedPresence.toUserPresence()
             val statusMsg = aggregatedPresence.status ?: ""
 
+            // Prefer the winning available resource's presence so secondary/offline devices never overwrite active caps
+            val capsPresence = if (aggregatedPresence.isAvailable &&
+                !aggregatedPresence.from?.toString().equals(fullJid, ignoreCase = true)
+            ) {
+                aggregatedPresence
+            } else {
+                presence
+            }
+            val capsFullJid = capsPresence.from?.toString() ?: fullJid
+
             // XEP-0115: Entity Capabilities (extracted from stanza)
-            val extractedCaps = ClientRegistryManager.extractCapsTripleFromPresence(presence)
+            val rawExtracted = ClientRegistryManager.extractCapsTripleFromPresence(presence)
+            if (rawExtracted != null) {
+                ClientRegistryManager.invalidateJidIfCapsChanged(fullJid, rawExtracted.first, rawExtracted.second)
+            }
+
+            val extractedCaps = ClientRegistryManager.extractCapsTripleFromPresence(capsPresence)
             val nodeStr = extractedCaps?.first ?: ""
             val verStr = extractedCaps?.second ?: ""
             val hashStr = extractedCaps?.third ?: "sha-1"
 
-            if (extractedCaps != null) {
-                ClientRegistryManager.invalidateJidIfCapsChanged(fullJid, nodeStr, verStr)
+            if (extractedCaps != null && (capsPresence.isAvailable || !aggregatedPresence.isAvailable)) {
+                ClientRegistryManager.invalidateJidIfCapsChanged(capsFullJid, nodeStr, verStr)
                 ClientRegistryManager.invalidateJidIfCapsChanged(fromJid, nodeStr, verStr)
             }
 
             // XEP-0172: User Nickname
-            val extractedNick = extractNickname(presence)
+            val extractedNick = extractNickname(capsPresence) ?: extractNickname(presence)
 
             val existing = _contacts.value.find { it.jid.equals(fromJid, ignoreCase = true) }
 
@@ -251,20 +286,20 @@ class RosterManager(
 
             var contactCaps = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
                 name = "",
-                jid = fullJid,
+                jid = capsFullJid,
                 node = effectiveNode,
                 ver = effectiveVer,
                 hash = effectiveHash
             )
-            if (!contactCaps.hasClientInfo() && presence.from != null) {
+            if (!contactCaps.hasClientInfo() && capsPresence.from != null) {
                 try {
-                    val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presence.from)
+                    val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(capsPresence.from)
                     val resolvedFromDisco = ClientRegistryManager.fromDiscoverInfo(
                         discoInfo = discoInfo,
                         node = effectiveNode,
                         ver = effectiveVer,
                         hash = effectiveHash,
-                        jid = fullJid
+                        jid = capsFullJid
                     )
                     if (resolvedFromDisco != null && resolvedFromDisco.hasClientInfo()) {
                         contactCaps = resolvedFromDisco
@@ -275,13 +310,13 @@ class RosterManager(
                 coroutineScope.launch {
                     val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
                         connection = connectionManager.getRawConnection(),
-                        targetFullJid = fullJid,
+                        targetFullJid = capsFullJid,
                         node = nodeStr,
                         ver = verStr,
                         hash = hashStr
                     )
                     if (discoResolved != null && discoResolved.hasClientInfo()) {
-                        ClientRegistryManager.putCachedCaps(fullJid, discoResolved)
+                        ClientRegistryManager.putCachedCaps(capsFullJid, discoResolved)
                         ClientRegistryManager.putCachedCaps(fromJid, discoResolved)
                         _contacts.update { list ->
                             list.map { contact ->
@@ -294,8 +329,10 @@ class RosterManager(
                 }
             }
             if (contactCaps.hasClientInfo()) {
-                ClientRegistryManager.putCachedCaps(fullJid, contactCaps)
-                ClientRegistryManager.putCachedCaps(fromJid, contactCaps)
+                ClientRegistryManager.putCachedCaps(capsFullJid, contactCaps)
+                if (capsPresence.isAvailable || !aggregatedPresence.isAvailable) {
+                    ClientRegistryManager.putCachedCaps(fromJid, contactCaps)
+                }
             }
 
             Log.d(TAG, "Presence changed for $fromJid: $userPresence ($statusMsg), nick: $extractedNick, caps: ${contactCaps.clientName}")

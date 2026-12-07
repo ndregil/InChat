@@ -198,6 +198,20 @@ class XmppRepository(
     val smackCallManager = JingleCallManager(context, smackConnectionManager, scope)
     val jabberSearchManager = com.ndregil.inchat.data.network.JabberNetworkSearchManager()
     val backupManager = com.ndregil.inchat.data.local.backup.ChatBackupManager(context, database)
+
+    private fun buildOwnClientCaps(): com.ndregil.inchat.data.model.ClientCaps {
+        val myCapsVer = try {
+            smackConnectionManager.getRawConnection()?.let {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(it)?.capsVersionAndHash?.version
+            }
+        } catch (_: Exception) {
+            null
+        }
+        return ClientRegistryManager.buildOwnInChatCaps(
+            jid = currentAccount.value.jid,
+            ver = myCapsVer
+        )
+    }
     val themePreferencesManager = com.ndregil.inchat.data.local.ThemePreferencesManager(context)
     val translationService = com.ndregil.inchat.data.network.TranslationService()
     val translationPreferencesManager = com.ndregil.inchat.data.local.TranslationPreferencesManager(context)
@@ -568,7 +582,7 @@ class XmppRepository(
                     resolveDirectContactName(bareRoom, xmppMsg.senderNickname)
                 }
                 val resolvedCaps = if (xmppMsg.isMine) {
-                    xmppMsg.senderClientCaps
+                    buildOwnClientCaps()
                 } else {
                     contactMatch?.clientCaps ?: xmppMsg.senderClientCaps
                 }
@@ -1062,8 +1076,9 @@ class XmppRepository(
         }
         return combine(
             roomFlow,
-            translationPreferencesManager.translationPreferences.distinctUntilChanged()
-        ) { entities, prefs ->
+            translationPreferencesManager.translationPreferences.distinctUntilChanged(),
+            ClientRegistryManager.capsRevision
+        ) { entities, prefs, _ ->
             val list = entities ?: emptyList()
             if (list.isNotEmpty()) {
                 val isGroup = isMucJid(roomJid)
@@ -1113,15 +1128,24 @@ class XmppRepository(
             }
 
             val myJid = currentAccount.value.jid
+            val ownCaps = buildOwnClientCaps()
+            val isGroup = isMucJid(roomJid)
             list.map { entity ->
                 val model = entity.toModel()
                 val avatarJid = if (model.isMine && myJid.isNotBlank()) myJid else model.senderJid
-                val enrichedCaps = if (!model.senderClientCaps.hasClientInfo()) {
-                    ClientRegistryManager.getCachedCaps(avatarJid)
-                        ?: ClientRegistryManager.getCachedCaps(model.senderJid)
-                        ?: model.senderClientCaps
-                } else {
-                    model.senderClientCaps
+                val enrichedCaps = when {
+                    model.isMine -> ownCaps
+                    model.senderClientCaps.hasClientInfo() -> model.senderClientCaps
+                    else -> {
+                        val mucNickCaps = if (isGroup && model.senderNickname.isNotBlank()) {
+                            smackMucManager.getOccupantCaps(roomJid, model.senderNickname)
+                                ?: ClientRegistryManager.getCachedCaps("$roomJid/${model.senderNickname}")
+                        } else null
+                        mucNickCaps?.takeIf { it.hasClientInfo() }
+                            ?: ClientRegistryManager.getCachedCaps(avatarJid)
+                            ?: ClientRegistryManager.getCachedCaps(model.senderJid)
+                            ?: model.senderClientCaps
+                    }
                 }
                 model.copy(avatarKey = avatarJid, senderClientCaps = enrichedCaps)
             }
@@ -2367,11 +2391,20 @@ class XmppRepository(
                 (!liveMucNick.isNullOrBlank() && msg.senderNickname.equals(liveMucNick, ignoreCase = true)) ||
                 (!storedRoomNick.isNullOrBlank() && msg.senderNickname.equals(storedRoomNick, ignoreCase = true))
 
-            // Enhanced Client Caps Resolution: Try global cache if not identified or is placeholder
-            val withCaps = if (!msg.senderClientCaps.hasClientInfo()) {
-                val cached = com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps(msg.senderJid)
-                if (cached != null) msg.copy(senderClientCaps = cached) else msg
-            } else msg
+            // Enhanced Client Caps Resolution: ensure own messages and cached/disco peers have resolved caps
+            val withCaps = when {
+                effectiveIsMine -> msg.copy(senderClientCaps = buildOwnClientCaps())
+                !msg.senderClientCaps.hasClientInfo() -> {
+                    val mucCaps = if (isMucJid(canonicalRoomJid) && msg.senderNickname.isNotBlank()) {
+                        smackMucManager.getOccupantCaps(canonicalRoomJid, msg.senderNickname)
+                            ?: ClientRegistryManager.getCachedCaps("$canonicalRoomJid/${msg.senderNickname}")
+                    } else null
+                    val cached = mucCaps?.takeIf { it.hasClientInfo() }
+                        ?: ClientRegistryManager.getCachedCaps(msg.senderJid)
+                    if (cached != null) msg.copy(senderClientCaps = cached) else msg
+                }
+                else -> msg
+            }
 
             val finalMsg = withCaps.copy(
                 roomJid = canonicalRoomJid,
@@ -3371,11 +3404,26 @@ class XmppRepository(
             ?: serverMsgId?.let { "mam_$it" }
             ?: "${canonicalJid}_${timestamp}_${senderNick.hashCode()}_${cleanBody.hashCode()}"
 
+        val resolvedSenderJid = mucUserRealJid ?: fromJid?.toString() ?: canonicalJid
+        val myJid = currentAccount.value.jid
+        val mamAvatarKey = if (isMine && myJid.isNotBlank()) myJid else resolvedSenderJid
+        val mamCaps = if (isMine) {
+            buildOwnClientCaps()
+        } else {
+            (if (isMucJid(canonicalJid) && senderNick.isNotBlank()) {
+                smackMucManager.getOccupantCaps(canonicalJid, senderNick)
+            } else null)
+                ?: ClientRegistryManager.getCachedCaps(resolvedSenderJid)
+                ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", resolvedSenderJid)
+        }
+
         return XmppMessage(
             id = stanzaId,
             roomJid = canonicalJid,
-            senderJid = mucUserRealJid ?: fromJid?.toString() ?: canonicalJid,
+            senderJid = resolvedSenderJid,
             senderNickname = senderNick,
+            avatarKey = mamAvatarKey,
+            senderClientCaps = mamCaps,
             body = cleanBody,
             timestamp = timestamp,
             isMine = isMine,
@@ -4186,6 +4234,8 @@ class XmppRepository(
             roomJid = cleanJid,
             senderJid = myJid,
             senderNickname = myNickname,
+            avatarKey = myJid,
+            senderClientCaps = buildOwnClientCaps(),
             body = text,
             timestamp = timestamp,
             isMine = true,
@@ -4530,6 +4580,7 @@ class XmppRepository(
             status = if (isSentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED,
             recipientNickname = targetNickname,
             avatarKey = myJid,
+            senderClientCaps = buildOwnClientCaps(),
             translatedBody = if (textToSend != text && targetLangCode != null) textToSend else null,
             translationLanguage = if (textToSend != text && targetLangCode != null) targetLangCode else null
         )
@@ -4624,6 +4675,7 @@ class XmppRepository(
                 senderJid = myJidFallback,
                 senderNickname = displayNickFallback,
                 avatarKey = myJidFallback,
+                senderClientCaps = buildOwnClientCaps(),
                 body = "$label\n⚠️ Gagal OMEMO: $reason",
                 timestamp = now,
                 isMine = true,
@@ -4707,6 +4759,7 @@ class XmppRepository(
                         senderJid = myJid,
                         senderNickname = displayNick,
                         avatarKey = myJid,
+                        senderClientCaps = buildOwnClientCaps(),
                         body = bodyText,
                         timestamp = now,
                         isMine = true,
@@ -4913,6 +4966,7 @@ class XmppRepository(
                 senderJid = myJidFallback,
                 senderNickname = myNickname,
                 avatarKey = myJidFallback,
+                senderClientCaps = buildOwnClientCaps(),
                 body = "$baseLabel\n⚠️ Gagal OMEMO: $reason",
                 timestamp = now,
                 isMine = true,
@@ -4991,6 +5045,7 @@ class XmppRepository(
             senderJid = myJid,
             senderNickname = myNickname,
             avatarKey = myJid,
+            senderClientCaps = buildOwnClientCaps(),
             body = body,
             timestamp = now,
             isMine = true,
