@@ -1119,6 +1119,21 @@ interface AppStrings {
     val inchatAccountRemoveAdminConfirmFormat: String get() = "Cabut akses moderasi Jelajah untuk %1\$s (%2\$s)?"
     val inchatAccountAddAdminSuccessFormat: String get() = "Admin %1\$s berhasil ditambahkan."
     val inchatAccountRemoveAdminSuccessFormat: String get() = "Akses admin %1\$s dihapus."
+
+    val roomModerationMenu: String get() = "Room Moderation"
+    val roomConfigurationMenu: String get() = "Room Configuration"
+    val ownerOnlyNotice: String get() = "Owner only action."
+    val managingRoomTitle: String get() = "Manage Room"
+    val bookmarkTitle: String get() = "Bookmark"
+    val editBookmarkTitle: String get() = "Edit Bookmark"
+    val editRoomNameLabel: String get() = "Nama Room"
+    val editNicknameLabel: String get() = "Nickname di Room"
+    val joinAndOpenRoom: String get() = "Buka Ruang Obrolan"
+    val changeRoomColor: String get() = "Ubah Warna"
+    val editRoomNameMenu: String get() = "Ganti Nama"
+    val editNickMenu: String get() = "Ganti Nick"
+    val editRoomNameDialogTitle: String get() = "Ganti Nama Room"
+    val editNicknameDialogTitle: String get() = "Ganti Nickname"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

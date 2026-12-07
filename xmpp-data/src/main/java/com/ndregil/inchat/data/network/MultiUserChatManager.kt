@@ -510,8 +510,8 @@ class MultiUserChatManager(
         allowInvites: Boolean = true,
         whois: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(
-            IllegalStateException("Ruangan $roomJid belum dimasuki / tidak aktif.")
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(
+            IllegalStateException("Ruangan $roomJid tidak dapat diakses atau koneksi belum siap.")
         )
         try {
             val configForm = muc.configurationForm
@@ -1159,6 +1159,21 @@ class MultiUserChatManager(
     }
 
     /**
+     * Retrieves an active [MultiUserChat] or instantiates a new handle for background/admin management without requiring room presence.
+     */
+    fun getOrCreateMultiUserChat(roomJid: String): MultiUserChat? {
+        val active = getMultiUserChat(roomJid)
+        if (active != null) return active
+        return try {
+            val bareJid = JidCreate.entityBareFrom(roomJid.trim())
+            getSmackMucManager().getMultiUserChat(bareJid)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error getting MultiUserChat for $roomJid: ${e.message}")
+            null
+        }
+    }
+
+    /**
      * Returns current cached occupant list for a room.
      */
     fun getOccupants(roomJid: String): List<RoomOccupant> {
@@ -1260,7 +1275,7 @@ class MultiUserChatManager(
      * Grants admin affiliation to a user or domain JID.
      */
     suspend fun grantAdmin(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             muc.grantAdmin(parseMucAffiliationJid(jid))
             Result.success(Unit)
@@ -1273,7 +1288,7 @@ class MultiUserChatManager(
      * Revokes admin affiliation from a user or domain JID.
      */
     suspend fun revokeAdmin(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             muc.revokeAdmin(listOf(parseMucAffiliationJid(jid)))
             Result.success(Unit)
@@ -1286,7 +1301,7 @@ class MultiUserChatManager(
      * Bans a user bare JID or an entire server/domain JID from the room (XEP-0045 outcast).
      */
     suspend fun banUser(roomJid: String, jid: String, reason: String?): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             muc.banUser(parseMucAffiliationJid(jid), reason)
             Result.success(Unit)
@@ -1312,7 +1327,7 @@ class MultiUserChatManager(
      * Grants owner affiliation to a user or domain JID.
      */
     suspend fun grantOwnership(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             muc.grantOwnership(parseMucAffiliationJid(jid))
             Result.success(Unit)
@@ -1325,7 +1340,7 @@ class MultiUserChatManager(
      * Revokes owner affiliation from a user or domain JID.
      */
     suspend fun revokeOwnership(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             muc.revokeOwnership(parseMucAffiliationJid(jid))
             Result.success(Unit)
@@ -1364,7 +1379,7 @@ class MultiUserChatManager(
      * Sets a user or domain's affiliation to none by revoking ownership, admin, and membership/outcast status.
      */
     suspend fun grantNone(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             val targetJid = parseMucAffiliationJid(jid)
             var lastError: Exception? = null
@@ -1386,7 +1401,7 @@ class MultiUserChatManager(
      * Unbans a user bare JID or server/domain JID.
      */
     suspend fun unbanUser(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             val targetJid = parseMucAffiliationJid(jid)
             muc.revokeMembership(targetJid)
@@ -1400,7 +1415,7 @@ class MultiUserChatManager(
      * Fetches owner affiliates list from room.
      */
     suspend fun getOwners(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             val list = muc.owners.map {
                 com.ndregil.inchat.data.model.MucAffiliate(
@@ -1420,7 +1435,7 @@ class MultiUserChatManager(
      * Fetches admin affiliates list from room.
      */
     suspend fun getAdmins(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             val list = muc.admins.map {
                 com.ndregil.inchat.data.model.MucAffiliate(
@@ -1440,7 +1455,7 @@ class MultiUserChatManager(
      * Fetches member affiliates list from room.
      */
     suspend fun getMembers(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             val list = muc.members.map {
                 com.ndregil.inchat.data.model.MucAffiliate(
@@ -1460,7 +1475,7 @@ class MultiUserChatManager(
      * Fetches outcast (banned) affiliates list from room.
      */
     suspend fun getOutcasts(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             val list = muc.outcasts.map {
                 com.ndregil.inchat.data.model.MucAffiliate(

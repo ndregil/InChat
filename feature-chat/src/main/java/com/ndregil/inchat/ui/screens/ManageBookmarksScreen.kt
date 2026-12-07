@@ -1,8 +1,10 @@
 package com.ndregil.inchat.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -12,9 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.model.XmppRoom
@@ -40,13 +42,17 @@ val ROOM_PRESET_COLORS = listOf(
     "#EAB308" to "Yellow"
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ManageBookmarksScreen(
     savedRooms: List<XmppRoom>,
     onToggleAutoJoin: (String, Boolean) -> Unit,
     onRemoveBookmark: (String) -> Unit,
     onUpdateRoomColor: (String, String) -> Unit,
+    onJoinRoom: (XmppRoom) -> Unit = {},
+    onUpdateBookmarkDetails: (String, String, String) -> Unit = { _, _, _ -> },
+    onOpenRoomConfig: (String) -> Unit = {},
+    onOpenRoomModeration: (String) -> Unit = {},
     onBack: () -> Unit,
     avatarRevision: Int = 0,
     getRoomAvatar: ((String) -> ByteArray?)? = null,
@@ -55,6 +61,8 @@ fun ManageBookmarksScreen(
     BackHandler { onBack() }
     val strings = LocalAppStrings.current
     var colorPickerRoom by remember { mutableStateOf<XmppRoom?>(null) }
+    var menuExpandedRoomJid by remember { mutableStateOf<String?>(null) }
+    var editingBookmarkRoom by remember { mutableStateOf<XmppRoom?>(null) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -83,7 +91,7 @@ fun ManageBookmarksScreen(
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = strings.manageBookmarksTitle,
+                        text = strings.bookmarkTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -104,8 +112,8 @@ fun ManageBookmarksScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
                     .padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
             ) {
                 items(savedRooms, key = { it.jid }) { room ->
                     val roomColor = try {
@@ -121,108 +129,164 @@ fun ManageBookmarksScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onJoinRoom(room) },
+                                onLongClick = { menuExpandedRoomJid = room.jid }
+                            )
                             .testTag("bookmark_card_${room.jid}"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, roomColor.copy(alpha = 0.4f))
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, roomColor.copy(alpha = 0.35f))
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RoomAvatarBadge(
-                                    roomJid = room.jid,
-                                    roomName = room.name,
-                                    avatarBytes = avatarBytes,
-                                    size = 42.dp
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(room.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                    Text(room.jid, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                IconButton(
-                                    onClick = { onRemoveBookmark(room.jid) },
-                                    modifier = Modifier.testTag("remove_bookmark_${room.jid}")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RoomAvatarBadge(
+                                roomJid = room.jid,
+                                roomName = room.name,
+                                avatarBytes = avatarBytes,
+                                size = 42.dp
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = strings.delete, tint = MaterialTheme.colorScheme.error)
-                                }
-                            }
-
-                            Spacer(Modifier.height(12.dp))
-                            Divider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                            Spacer(Modifier.height(12.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(strings.autoJoinOnConnect, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Switch(
-                                    checked = room.isAutoJoin,
-                                    onCheckedChange = { onToggleAutoJoin(room.jid, it) }
-                                )
-                            }
-
-                            Spacer(Modifier.height(12.dp))
-                            Text(strings.customRoomThemeColor, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.height(8.dp))
-
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(ROOM_PRESET_COLORS) { (hex, _) ->
-                                    val localizedColorName = when (hex.uppercase()) {
-                                        "#6366F1" -> strings.colorViolet
-                                        "#9333EA" -> strings.colorPurple
-                                        "#10B981" -> strings.colorEmerald
-                                        "#F97316" -> strings.colorOrange
-                                        "#EC4899" -> strings.colorPink
-                                        "#0284C7" -> strings.colorOceanBlue
-                                        "#EF4444" -> strings.colorRed
-                                        "#EAB308" -> strings.colorYellow
-                                        else -> hex
-                                    }
-                                    val isSelected = room.colorHex.equals(hex, ignoreCase = true)
-                                    val colorObj = try { Color(android.graphics.Color.parseColor(hex)) } catch (e: Exception) { Color.Gray }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(colorObj)
-                                            .border(
-                                                width = if (isSelected) 2.5.dp else 1.dp,
-                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                                shape = CircleShape
-                                            )
-                                            .clickable { onUpdateRoomColor(room.jid, hex) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = localizedColorName,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(18.dp)
+                                    Text(
+                                        text = room.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (room.isAutoJoin) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                        ) {
+                                            Text(
+                                                text = "Auto-join",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                             )
                                         }
                                     }
                                 }
+                                Spacer(Modifier.height(1.dp))
+                                Text(
+                                    text = room.jid,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(1.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Nick: ${room.myNickname.ifBlank { "Default" }}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(roomColor)
+                                    )
+                                }
                             }
-
-                            Spacer(Modifier.height(10.dp))
-
-                            val isPresetRoomColor = ROOM_PRESET_COLORS.any { it.first.equals(room.colorHex, ignoreCase = true) }
-                            com.ndregil.inchat.ui.components.ColorPickerOptionCard(
-                                isCustomSelected = !isPresetRoomColor,
-                                selectedColor = roomColor,
-                                selectedHex = room.colorHex,
-                                onClick = { colorPickerRoom = room },
-                                modifier = Modifier.testTag("bookmark_color_picker_${room.jid}")
-                            )
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpandedRoomJid = room.jid },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("bookmark_menu_${room.jid}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "Menu",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpandedRoomJid == room.jid,
+                                    onDismissRequest = { menuExpandedRoomJid = null }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(strings.joinAndOpenRoom) },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            onJoinRoom(room)
+                                        },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.editBookmarkTitle) },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            editingBookmarkRoom = room
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.changeRoomColor) },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            colorPickerRoom = room
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (room.isAutoJoin) "Matikan Auto-Join" else "Aktifkan Auto-Join") },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            onToggleAutoJoin(room.jid, !room.isAutoJoin)
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text(strings.roomConfigurationMenu) },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            onOpenRoomConfig(room.jid)
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.roomModerationMenu) },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            onOpenRoomModeration(room.jid)
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text(strings.delete, color = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            onRemoveBookmark(room.jid)
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -230,6 +294,66 @@ fun ManageBookmarksScreen(
         }
     }
 
+    // Edit Name & Nick Dialog
+    editingBookmarkRoom?.let { targetRoom ->
+        var editName by remember(targetRoom.jid) { mutableStateOf(targetRoom.name) }
+        var editNick by remember(targetRoom.jid) { mutableStateOf(targetRoom.myNickname) }
+
+        AlertDialog(
+            onDismissRequest = { editingBookmarkRoom = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.editBookmarkTitle, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = targetRoom.jid,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text(strings.editRoomNameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_edit_room_name"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    OutlinedTextField(
+                        value = editNick,
+                        onValueChange = { editNick = it },
+                        label = { Text(strings.editNicknameLabel) },
+                        placeholder = { Text("contoh: User") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_edit_room_nick"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateBookmarkDetails(targetRoom.jid, editName, editNick)
+                        editingBookmarkRoom = null
+                    },
+                    modifier = Modifier.testTag("btn_save_edit_bookmark")
+                ) {
+                    Text(strings.save)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingBookmarkRoom = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    // Color Picker Dialog
     colorPickerRoom?.let { targetRoom ->
         val initialRoomColor = com.ndregil.inchat.ui.components.parseHexColorOrNull(targetRoom.colorHex)
             ?: MaterialTheme.colorScheme.primary
