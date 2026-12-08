@@ -76,20 +76,25 @@ fun RoomAdminPanel(
     moderationMessages: List<com.ndregil.inchat.data.model.XmppMessage> = emptyList(),
     onUpdateNickname: (String) -> Unit = {},
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
-    roomAvatar: ByteArray? = null
+    roomAvatar: ByteArray? = null,
+    myRole: OccupantRole = OccupantRole.NONE,
+    myAffiliation: OccupantAffiliation = OccupantAffiliation.NONE,
+    initialTab: Int = 0
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Config, 1 = Partisipan, 2 = Daftar Afiliasi, 3 = Moderasi
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 = Config, 1 = Partisipan, 2 = Daftar Afiliasi, 3 = Moderasi
 
     LaunchedEffect(Unit) {
         onLoadAffiliations()
     }
 
     val myOccupant = occupants.find { it.isMe }
-    val isOwnerOrAdmin = myOccupant?.role == OccupantRole.OWNER ||
-            myOccupant?.role == OccupantRole.ADMIN ||
-            myOccupant?.affiliation == OccupantAffiliation.OWNER ||
-            myOccupant?.affiliation == OccupantAffiliation.ADMIN
+    val effectiveRole = myOccupant?.role ?: myRole
+    val effectiveAffiliation = myOccupant?.affiliation ?: myAffiliation
+    val isOwnerOrAdmin = effectiveRole == OccupantRole.OWNER ||
+            effectiveRole == OccupantRole.ADMIN ||
+            effectiveAffiliation == OccupantAffiliation.OWNER ||
+            effectiveAffiliation == OccupantAffiliation.ADMIN
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -135,8 +140,8 @@ fun RoomAdminPanel(
                         initialInfo = initialInfo,
                         isLoading = isLoadingConfig,
                         isPersonalOnly = false,
-                        myRole = myOccupant?.role ?: OccupantRole.NONE,
-                        myAffiliation = myOccupant?.affiliation ?: OccupantAffiliation.NONE,
+                        myRole = effectiveRole,
+                        myAffiliation = effectiveAffiliation,
                         roomAvatar = roomAvatar,
                         onUpdateRoomAvatar = onUpdateRoomAvatar,
                         onUpdateNickname = onUpdateNickname,
@@ -269,11 +274,25 @@ fun ParticipantsTab(
         )
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(occupants) { occupant ->
+    if (occupants.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Tidak ada partisipan aktif (masuk ke room untuk melihat partisipan online).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(occupants) { occupant ->
             AdminOccupantItem(
                 occupant = occupant,
                 isOwnerOrAdmin = isOwnerOrAdmin,
@@ -291,6 +310,7 @@ fun ParticipantsTab(
                 onKickUser = { showReasonDialog = Pair(occupant.nickname, false) }
             )
         }
+    }
     }
 }
 

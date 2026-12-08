@@ -307,6 +307,7 @@ fun MultiRoomMainScreen(
     val isRoomConfigOpen by viewModel.isRoomConfigOpen.collectAsStateWithLifecycle()
     val isAdminPanelOpen by viewModel.isAdminPanelOpen.collectAsStateWithLifecycle()
     val roomAdminInfo by viewModel.roomAdminInfo.collectAsStateWithLifecycle()
+    val targetManagementRoom by viewModel.targetManagementRoom.collectAsStateWithLifecycle()
     val isTopicModalOpen by viewModel.isTopicModalOpen.collectAsStateWithLifecycle()
     val isLoadingOlder by viewModel.isLoadingOlderMessages.collectAsStateWithLifecycle()
     val translationPrefs by viewModel.translationPreferences.collectAsStateWithLifecycle()
@@ -771,6 +772,33 @@ fun MultiRoomMainScreen(
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
                             .testTag("nav_tab_discover")
+                    )
+
+                    NavigationDrawerItem(
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.Bookmark,
+                                contentDescription = strings.bookmarkTitle
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = strings.bookmarkTitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        selected = activeNavIndex == 4 && showBookmarksScreen,
+                        onClick = {
+                            activeNavIndex = 4
+                            showAccountSettingsDirectly = false
+                            showBookmarksScreen = true
+                            showCustomThemeScreen = false
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier
+                            .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .testTag("nav_drawer_bookmarks")
                     )
 
                     NavigationDrawerItem(
@@ -2588,6 +2616,23 @@ fun MultiRoomMainScreen(
                             onToggleAutoJoin = { jid, autoJoin -> viewModel.updateRoomAutoJoin(jid, autoJoin) },
                             onRemoveBookmark = { jid -> viewModel.removeSavedRoom(jid) },
                             onUpdateRoomColor = { jid, color -> viewModel.updateRoomColor(jid, color) },
+                            onJoinRoom = { room ->
+                                val nick = room.myNickname.ifBlank { currentAccount.nickname }
+                                viewModel.joinOrCreateRoom(
+                                    roomJid = room.jid,
+                                    roomName = room.name,
+                                    nickname = nick,
+                                    topic = room.topic
+                                )
+                                showBookmarksScreen = false
+                                activeNavIndex = if (isMucJid(room.jid)) 0 else 1
+                                viewModel.selectRoom(room.jid)
+                            },
+                            onUpdateBookmarkDetails = { jid, name, nick ->
+                                viewModel.updateBookmarkDetails(jid, name, nick)
+                            },
+                            onOpenRoomConfig = { jid -> viewModel.openRoomManagementForBookmark(jid, "config") },
+                            onOpenRoomModeration = { jid -> viewModel.openRoomManagementForBookmark(jid, "moderation") },
                             onBack = { showBookmarksScreen = false },
                             avatarRevision = viewModel.avatarRevision.collectAsStateWithLifecycle().value,
                             getRoomAvatar = { jid -> viewModel.getRoomAvatar(jid) }
@@ -3045,15 +3090,15 @@ fun MultiRoomMainScreen(
     }
 
     if (isRoomConfigOpen) {
-        activeRoom?.let { room ->
+        (targetManagementRoom ?: activeRoom)?.let { room ->
             val config = roomConfigs.find { it.roomJid == room.jid }
             val dialogAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
             RoomConfigurationDialog(
                 roomJid = room.jid,
-                initialInfo = roomConfigInfo,
+                initialInfo = roomConfigInfo ?: roomAdminInfo,
                 moderationMessages = moderationHistory,
                 isLoading = isRoomConfigLoading,
-                isPersonalOnly = !isConfigNicknameOnly,
+                isPersonalOnly = false,
                 isNicknameOnly = isConfigNicknameOnly,
                 ownersList = ownersList,
                 adminsList = adminsList,
@@ -3069,7 +3114,11 @@ fun MultiRoomMainScreen(
                 myRole = room.myRole,
                 myAffiliation = room.myAffiliation,
                 initialNotificationMode = config?.notificationMode ?: 0,
-                onDismiss = { viewModel.isRoomConfigOpen.value = false },
+                onDismiss = {
+                    viewModel.isRoomConfigOpen.value = false
+                    isConfigNicknameOnly = false
+                    viewModel.clearTargetManagementRoom()
+                },
                 onUpdateNickname = { newNick -> viewModel.updateRoomNickname(room.jid, newNick) },
                 onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
                 onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(room.jid, room.name, uri) },

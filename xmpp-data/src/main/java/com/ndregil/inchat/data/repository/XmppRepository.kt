@@ -4157,6 +4157,34 @@ class XmppRepository(
         database.roomDao().updateColor(roomJid, colorHex)
     }
 
+    suspend fun updateBookmarkRoomNameAndNick(roomJid: String, newName: String, newNick: String) {
+        val cleanName = newName.trim()
+        val cleanNick = newNick.trim()
+        if (cleanName.isNotBlank()) {
+            database.roomDao().updateRoomName(roomJid, cleanName)
+            val cfg = database.roomConfigDao().getRoomConfigSync(roomJid)
+            if (cfg != null) {
+                database.roomConfigDao().insertOrUpdateConfig(cfg.copy(roomName = cleanName))
+            }
+        }
+        if (cleanNick.isNotBlank()) {
+            updateRoomNickname(roomJid, cleanNick)
+        }
+        if (smackConnectionManager.isConnected()) {
+            val room = database.roomDao().getRoomByJid(roomJid)
+            val cfg = database.roomConfigDao().getRoomConfigSync(roomJid)
+            smackMucManager.saveBookmark(
+                roomJid = roomJid,
+                name = cleanName.ifBlank { room?.name ?: roomJid.substringBefore("@") },
+                nickname = cleanNick.ifBlank { cfg?.nickname ?: room?.myNickname ?: currentAccount.value.nickname },
+                password = cfg?.password ?: room?.password,
+                autoJoin = room?.isAutoJoin ?: cfg?.isAutoJoin ?: false
+            )
+        }
+    }
+
+    suspend fun getRoomEntity(roomJid: String): com.ndregil.inchat.data.local.entity.RoomEntity? = database.roomDao().getRoomByJid(roomJid)
+
     suspend fun clearRoomChatHistory(roomJid: String) {
         database.messageDao().clearRoomMessages(roomJid)
         val room = database.roomDao().getRoomByJid(roomJid)

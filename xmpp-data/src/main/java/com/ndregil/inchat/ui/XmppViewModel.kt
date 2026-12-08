@@ -12,6 +12,7 @@ import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.DiscoveredRoom
 import com.ndregil.inchat.data.model.MessageType
 import com.ndregil.inchat.data.model.OccupantRole
+import com.ndregil.inchat.data.model.OccupantAffiliation
 import com.ndregil.inchat.data.model.PublicDirectoryRoom
 import com.ndregil.inchat.data.model.RoomOccupant
 import com.ndregil.inchat.data.model.RosterContact
@@ -854,6 +855,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val isRoomConfigOpen = MutableStateFlow(false)
     val isAdminPanelOpen = MutableStateFlow(false)
     val roomAdminInfo = MutableStateFlow<org.jivesoftware.smackx.muc.RoomInfo?>(null)
+    val targetManagementRoom = MutableStateFlow<XmppRoom?>(null)
+
+    fun clearTargetManagementRoom() {
+        targetManagementRoom.value = null
+    }
     val whisperTargetOccupant = MutableStateFlow<RoomOccupant?>(null)
     val replyingToMessage = MutableStateFlow<XmppMessage?>(null)
     private val _inputFocusTrigger = MutableStateFlow(0)
@@ -961,6 +967,85 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val info = repository.getRoomInfo(roomJid)
             roomAdminInfo.value = info.getOrNull()
             isAdminPanelOpen.value = true
+        }
+    }
+
+    fun openRoomManagementForBookmark(roomJid: String, actionType: String) {
+        viewModelScope.launch {
+            isRoomConfigLoading.value = true
+            roomConfigStatus.value = "Memeriksa status kepemilikan room..."
+            try {
+                val entity = repository.getRoomEntity(roomJid)
+                val knownRoom = allRooms.value.find { it.jid.equals(roomJid, ignoreCase = true) }
+                    ?: (if (entity != null) {
+                        XmppRoom(
+                            jid = entity.jid,
+                            name = entity.name,
+                            topic = entity.topic,
+                            myNickname = entity.myNickname,
+                            occupantCount = entity.occupantCount,
+                            unreadCount = entity.unreadCount,
+                            lastMessageText = entity.lastMessageText,
+                            lastMessageTime = entity.lastMessageTime,
+                            isJoined = entity.isJoined,
+                            isBookmarked = entity.isBookmarked,
+                            myRole = entity.myRole,
+                            myAffiliation = entity.myAffiliation,
+                            colorHex = entity.colorHex,
+                            isAutoJoin = entity.isAutoJoin,
+                            isGroupChat = entity.isGroupChat
+                        )
+                    } else {
+                        XmppRoom(
+                            jid = roomJid,
+                            name = roomJid.substringBefore("@"),
+                            topic = "",
+                            myNickname = currentAccount.value.nickname,
+                            myRole = OccupantRole.OWNER,
+                            myAffiliation = OccupantAffiliation.OWNER,
+                            colorHex = "#6366F1"
+                        )
+                    })
+
+                val currentJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+                val ownersResult = repository.getOwners(roomJid)
+                val owners = ownersResult.getOrElse { emptyList() }
+
+                val isOwner = if (owners.isNotEmpty()) {
+                    owners.any { it.jid.trim().substringBefore("/").lowercase() == currentJid }
+                } else if (knownRoom.myAffiliation == OccupantAffiliation.OWNER || knownRoom.myRole == OccupantRole.OWNER) {
+                    true
+                } else {
+                    val err = ownersResult.exceptionOrNull()
+                    if (err != null && err.message?.contains("forbidden", ignoreCase = true) == true) {
+                        false
+                    } else {
+                        true
+                    }
+                }
+
+                if (!isOwner) {
+                    roomConfigStatus.value = "Aksi dibatasi khusus untuk pemilik room (Owner only)."
+                    isRoomConfigLoading.value = false
+                    return@launch
+                }
+
+                targetManagementRoom.value = knownRoom
+                val infoResult = repository.getRoomInfo(roomJid)
+                roomAdminInfo.value = infoResult.getOrNull()
+
+                if (actionType == "config") {
+                    isRoomConfigOpen.value = true
+                } else {
+                    isAdminPanelOpen.value = true
+                    loadRoomAffiliations(roomJid)
+                }
+                roomConfigStatus.value = null
+            } catch (e: Exception) {
+                roomConfigStatus.value = "Gagal membuka manajemen room: ${e.localizedMessage}"
+            } finally {
+                isRoomConfigLoading.value = false
+            }
         }
     }
 
@@ -2298,6 +2383,12 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun updateRoomColor(roomJid: String, colorHex: String) {
         viewModelScope.launch {
             repository.updateRoomColor(roomJid, colorHex)
+        }
+    }
+
+    fun updateBookmarkDetails(roomJid: String, newName: String, newNick: String) {
+        viewModelScope.launch {
+            repository.updateBookmarkRoomNameAndNick(roomJid, newName, newNick)
         }
     }
 
