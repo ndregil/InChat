@@ -1191,6 +1191,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun markRoomAsRead(roomJid: String) {
+        val cleanJid = roomJid.trim()
+        if (cleanJid.isBlank()) return
+        FcmPushManager.clearRoomNotificationHistory(getApplication(), cleanJid)
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markRoomAsRead(cleanJid)
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
     }

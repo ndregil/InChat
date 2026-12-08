@@ -252,4 +252,15 @@
     <string name="inchat_account_xmpp_jid">JID: %1$s</string>
     <string name="inchat_account_xmpp_not_connected">Belum terhubung</string>
     <string name="inchat_account_xmpp_status">Status koneksi XMPP: %1$s</string>
+
+    <!-- Bookmark -->
+    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_search_placeholder">Cari bookmark…</string>
+    <string name="bookmark_no_match_search">Tidak ada bookmark yang cocok.</string>
+    <string name="bookmark_menu_add">Tambah Bookmark</string>
+    <string name="bookmark_menu_join_room">Join Room</string>
+    <string name="bookmark_add_dialog_title">Tambah Bookmark</string>
+    <string name="bookmark_room_jid_label">JID Room</string>
+    <string name="bookmark_room_jid_placeholder">ruang@conference.server.com</string>
+    <string name="bookmark_more_options_cd">Opsi lainnya</string>
 </resources>

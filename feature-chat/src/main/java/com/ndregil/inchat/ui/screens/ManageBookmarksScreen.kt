@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -22,8 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,17 +56,39 @@ fun ManageBookmarksScreen(
     onJoinRoom: (XmppRoom) -> Unit = {},
     onUpdateBookmarkDetails: (String, String, String) -> Unit = { _, _, _ -> },
     onOpenRoomConfig: (String) -> Unit = {},
-    onOpenRoomModeration: (String) -> Unit = {},
+    onAddBookmark: (roomJid: String, roomName: String, nickname: String, password: String?) -> Unit = { _, _, _, _ -> },
+    onOpenJoinRoom: () -> Unit = {},
+    defaultNickname: String = "",
+    defaultMucDomain: String = "",
     onBack: () -> Unit,
     avatarRevision: Int = 0,
     getRoomAvatar: ((String) -> ByteArray?)? = null,
     modifier: Modifier = Modifier
 ) {
-    BackHandler { onBack() }
     val strings = LocalAppStrings.current
     var colorPickerRoom by remember { mutableStateOf<XmppRoom?>(null) }
     var menuExpandedRoomJid by remember { mutableStateOf<String?>(null) }
-    var editingBookmarkRoom by remember { mutableStateOf<XmppRoom?>(null) }
+    var renameBookmarkRoom by remember { mutableStateOf<XmppRoom?>(null) }
+    var editNickBookmarkRoom by remember { mutableStateOf<XmppRoom?>(null) }
+    var isSearchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var topMenuExpanded by remember { mutableStateOf(false) }
+    var showAddBookmarkDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isSearchActive) {
+        isSearchActive = false
+        searchQuery = ""
+    }
+
+    val filteredRooms = remember(savedRooms, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) savedRooms
+        else savedRooms.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.jid.contains(q, ignoreCase = true) ||
+                it.myNickname.contains(q, ignoreCase = true)
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -75,26 +101,142 @@ fun ManageBookmarksScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(48.dp)
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = strings.back,
-                            modifier = Modifier.size(20.dp)
+                    if (isSearchActive) {
+                        IconButton(
+                            onClick = {
+                                isSearchActive = false
+                                searchQuery = ""
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("bookmark_search_close_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = strings.back,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = strings.searchBookmarksPlaceholder,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("bookmark_search_input")
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("bookmark_search_clear_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = strings.clearSearchBtn,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = strings.back,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = strings.bookmarkTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        IconButton(
+                            onClick = { isSearchActive = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("bookmark_search_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = strings.searchAction,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { topMenuExpanded = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("bookmark_topbar_menu_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = strings.bookmarkMoreOptionsDesc,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = topMenuExpanded,
+                                onDismissRequest = { topMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.addBookmarkMenu) },
+                                    onClick = {
+                                        topMenuExpanded = false
+                                        showAddBookmarkDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.BookmarkAdd, contentDescription = null)
+                                    },
+                                    modifier = Modifier.testTag("bookmark_menu_add_bookmark")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.joinRoomMenu) },
+                                    onClick = {
+                                        topMenuExpanded = false
+                                        onOpenJoinRoom()
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.GroupAdd, contentDescription = null)
+                                    },
+                                    modifier = Modifier.testTag("bookmark_menu_join_room")
+                                )
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = strings.bookmarkTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             }
         }
@@ -106,6 +248,24 @@ fun ManageBookmarksScreen(
             ) {
                 Text(strings.noSavedBookmarks, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        } else if (filteredRooms.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(paddingValues).padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.SearchOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = strings.noBookmarksMatchSearch,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -115,7 +275,7 @@ fun ManageBookmarksScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
             ) {
-                items(savedRooms, key = { it.jid }) { room ->
+                items(filteredRooms, key = { it.jid }) { room ->
                     val roomColor = try {
                         Color(android.graphics.Color.parseColor(room.colorHex))
                     } catch (e: Exception) {
@@ -236,12 +396,20 @@ fun ManageBookmarksScreen(
                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text(strings.editBookmarkTitle) },
+                                        text = { Text(strings.editRoomNameMenu) },
                                         onClick = {
                                             menuExpandedRoomJid = null
-                                            editingBookmarkRoom = room
+                                            renameBookmarkRoom = room
                                         },
                                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.editNickMenu) },
+                                        onClick = {
+                                            menuExpandedRoomJid = null
+                                            editNickBookmarkRoom = room
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) }
                                     )
                                     DropdownMenuItem(
                                         text = { Text(strings.changeRoomColor) },
@@ -268,14 +436,6 @@ fun ManageBookmarksScreen(
                                         },
                                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(strings.roomModerationMenu) },
-                                        onClick = {
-                                            menuExpandedRoomJid = null
-                                            onOpenRoomModeration(room.jid)
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) }
-                                    )
                                     HorizontalDivider()
                                     DropdownMenuItem(
                                         text = { Text(strings.delete, color = MaterialTheme.colorScheme.error) },
@@ -294,18 +454,17 @@ fun ManageBookmarksScreen(
         }
     }
 
-    // Edit Name & Nick Dialog
-    editingBookmarkRoom?.let { targetRoom ->
+    // Rename Room Dialog
+    renameBookmarkRoom?.let { targetRoom ->
         var editName by remember(targetRoom.jid) { mutableStateOf(targetRoom.name) }
-        var editNick by remember(targetRoom.jid) { mutableStateOf(targetRoom.myNickname) }
 
         AlertDialog(
-            onDismissRequest = { editingBookmarkRoom = null },
+            onDismissRequest = { renameBookmarkRoom = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text(strings.editBookmarkTitle, fontWeight = FontWeight.Bold)
+                    Text(strings.editRoomNameDialogTitle, fontWeight = FontWeight.Bold)
                 }
             },
             text = {
@@ -323,6 +482,47 @@ fun ManageBookmarksScreen(
                         modifier = Modifier.fillMaxWidth().testTag("input_edit_room_name"),
                         shape = RoundedCornerShape(10.dp)
                     )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateBookmarkDetails(targetRoom.jid, editName, targetRoom.myNickname)
+                        renameBookmarkRoom = null
+                    },
+                    modifier = Modifier.testTag("btn_save_edit_room_name")
+                ) {
+                    Text(strings.save)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameBookmarkRoom = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    // Edit Nickname Dialog
+    editNickBookmarkRoom?.let { targetRoom ->
+        var editNick by remember(targetRoom.jid) { mutableStateOf(targetRoom.myNickname) }
+
+        AlertDialog(
+            onDismissRequest = { editNickBookmarkRoom = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Badge, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.editNicknameDialogTitle, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = targetRoom.jid,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedTextField(
                         value = editNick,
                         onValueChange = { editNick = it },
@@ -337,16 +537,16 @@ fun ManageBookmarksScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onUpdateBookmarkDetails(targetRoom.jid, editName, editNick)
-                        editingBookmarkRoom = null
+                        onUpdateBookmarkDetails(targetRoom.jid, targetRoom.name, editNick)
+                        editNickBookmarkRoom = null
                     },
-                    modifier = Modifier.testTag("btn_save_edit_bookmark")
+                    modifier = Modifier.testTag("btn_save_edit_room_nick")
                 ) {
                     Text(strings.save)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingBookmarkRoom = null }) {
+                TextButton(onClick = { editNickBookmarkRoom = null }) {
                     Text(strings.cancel)
                 }
             }
@@ -363,6 +563,103 @@ fun ManageBookmarksScreen(
             onColorSelected = { hexColor ->
                 onUpdateRoomColor(targetRoom.jid, hexColor)
                 colorPickerRoom = null
+            }
+        )
+    }
+
+    // Add Bookmark Dialog
+    if (showAddBookmarkDialog) {
+        var newRoomJid by remember { mutableStateOf("") }
+        var newRoomName by remember { mutableStateOf("") }
+        var newNickname by remember { mutableStateOf(defaultNickname) }
+        var newPassword by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+
+        val jidPlaceholder = if (defaultMucDomain.isNotBlank()) {
+            "room@$defaultMucDomain"
+        } else {
+            strings.bookmarkRoomJidPlaceholder
+        }
+
+        AlertDialog(
+            onDismissRequest = { showAddBookmarkDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.addBookmarkDialogTitle, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newRoomJid,
+                        onValueChange = { newRoomJid = it },
+                        label = { Text(strings.bookmarkRoomJidLabel) },
+                        placeholder = { Text(jidPlaceholder) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_add_bookmark_jid"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    OutlinedTextField(
+                        value = newRoomName,
+                        onValueChange = { newRoomName = it },
+                        label = { Text(strings.editRoomNameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_add_bookmark_name"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    OutlinedTextField(
+                        value = newNickname,
+                        onValueChange = { newNickname = it },
+                        label = { Text(strings.editNicknameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_add_bookmark_nick"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    OutlinedTextField(
+                        value = newPassword,
+                        onValueChange = { newPassword = it },
+                        label = { Text(strings.roomPasswordOptionalLabel) },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = strings.togglePasswordDesc
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("input_add_bookmark_password"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleanJid = newRoomJid.trim()
+                        if (cleanJid.isNotBlank()) {
+                            onAddBookmark(
+                                cleanJid,
+                                newRoomName.trim(),
+                                newNickname.trim(),
+                                newPassword.ifBlank { null }
+                            )
+                            showAddBookmarkDialog = false
+                        }
+                    },
+                    enabled = newRoomJid.isNotBlank(),
+                    modifier = Modifier.testTag("btn_save_add_bookmark")
+                ) {
+                    Text(strings.save)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddBookmarkDialog = false }) {
+                    Text(strings.cancel)
+                }
             }
         )
     }

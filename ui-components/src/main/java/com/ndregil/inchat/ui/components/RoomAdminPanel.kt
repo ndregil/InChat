@@ -19,8 +19,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.ndregil.inchat.data.model.MucAffiliate
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.RoomOccupant
@@ -96,122 +99,148 @@ fun RoomAdminPanel(
             effectiveAffiliation == OccupantAffiliation.OWNER ||
             effectiveAffiliation == OccupantAffiliation.ADMIN
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 680.dp),
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        title = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("${strings.adminPanelTitlePrefix} $roomName", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                ScrollableTabRow(
-                    selectedTabIndex = selectedTab,
-                    containerColor = Color.Transparent,
-                    edgePadding = 0.dp
-                ) {
-                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }) {
-                        Text(strings.tabConfig, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
-                    }
-                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) {
-                        Text(strings.tabParticipants, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
-                    }
-                    Tab(selected = selectedTab == 2, onClick = { 
-                        selectedTab = 2
-                        onLoadAffiliations()
-                    }) {
-                        Text(strings.tabAffiliationsList, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
-                    }
-                    Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }) {
-                        Text(strings.tabModeration, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
-                    }
-                }
-            }
-        },
-        text = {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                when (selectedTab) {
-                    0 -> RoomConfigurationContent(
-                        initialInfo = initialInfo,
-                        isLoading = isLoadingConfig,
-                        isPersonalOnly = false,
-                        myRole = effectiveRole,
-                        myAffiliation = effectiveAffiliation,
-                        roomAvatar = roomAvatar,
-                        onUpdateRoomAvatar = onUpdateRoomAvatar,
-                        onUpdateNickname = onUpdateNickname,
-                        onUpdateTopic = onUpdateTopic,
-                        onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, notifMode, maxUsers, enableLogging, allowInvites, whois ->
-                            onSaveConfig(name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, maxUsers, enableLogging, allowInvites, whois)
-                        }
-                    )
-                    1 -> ParticipantsTab(
-                        occupants = occupants,
-                        isOwnerOrAdmin = isOwnerOrAdmin,
-                        onGrantModerator = onGrantModerator,
-                        onRevokeModerator = onRevokeModerator,
-                        onGrantMembership = onGrantMembership,
-                        onRevokeMembership = onRevokeMembership,
-                        onGrantAdmin = onGrantAdmin,
-                        onRevokeAdmin = onRevokeAdmin,
-                        onGrantOwnership = onGrantOwnership,
-                        onRevokeOwnership = onRevokeOwnership,
-                        onGrantVoice = onGrantVoice,
-                        onRevokeVoice = onRevokeVoice,
-                        onBanUser = onBanUser,
-                        onKickUser = onKickUser
-                    )
-                    2 -> AffiliationsManagementTab(
-                        roomJid = roomJid,
-                        ownersList = ownersList,
-                        adminsList = adminsList,
-                        membersList = membersList,
-                        outcastsList = outcastsList,
-                        isLoading = isLoadingAffiliations,
-                        isOwnerOrAdmin = isOwnerOrAdmin,
-                        onRefresh = onLoadAffiliations,
-                        onGrantOwnership = onGrantOwnership,
-                        onRevokeOwnership = onRevokeOwnership,
-                        onGrantAdmin = onGrantAdmin,
-                        onRevokeAdmin = onRevokeAdmin,
-                        onGrantMembership = onGrantMembership,
-                        onRevokeMembership = onRevokeMembership,
-                        onGrantNone = onGrantNone,
-                        onBanUser = onBanUser,
-                        onUnbanUser = onUnbanUser
-                    )
-                    3 -> if (isOwnerOrAdmin) {
-                        ModerationHistoryContent(messages = moderationMessages)
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
-                            modifier = Modifier.fillMaxWidth().padding(16.dp)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                contentWindowInsets = WindowInsets.safeDrawing,
+                topBar = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        TopAppBar(
+                            navigationIcon = {
+                                IconButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = strings.close)
+                                }
+                            },
+                            title = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${strings.adminPanelTitlePrefix} $roomName",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        )
+                        ScrollableTabRow(
+                            selectedTabIndex = selectedTab,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            edgePadding = 12.dp
                         ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }) {
+                                Text(strings.tabConfig, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
+                            }
+                            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) {
+                                Text(strings.tabParticipants, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
+                            }
+                            Tab(selected = selectedTab == 2, onClick = {
+                                selectedTab = 2
+                                onLoadAffiliations()
+                            }) {
+                                Text(strings.tabAffiliationsList, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
+                            }
+                            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }) {
+                                Text(strings.tabModeration, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    when (selectedTab) {
+                        0 -> RoomConfigurationContent(
+                            initialInfo = initialInfo,
+                            isLoading = isLoadingConfig,
+                            isPersonalOnly = false,
+                            myRole = effectiveRole,
+                            myAffiliation = effectiveAffiliation,
+                            roomAvatar = roomAvatar,
+                            onUpdateRoomAvatar = onUpdateRoomAvatar,
+                            onUpdateNickname = onUpdateNickname,
+                            onUpdateTopic = onUpdateTopic,
+                            onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, notifMode, maxUsers, enableLogging, allowInvites, whois ->
+                                onSaveConfig(name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, maxUsers, enableLogging, allowInvites, whois)
+                            }
+                        )
+                        1 -> ParticipantsTab(
+                            occupants = occupants,
+                            isOwnerOrAdmin = isOwnerOrAdmin,
+                            onGrantModerator = onGrantModerator,
+                            onRevokeModerator = onRevokeModerator,
+                            onGrantMembership = onGrantMembership,
+                            onRevokeMembership = onRevokeMembership,
+                            onGrantAdmin = onGrantAdmin,
+                            onRevokeAdmin = onRevokeAdmin,
+                            onGrantOwnership = onGrantOwnership,
+                            onRevokeOwnership = onRevokeOwnership,
+                            onGrantVoice = onGrantVoice,
+                            onRevokeVoice = onRevokeVoice,
+                            onBanUser = onBanUser,
+                            onKickUser = onKickUser
+                        )
+                        2 -> AffiliationsManagementTab(
+                            roomJid = roomJid,
+                            ownersList = ownersList,
+                            adminsList = adminsList,
+                            membersList = membersList,
+                            outcastsList = outcastsList,
+                            isLoading = isLoadingAffiliations,
+                            isOwnerOrAdmin = isOwnerOrAdmin,
+                            onRefresh = onLoadAffiliations,
+                            onGrantOwnership = onGrantOwnership,
+                            onRevokeOwnership = onRevokeOwnership,
+                            onGrantAdmin = onGrantAdmin,
+                            onRevokeAdmin = onRevokeAdmin,
+                            onGrantMembership = onGrantMembership,
+                            onRevokeMembership = onRevokeMembership,
+                            onGrantNone = onGrantNone,
+                            onBanUser = onBanUser,
+                            onUnbanUser = onUnbanUser
+                        )
+                        3 -> if (isOwnerOrAdmin) {
+                            ModerationHistoryContent(messages = moderationMessages)
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
+                                modifier = Modifier.fillMaxWidth().padding(16.dp)
                             ) {
-                                Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(strings.ownerOnlyFeatureNotice, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(strings.ownerOnlyFeatureNotice, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.close)
-            }
         }
-    )
+    }
 }
 
 @Composable

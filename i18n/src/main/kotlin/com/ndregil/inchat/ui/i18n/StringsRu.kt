@@ -1078,4 +1078,12 @@ object RussianStrings : AppStrings {
     override val inchatAccountXmppJidFormat = "JID: %1\$s"
     override val inchatAccountXmppNotConnected = "Не подключено"
     override val inchatAccountXmppStatusFormat = "Статус подключения XMPP: %1\$s"
+    override val searchBookmarksPlaceholder = "Поиск закладок..."
+    override val noBookmarksMatchSearch = "Подходящие закладки не найдены."
+    override val addBookmarkMenu = "Добавить закладку"
+    override val joinRoomMenu = "Войти в комнату"
+    override val addBookmarkDialogTitle = "Добавить закладку"
+    override val bookmarkRoomJidLabel = "JID комнаты"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "Дополнительные параметры"
 }

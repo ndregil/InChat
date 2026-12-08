@@ -1109,4 +1109,12 @@ object IndonesianStrings : AppStrings {
     override val editNickMenu = "Ganti Nick"
     override val editRoomNameDialogTitle = "Ganti Nama Room"
     override val editNicknameDialogTitle = "Ganti Nickname"
+    override val searchBookmarksPlaceholder = "Cari bookmark..."
+    override val noBookmarksMatchSearch = "Tidak ada bookmark yang cocok."
+    override val addBookmarkMenu = "Tambah Bookmark"
+    override val joinRoomMenu = "Join Room"
+    override val addBookmarkDialogTitle = "Tambah Bookmark"
+    override val bookmarkRoomJidLabel = "JID Room"
+    override val bookmarkRoomJidPlaceholder = "ruang@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "Opsi lainnya"
 }

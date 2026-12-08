@@ -1078,4 +1078,12 @@ object ArabicStrings : AppStrings {
     override val inchatAccountXmppJidFormat = "JID: %1\$s"
     override val inchatAccountXmppNotConnected = "غير متصل"
     override val inchatAccountXmppStatusFormat = "حالة اتصال XMPP: %1\$s"
+    override val searchBookmarksPlaceholder = "ابحث في الإشارات المرجعية..."
+    override val noBookmarksMatchSearch = "لا توجد إشارات مرجعية مطابقة."
+    override val addBookmarkMenu = "إضافة إشارة مرجعية"
+    override val joinRoomMenu = "الانضمام إلى الغرفة"
+    override val addBookmarkDialogTitle = "إضافة إشارة مرجعية"
+    override val bookmarkRoomJidLabel = "معرف الغرفة (JID)"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "المزيد من الخيارات"
 }

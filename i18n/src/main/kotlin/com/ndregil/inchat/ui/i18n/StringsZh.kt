@@ -1078,4 +1078,12 @@ object ChineseStrings : AppStrings {
     override val inchatAccountXmppJidFormat = "JID：%1\$s"
     override val inchatAccountXmppNotConnected = "未连接"
     override val inchatAccountXmppStatusFormat = "XMPP 连接状态：%1\$s"
+    override val searchBookmarksPlaceholder = "搜索书签..."
+    override val noBookmarksMatchSearch = "没有匹配的书签。"
+    override val addBookmarkMenu = "添加书签"
+    override val joinRoomMenu = "加入聊天室"
+    override val addBookmarkDialogTitle = "添加书签"
+    override val bookmarkRoomJidLabel = "聊天室 JID"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "更多选项"
 }

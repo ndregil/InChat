@@ -1109,4 +1109,12 @@ object EnglishStrings : AppStrings {
     override val editNickMenu = "Change Nickname"
     override val editRoomNameDialogTitle = "Change Room Name"
     override val editNicknameDialogTitle = "Change Nickname"
+    override val searchBookmarksPlaceholder = "Search bookmarks..."
+    override val noBookmarksMatchSearch = "No bookmarks match your search."
+    override val addBookmarkMenu = "Add Bookmark"
+    override val joinRoomMenu = "Join Room"
+    override val addBookmarkDialogTitle = "Add Bookmark"
+    override val bookmarkRoomJidLabel = "Room JID"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "More options"
 }

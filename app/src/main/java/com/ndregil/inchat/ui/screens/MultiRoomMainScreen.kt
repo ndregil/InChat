@@ -322,7 +322,11 @@ fun MultiRoomMainScreen(
     val pendingOmemoTrust by viewModel.pendingOmemoTrust.collectAsStateWithLifecycle()
 
     val groupRoomsList by viewModel.groupRooms.collectAsStateWithLifecycle()
-    val displayedRooms = if (showOnlySavedRooms) savedRooms else filteredRooms
+    val activeGroupRooms = remember(groupRoomsList) { groupRoomsList.filter { it.isJoined } }
+    val activeSavedRooms = remember(savedRooms) { savedRooms.filter { it.isJoined } }
+    val displayedRooms = remember(showOnlySavedRooms, activeSavedRooms, filteredRooms) {
+        if (showOnlySavedRooms) activeSavedRooms else filteredRooms.filter { it.isJoined }
+    }
     val activeWindows = remember(showOnlySavedRooms, savedRooms, groupRoomsList, activeRoom?.jid, activeRoom?.isGroupChat) {
         val base = if (showOnlySavedRooms) savedRooms else groupRoomsList
         val activeGroup = activeRoom?.takeIf { it.isGroupChat }
@@ -605,7 +609,7 @@ fun MultiRoomMainScreen(
         if (activeNavIndex != 5) isFeedOverlayOpen = false
     }
     val directChatsList by viewModel.directChats.collectAsStateWithLifecycle()
-    val roomUnread = remember(groupRoomsList) { groupRoomsList.sumOf { it.unreadCount } }
+    val roomUnread = remember(activeGroupRooms) { activeGroupRooms.sumOf { it.unreadCount } }
     val directUnread = remember(directChatsList) { directChatsList.sumOf { it.unreadCount } }
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -736,6 +740,7 @@ fun MultiRoomMainScreen(
                         selected = activeNavIndex == 2,
                         onClick = {
                             rosterSubTabRequest = 1
+                            rosterSubTabToken++
                             activeNavIndex = 2
                             showBookmarksScreen = false
                             showCustomThemeScreen = false
@@ -815,7 +820,7 @@ fun MultiRoomMainScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        selected = activeNavIndex == 4,
+                        selected = activeNavIndex == 4 && !showBookmarksScreen,
                         onClick = {
                             activeNavIndex = 4
                             showAccountSettingsDirectly = false
@@ -1454,16 +1459,15 @@ fun MultiRoomMainScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            val groupRoomCount = viewModel.groupRooms.collectAsStateWithLifecycle().value.size
                                             FilterChip(
                                                 selected = !showOnlySavedRooms,
                                                 onClick = { showOnlySavedRooms = false },
-                                                label = { Text("${strings.allRooms} ($groupRoomCount)", fontSize = 12.sp) }
+                                                label = { Text("${strings.allRooms} (${activeGroupRooms.size})", fontSize = 12.sp) }
                                             )
                                             FilterChip(
                                                 selected = showOnlySavedRooms,
                                                 onClick = { showOnlySavedRooms = true },
-                                                label = { Text("${strings.favoriteRooms} (${savedRooms.size})", fontSize = 12.sp) },
+                                                label = { Text("${strings.favoriteRooms} (${activeSavedRooms.size})", fontSize = 12.sp) },
                                                 leadingIcon = {
                                                     Icon(Icons.Default.Bookmark, null, modifier = Modifier.size(14.dp))
                                                 }
@@ -1555,7 +1559,12 @@ fun MultiRoomMainScreen(
                                         listState = roomListState,
                                         conversationKey = room.jid,
                                         messages = paneMessages,
-                                        bottomAnchorIndex = paneMessages.size + 1
+                                        bottomAnchorIndex = paneMessages.size + 1,
+                                        isActivelyViewed = activeNavIndex == 0 &&
+                                            roomPagerState.currentPage == page &&
+                                            activeRoom?.jid.equals(room.jid, ignoreCase = true),
+                                        unreadCount = room.unreadCount,
+                                        onMarkRead = { viewModel.markRoomAsRead(room.jid) }
                                     )
 
                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1839,6 +1848,7 @@ fun MultiRoomMainScreen(
                             } else if (wasOnDirectPage1 && !scrolling && settled == 0 && isDirectActive) {
                                 wasOnDirectPage1 = false
                                 isDirectConversationOpen = false
+                                viewModel.clearSelectedRoom()
                             }
                         }
                     }
@@ -2345,7 +2355,10 @@ fun MultiRoomMainScreen(
                                         listState = directListState,
                                         conversationKey = directRoomJid,
                                         messages = directMessages,
-                                        bottomAnchorIndex = directMessages.size + 1
+                                        bottomAnchorIndex = directMessages.size + 1,
+                                        isActivelyViewed = activeNavIndex == 1 && isDirectActive,
+                                        unreadCount = activeRoom?.unreadCount ?: 0,
+                                        onMarkRead = { viewModel.markRoomAsRead(directRoomJid) }
                                     )
                                 }
 
@@ -2529,10 +2542,6 @@ fun MultiRoomMainScreen(
                             viewModel.startDirectChat(jid, name)
                             activeNavIndex = 1
                         },
-                        onRoomClick = { jid ->
-                            viewModel.selectRoom(jid)
-                            activeNavIndex = 0
-                        },
                         themePrefs = themePrefs,
                         onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                         initialSubTab = rosterSubTabRequest,
@@ -2632,8 +2641,24 @@ fun MultiRoomMainScreen(
                                 viewModel.updateBookmarkDetails(jid, name, nick)
                             },
                             onOpenRoomConfig = { jid -> viewModel.openRoomManagementForBookmark(jid, "config") },
-                            onOpenRoomModeration = { jid -> viewModel.openRoomManagementForBookmark(jid, "moderation") },
-                            onBack = { showBookmarksScreen = false },
+                            onAddBookmark = { jid, name, nick, password ->
+                                viewModel.saveRoom(
+                                    roomJid = jid,
+                                    roomName = name,
+                                    nickname = nick,
+                                    password = password
+                                )
+                            },
+                            onOpenJoinRoom = {
+                                viewModel.clearJoinStatus()
+                                viewModel.isJoinCreateDialogOpen.value = true
+                            },
+                            defaultNickname = currentAccount.nickname,
+                            defaultMucDomain = currentAccount.domain.trim().takeIf { it.isNotBlank() }?.let { "conference.$it" } ?: "",
+                            onBack = {
+                                showBookmarksScreen = false
+                                activeNavIndex = 0
+                            },
                             avatarRevision = viewModel.avatarRevision.collectAsStateWithLifecycle().value,
                             getRoomAvatar = { jid -> viewModel.getRoomAvatar(jid) }
                         )
@@ -2807,7 +2832,10 @@ fun MultiRoomMainScreen(
         coroutineScope.launch {
             when {
                 drawerState.isOpen -> drawerState.close()
-                activeNavIndex == 4 && showBookmarksScreen -> showBookmarksScreen = false
+                activeNavIndex == 4 && showBookmarksScreen -> {
+                    showBookmarksScreen = false
+                    activeNavIndex = 0
+                }
                 activeNavIndex == 4 && showCustomThemeScreen -> showCustomThemeScreen = false
                 activeNavIndex == 4 && showAccountSettingsDirectly -> showAccountSettingsDirectly = false
                 activeNavIndex == 0 && roomPagerState.currentPage > 0 -> {
@@ -3181,9 +3209,10 @@ fun MultiRoomMainScreen(
     }
 
     if (isAdminPanelOpen) {
-        activeRoom?.let { adminRoom ->
+        (targetManagementRoom ?: activeRoom)?.let { adminRoom ->
             val roomJid = adminRoom.jid
-            val occupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
+            val activeOccupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
+            val occupants = if (activeRoom?.jid?.equals(roomJid, ignoreCase = true) == true) activeOccupants else emptyList()
             val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
             com.ndregil.inchat.ui.components.RoomAdminPanel(
                 roomJid = roomJid,
@@ -3196,7 +3225,12 @@ fun MultiRoomMainScreen(
                 membersList = membersList,
                 outcastsList = outcastsList,
                 isLoadingAffiliations = isLoadingAffiliations,
-                onDismiss = { viewModel.isAdminPanelOpen.value = false },
+                onDismiss = {
+                    viewModel.isAdminPanelOpen.value = false
+                    viewModel.clearTargetManagementRoom()
+                },
+                myRole = adminRoom.myRole,
+                myAffiliation = adminRoom.myAffiliation,
                 onLoadAffiliations = { viewModel.loadRoomAffiliations(roomJid) },
                 onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
                 onUpdateNickname = { newNick -> viewModel.updateRoomNickname(roomJid, newNick) },
@@ -5475,7 +5509,10 @@ private fun ChatAutoScrollEffect(
     listState: androidx.compose.foundation.lazy.LazyListState,
     conversationKey: String,
     messages: List<XmppMessage>,
-    bottomAnchorIndex: Int
+    bottomAnchorIndex: Int,
+    isActivelyViewed: Boolean = false,
+    unreadCount: Int = 0,
+    onMarkRead: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
@@ -5509,6 +5546,12 @@ private fun ChatAutoScrollEffect(
     val lastMsg = messages.lastOrNull()
     val lastMsgId = lastMsg?.id
     val isLastMsgMine = lastMsg?.isMine == true
+
+    LaunchedEffect(isActivelyViewed, conversationKey, isCurrentlyAtOrNearBottom, lastMsgId, unreadCount) {
+        if (isActivelyViewed && isCurrentlyAtOrNearBottom && (unreadCount > 0 || lastMsgId != null)) {
+            onMarkRead?.invoke()
+        }
+    }
 
     // Scroll on initial conversation load and on genuinely new tail messages
     LaunchedEffect(conversationKey, lastMsgId, messages.size) {

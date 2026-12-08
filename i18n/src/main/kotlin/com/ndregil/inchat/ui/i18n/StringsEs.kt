@@ -1078,4 +1078,12 @@ object SpanishStrings : AppStrings {
     override val inchatAccountXmppJidFormat = "JID: %1\$s"
     override val inchatAccountXmppNotConnected = "No conectado"
     override val inchatAccountXmppStatusFormat = "Estado de conexión XMPP: %1\$s"
+    override val searchBookmarksPlaceholder = "Buscar marcadores..."
+    override val noBookmarksMatchSearch = "Ningún marcador coincide con la búsqueda."
+    override val addBookmarkMenu = "Añadir marcador"
+    override val joinRoomMenu = "Unirse a la sala"
+    override val addBookmarkDialogTitle = "Añadir marcador"
+    override val bookmarkRoomJidLabel = "JID de la sala"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "Más opciones"
 }

@@ -100,4 +100,15 @@
     <string name="inchat_account_xmpp_jid">JID: %1$s</string>
     <string name="inchat_account_xmpp_not_connected">No conectado</string>
     <string name="inchat_account_xmpp_status">Estado de conexión XMPP: %1$s</string>
+
+    <!-- Bookmarks -->
+    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_search_placeholder">Buscar marcadores…</string>
+    <string name="bookmark_no_match_search">Ningún marcador coincide con la búsqueda.</string>
+    <string name="bookmark_menu_add">Añadir marcador</string>
+    <string name="bookmark_menu_join_room">Unirse a la sala</string>
+    <string name="bookmark_add_dialog_title">Añadir marcador</string>
+    <string name="bookmark_room_jid_label">JID de la sala</string>
+    <string name="bookmark_room_jid_placeholder">room@conference.server.com</string>
+    <string name="bookmark_more_options_cd">Más opciones</string>
 </resources>

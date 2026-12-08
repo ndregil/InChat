@@ -1078,4 +1078,12 @@ object JapaneseStrings : AppStrings {
     override val inchatAccountXmppJidFormat = "JID: %1\$s"
     override val inchatAccountXmppNotConnected = "未接続"
     override val inchatAccountXmppStatusFormat = "XMPP 接続状態: %1\$s"
+    override val searchBookmarksPlaceholder = "ブックマークを検索..."
+    override val noBookmarksMatchSearch = "一致するブックマークがありません。"
+    override val addBookmarkMenu = "ブックマークを追加"
+    override val joinRoomMenu = "ルームに参加"
+    override val addBookmarkDialogTitle = "ブックマークを追加"
+    override val bookmarkRoomJidLabel = "ルーム JID"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "その他のオプション"
 }
