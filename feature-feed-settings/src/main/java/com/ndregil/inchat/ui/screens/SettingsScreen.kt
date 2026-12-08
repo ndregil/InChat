@@ -1581,6 +1581,8 @@ fun AboutSubSettings(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val uriHandler = LocalUriHandler.current
     var showGplDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showTermsDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1667,6 +1669,48 @@ fun AboutSubSettings(
         Spacer(modifier = Modifier.height(6.dp))
 
         TextButton(
+            onClick = { showPrivacyDialog = true },
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("btn_about_privacy_policy")
+        ) {
+            Icon(
+                imageVector = Icons.Default.PrivacyTip,
+                contentDescription = strings.privacyPolicyLabel,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = strings.privacyPolicyLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        TextButton(
+            onClick = { showTermsDialog = true },
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("btn_about_terms_of_use")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Description,
+                contentDescription = strings.termsOfUseLabel,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = strings.termsOfUseLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        TextButton(
             onClick = { showGplDialog = true },
             modifier = Modifier
                 .heightIn(min = 48.dp)
@@ -1686,6 +1730,88 @@ fun AboutSubSettings(
                 color = MaterialTheme.colorScheme.primary
             )
         }
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            modifier = Modifier.testTag("dialog_privacy_policy"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.PrivacyTip,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = strings.privacyPolicyLabel,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = strings.privacyPolicyContent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showPrivacyDialog = false },
+                    modifier = Modifier.testTag("btn_close_privacy_policy")
+                ) {
+                    Text(strings.close)
+                }
+            }
+        )
+    }
+
+    if (showTermsDialog) {
+        AlertDialog(
+            onDismissRequest = { showTermsDialog = false },
+            modifier = Modifier.testTag("dialog_terms_of_use"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = strings.termsOfUseLabel,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = strings.termsOfUseContent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showTermsDialog = false },
+                    modifier = Modifier.testTag("btn_close_terms_of_use")
+                ) {
+                    Text(strings.close)
+                }
+            }
+        )
     }
 
     if (showGplDialog) {

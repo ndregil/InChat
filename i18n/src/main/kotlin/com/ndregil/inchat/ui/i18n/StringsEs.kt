@@ -1086,4 +1086,27 @@ object SpanishStrings : AppStrings {
     override val bookmarkRoomJidLabel = "JID de la sala"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "Más opciones"
+    override val privacyPolicyLabel = "Política de Privacidad"
+    override val privacyPolicyContent = "POLÍTICA DE PRIVACIDAD\n\n" +
+        "InChat es un cliente XMPP que puede conectarse a casi cualquier servidor XMPP. Esta aplicación nunca subirá datos al desarrollador automáticamente. La única excepción son los datos recopilados tras un fallo de la aplicación, y se le pedirá permiso antes de enviar esa información. Estos datos se envían a través de su propia cuenta XMPP, nunca automáticamente sin su consentimiento. Ni InChat ni sus desarrolladores tienen control sobre los datos que envía a través de la aplicación. Sin embargo, los siguientes datos pueden subirse a su proveedor XMPP:\n\n" +
+        "DATOS SUBIDOS A SU PROVEEDOR XMPP Y A LOS SERVIDORES DE SUS CONTACTOS\n\n" +
+        "- Todos los mensajes, incluidos mensajes de texto, imágenes y otros archivos que comparta a través de la aplicación\n" +
+        "- Su avatar / foto de perfil\n" +
+        "- Su mensaje de estado\n" +
+        "- Sus claves públicas para el cifrado OMEMO/OpenPGP\n\n" +
+        "DATOS ENVIADOS A InChat Server\n" +
+        "- El menú Feed registra datos de exploración (excluyendo medios; los medios se gestionan directamente desde el servidor que cada uno utiliza)\n\n" +
+        "DATOS ALMACENADOS EN SU DISPOSITIVO MÓVIL\n" +
+        "- InChat puede guardar copias de seguridad (cifradas y protegidas con contraseña) en el almacenamiento interno en el directorio /Downloads/inchat_backup_xxxxxx.enc (el directorio puede variar según el nombre elegido)\n\n" +
+        "DATOS QUE NO SE SUBEN\n" +
+        "- La ubicación no se subirá automáticamente a menos que usted mismo decida compartirla.\n" +
+        "- Sus contactos nunca se subirán automáticamente. InChat solo solicita permiso para leer contactos y mostrar localmente las fotos de perfil y nombres de contactos XMPP correspondientes. Sus contactos nunca se publican en ningún lugar a menos que usted lo solicite."
+    override val termsOfUseLabel = "Términos de Uso"
+    override val termsOfUseContent = "TÉRMINOS DE USO\n\n" +
+        "En caso de error y/o por ley, orden judicial u orden legal similar, todas las partes de los siguientes términos de uso siguen vigentes, excepto la parte declarada inválida.\n\n" +
+        "Uso de la aplicación InChat\n\n" +
+        "- Al descargar la aplicación InChat, usted acepta estos Términos de Uso.\n" +
+        "- Esta aplicación es gratuita y puede copiarse, modificarse y distribuirse a terceros sin costo alguno (consulte también la sección de licencia).\n" +
+        "- El uso de esta aplicación es bajo su propio riesgo. Revisamos el código fuente lo mejor posible para encontrar errores y código dañado, pero no se pueden descartar errores al 100%. No somos responsables de daños y/o pérdida de datos causados por la aplicación.\n" +
+        "- Cuando no pueda aplicarse la exclusión de responsabilidad, solo seremos responsables por negligencia grave e dolo intencionado."
 }

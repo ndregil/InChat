@@ -1117,4 +1117,27 @@ object IndonesianStrings : AppStrings {
     override val bookmarkRoomJidLabel = "JID Room"
     override val bookmarkRoomJidPlaceholder = "ruang@conference.server.com"
     override val bookmarkMoreOptionsDesc = "Opsi lainnya"
+    override val privacyPolicyLabel = "Privacy Policy"
+    override val privacyPolicyContent = "PRIVACY POLICY (KEBIJAKAN PRIVASI)\n\n" +
+        "InChat adalah klien XMPP yang dapat terhubung ke hampir semua server XMPP. Aplikasi ini tidak akan pernah mengunggah data ke pengembang secara otomatis. Satu-satunya pengecualian adalah data yang dikumpulkan setelah aplikasi mengalami crash, tetapi Anda akan diminta untuk mengirimkan informasi tersebut. Data ini dikirim melalui akun XMPP Anda sendiri, tidak pernah secara otomatis tanpa persetujuan Anda. InChat, maupun pengembangnya tidak memiliki kendali atas data yang Anda kirim melalui aplikasi. Namun, data berikut mungkin diunggah ke penyedia XMPP Anda:\n\n" +
+        "DATA YANG DIUNGGAH KE PENYEDIA XMPP ANDA DAN KE SERVER KONTAK ANDA\n\n" +
+        "- Semua pesan, termasuk pesan teks, gambar, dan file lain yang Anda bagikan melalui aplikasi\n" +
+        "- Avatar / foto profil Anda\n" +
+        "- Pesan status Anda\n" +
+        "- Kunci publik Anda untuk enkripsi OMEMO/OpenPGP\n\n" +
+        "DATA YANG DIKIRIM KE InChat Server\n" +
+        "- Menu Feed mencatat data jelajah (tidak termasuk media, media di tangani langsung dari server yang anda gunakan masing-masing)\n\n" +
+        "DATA YANG DISIMPAN DI PERANGKAT SELULER ANDA\n" +
+        "- InChat bisa menyimpan cadangan (terenkripsi dan dilindungi kata sandi) ke penyimpanan internal di direktori /Downloads/inchat_backup_xxxxxx.enc (direktori bisa berbeda dan tergantung nama yang dipilih)\n\n" +
+        "DATA YANG TIDAK/DIUNGGAH\n" +
+        "- Lokasi tidak akan di unggah secara oromatis kecuali anda sendiri membagikan.\n" +
+        "- Kontak Anda tidak akan pernah diunggah secara otomatis. InChat hanya meminta izin untuk membaca kontak guna menampilkan foto profil dan nama kontak XMPP yang sesuai secara lokal. Kontak Anda tidak pernah dipublikasikan ke mana pun kecuali permintaan anda."
+    override val termsOfUseLabel = "Terms of Use"
+    override val termsOfUseContent = "TERMS OF USE (KETENTUAN PENGGUNAAN)\n\n" +
+        "Jika terjadi kesalahan dan/atau berdasarkan hukum, perintah pengadilan, atau perintah serupa yang bersifat legal, semua bagian dari ketentuan penggunaan berikut tetap berlaku, kecuali bagian yang dinyatakan tidak sah.\n\n" +
+        "Menggunakan aplikasi InChat\n\n" +
+        "- Dengan mengunduh aplikasi InChat, Anda menyetujui Ketentuan Penggunaan ini.\n" +
+        "- Aplikasi ini gratis, boleh disalin, diubah, dan didistribusikan kepada pihak ketiga tanpa biaya (lihat juga bagian lisensi).\n" +
+        "- Penggunaan aplikasi ini adalah risiko Anda sendiri. Kami memeriksa kode sumber sebaik mungkin untuk menemukan kesalahan dan kode yang rusak, tetapi kesalahan tidak dapat dikesampingkan 100%. Kami tidak bertanggung jawab atas kerusakan dan/atau kehilangan data yang disebabkan oleh aplikasi.\n" +
+        "- Jika pengecualian tanggung jawab tidak dapat diterapkan, kami hanya bertanggung jawab atas kelalaian berat dan kesengajaan."
 }
