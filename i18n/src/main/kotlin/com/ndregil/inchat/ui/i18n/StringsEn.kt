@@ -1109,4 +1109,35 @@ object EnglishStrings : AppStrings {
     override val editNickMenu = "Change Nickname"
     override val editRoomNameDialogTitle = "Change Room Name"
     override val editNicknameDialogTitle = "Change Nickname"
+    override val searchBookmarksPlaceholder = "Search bookmarks..."
+    override val noBookmarksMatchSearch = "No bookmarks match your search."
+    override val addBookmarkMenu = "Add Bookmark"
+    override val joinRoomMenu = "Join Room"
+    override val addBookmarkDialogTitle = "Add Bookmark"
+    override val bookmarkRoomJidLabel = "Room JID"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "More options"
+    override val privacyPolicyLabel = "Privacy Policy"
+    override val privacyPolicyContent = "PRIVACY POLICY\n\n" +
+        "InChat is an XMPP client that can connect to almost any XMPP server. This application will never upload data to the developer automatically. The only exception is data collected after the app crashes, and you will be asked before sending that information. This data is sent via your own XMPP account, never automatically without your consent. Neither InChat nor its developers have control over the data you send through the app. However, the following data may be uploaded to your XMPP provider:\n\n" +
+        "DATA UPLOADED TO YOUR XMPP PROVIDER AND TO YOUR CONTACTS' SERVERS\n\n" +
+        "- All messages, including text messages, images, and other files you share through the app\n" +
+        "- Your avatar / profile photo\n" +
+        "- Your status message\n" +
+        "- Your public keys for OMEMO/OpenPGP encryption\n\n" +
+        "DATA SENT TO InChat Server\n" +
+        "- The Feed menu records explore data (excluding media; media is handled directly by the server each of you uses)\n\n" +
+        "DATA STORED ON YOUR MOBILE DEVICE\n" +
+        "- InChat can save backups (encrypted and password-protected) to internal storage in the /Downloads/inchat_backup_xxxxxx.enc directory (the directory may vary depending on the chosen name)\n\n" +
+        "DATA THAT IS NOT UPLOADED\n" +
+        "- Location will not be uploaded automatically unless you choose to share it yourself.\n" +
+        "- Your contacts will never be uploaded automatically. InChat only requests permission to read contacts to display matching XMPP contact profile photos and names locally. Your contacts are never published anywhere unless you request it."
+    override val termsOfUseLabel = "Terms of Use"
+    override val termsOfUseContent = "TERMS OF USE\n\n" +
+        "In the event of an error and/or by law, court order, or similar legal order, all parts of the following terms of use remain in effect, except for the part declared invalid.\n\n" +
+        "Using the InChat application\n\n" +
+        "- By downloading the InChat application, you agree to these Terms of Use.\n" +
+        "- This application is free and may be copied, modified, and distributed to third parties at no cost (see also the license section).\n" +
+        "- Use of this application is at your own risk. We review the source code as carefully as possible to find errors and broken code, but errors cannot be 100% ruled out. We are not responsible for damage and/or data loss caused by the application.\n" +
+        "- Where an exclusion of liability cannot be applied, we are only liable for gross negligence and willful misconduct."
 }

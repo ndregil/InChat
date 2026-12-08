@@ -1078,4 +1078,35 @@ object JapaneseStrings : AppStrings {
     override val inchatAccountXmppJidFormat = "JID: %1\$s"
     override val inchatAccountXmppNotConnected = "未接続"
     override val inchatAccountXmppStatusFormat = "XMPP 接続状態: %1\$s"
+    override val searchBookmarksPlaceholder = "ブックマークを検索..."
+    override val noBookmarksMatchSearch = "一致するブックマークがありません。"
+    override val addBookmarkMenu = "ブックマークを追加"
+    override val joinRoomMenu = "ルームに参加"
+    override val addBookmarkDialogTitle = "ブックマークを追加"
+    override val bookmarkRoomJidLabel = "ルーム JID"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "その他のオプション"
+    override val privacyPolicyLabel = "プライバシーポリシー"
+    override val privacyPolicyContent = "プライバシーポリシー\n\n" +
+        "InChat は、ほぼすべての XMPP サーバーに接続できる XMPP クライアントです。このアプリが自動的に開発者へデータをアップロードすることは一切ありません。唯一の例外はアプリがクラッシュした後に収集されるデータですが、送信する前に確認を求められます。このデータはユーザー自身の XMPP アカウント経由で送信され、同意なしに自動送信されることはありません。InChat およびその開発者は、アプリを通じてユーザーが送信するデータを管理することはありません。ただし、以下のデータはご自身の XMPP プロバイダーにアップロードされる場合があります:\n\n" +
+        "XMPP プロバイダーおよび連絡先のサーバーにアップロードされるデータ\n\n" +
+        "- アプリを通じて共有するテキストメッセージ、画像、その他のファイルを含むすべてのメッセージ\n" +
+        "- アバター / プロフィール写真\n" +
+        "- ステータスメッセージ\n" +
+        "- OMEMO/OpenPGP 暗号化用の公開鍵\n\n" +
+        "InChat Server に送信されるデータ\n" +
+        "- フィードメニューでは探索データが記録されます（メディアを除く。メディアは各自が利用するサーバーから直接処理されます）\n\n" +
+        "モバイル端末に保存されるデータ\n" +
+        "- InChat は、暗号化およびパスワード保護されたバックアップを内部ストレージの /Downloads/inchat_backup_xxxxxx.enc ディレクトリに保存できます（ディレクトリは選択した名前によって異なる場合があります）\n\n" +
+        "アップロードされないデータ\n" +
+        "- 位置情報は、ご自身で共有しない限り自動的にアップロードされることはありません。\n" +
+        "- 連絡先が自動的にアップロードされることは一切ありません。InChat は一致する XMPP 連絡先のプロフィール写真と名前をローカルで表示するためにのみ、連絡先の読み取り権限を要求します。ご自身でリクエストしない限り、連絡先がどこかに公開されることはありません。"
+    override val termsOfUseLabel = "利用規約"
+    override val termsOfUseContent = "利用規約\n\n" +
+        "誤りがある場合、および/または法律、裁判所命令、または同様の法的命令に基づき、無効と宣言された部分を除き、以下の利用規約のすべての条項が引き続き有効となります。\n\n" +
+        "InChat アプリのご利用について\n\n" +
+        "- InChat アプリをダウンロードすることにより、本利用規約に同意したものとみなされます。\n" +
+        "- 本アプリは無料であり、無償で複製、改変、および第三者へ配布することができます（ライセンスのセクションもご参照ください）。\n" +
+        "- 本アプリの利用はユーザー自身の責任で行ってください。不具合や破損したコードを見つけるためにソースコードを可能な限り確認していますが、エラーを 100% 排除することはできません。本アプリによって生じた損害および/またはデータ損失について、当社は責任を負いません。\n" +
+        "- 免責事項が適用できない場合、重過失および故意による場合にのみ責任を負います。"
 }

@@ -253,4 +253,21 @@
     <string name="inchat_account_xmpp_jid">JID: %1$s</string>
     <string name="inchat_account_xmpp_not_connected">Not connected</string>
     <string name="inchat_account_xmpp_status">XMPP connection status: %1$s</string>
+
+    <!-- Bookmarks -->
+    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_search_placeholder">Search bookmarks…</string>
+    <string name="bookmark_no_match_search">No bookmarks match your search.</string>
+    <string name="bookmark_menu_add">Add Bookmark</string>
+    <string name="bookmark_menu_join_room">Join Room</string>
+    <string name="bookmark_add_dialog_title">Add Bookmark</string>
+    <string name="bookmark_room_jid_label">Room JID</string>
+    <string name="bookmark_room_jid_placeholder">room@conference.server.com</string>
+    <string name="bookmark_more_options_cd">More options</string>
+
+    <!-- About: Privacy Policy & Terms of Use -->
+    <string name="about_privacy_policy_label">Privacy Policy</string>
+    <string name="about_privacy_policy_content" formatted="false">PRIVACY POLICY\n\nInChat is an XMPP client that can connect to almost any XMPP server. This application will never upload data to the developer automatically. The only exception is data collected after the app crashes, and you will be asked before sending that information. This data is sent via your own XMPP account, never automatically without your consent. Neither InChat nor its developers have control over the data you send through the app. However, the following data may be uploaded to your XMPP provider:\n\nDATA UPLOADED TO YOUR XMPP PROVIDER AND TO YOUR CONTACTS\' SERVERS\n\n- All messages, including text messages, images, and other files you share through the app\n- Your avatar / profile photo\n- Your status message\n- Your public keys for OMEMO/OpenPGP encryption\n\nDATA SENT TO InChat Server\n- The Feed menu records explore data (excluding media; media is handled directly by the server each of you uses)\n\nDATA STORED ON YOUR MOBILE DEVICE\n- InChat can save backups (encrypted and password-protected) to internal storage in the /Downloads/inchat_backup_xxxxxx.enc directory (the directory may vary depending on the chosen name)\n\nDATA THAT IS NOT UPLOADED\n- Location will not be uploaded automatically unless you choose to share it yourself.\n- Your contacts will never be uploaded automatically. InChat only requests permission to read contacts to display matching XMPP contact profile photos and names locally. Your contacts are never published anywhere unless you request it.</string>
+    <string name="about_terms_of_use_label">Terms of Use</string>
+    <string name="about_terms_of_use_content" formatted="false">TERMS OF USE\n\nIn the event of an error and/or by law, court order, or similar legal order, all parts of the following terms of use remain in effect, except for the part declared invalid.\n\nUsing the InChat application\n\n- By downloading the InChat application, you agree to these Terms of Use.\n- This application is free and may be copied, modified, and distributed to third parties at no cost (see also the license section).\n- Use of this application is at your own risk. We review the source code as carefully as possible to find errors and broken code, but errors cannot be 100% ruled out. We are not responsible for damage and/or data loss caused by the application.\n- Where an exclusion of liability cannot be applied, we are only liable for gross negligence and willful misconduct.</string>
 </resources>

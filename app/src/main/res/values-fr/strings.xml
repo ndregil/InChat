@@ -100,4 +100,21 @@
     <string name="inchat_account_xmpp_jid">JID : %1$s</string>
     <string name="inchat_account_xmpp_not_connected">Non connecté</string>
     <string name="inchat_account_xmpp_status">Statut de connexion XMPP : %1$s</string>
+
+    <!-- Bookmarks -->
+    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_search_placeholder">Rechercher des favoris…</string>
+    <string name="bookmark_no_match_search">Aucun favori ne correspond à votre recherche.</string>
+    <string name="bookmark_menu_add">Ajouter un favori</string>
+    <string name="bookmark_menu_join_room">Rejoindre le salon</string>
+    <string name="bookmark_add_dialog_title">Ajouter un favori</string>
+    <string name="bookmark_room_jid_label">JID du salon</string>
+    <string name="bookmark_room_jid_placeholder">room@conference.server.com</string>
+    <string name="bookmark_more_options_cd">Plus d\'options</string>
+
+    <!-- About: Privacy Policy & Terms of Use -->
+    <string name="about_privacy_policy_label">Politique de confidentialité</string>
+    <string name="about_privacy_policy_content" formatted="false">POLITIQUE DE CONFIDENTIALITÉ\n\nInChat est un client XMPP pouvant se connecter à presque n\'importe quel serveur XMPP. Cette application n\'enverra jamais de données au développeur automatiquement. La seule exception concerne les données collectées après un plantage de l\'application, et votre accord vous sera demandé avant d\'envoyer ces informations. Ces données sont envoyées via votre propre compte XMPP, jamais automatiquement sans votre consentement. Ni InChat ni ses développeurs n\'ont de contrôle sur les données que vous envoyez via l\'application. Toutefois, les données suivantes peuvent être envoyées à votre fournisseur XMPP :\n\nDONNÉES ENVOYÉES À VOTRE FOURNISSEUR XMPP ET AUX SERVEURS DE VOS CONTACTS\n\n- Tous les messages, y compris les messages texte, images et autres fichiers que vous partagez via l\'application\n- Votre avatar / photo de profil\n- Votre message de statut\n- Vos clés publiques pour le chiffrement OMEMO/OpenPGP\n\nDONNÉES ENVOYÉES À InChat Server\n- Le menu Fil (Feed) enregistre les données d\'exploration (hors médias ; les médias sont gérés directement depuis le serveur utilisé par chacun)\n\nDONNÉES STOCKÉES SUR VOTRE APPAREIL MOBILE\n- InChat peut enregistrer des sauvegardes (chiffrées et protégées par mot de passe) dans le stockage interne dans le répertoire /Downloads/inchat_backup_xxxxxx.enc (le répertoire peut varier selon le nom choisi)\n\nDONNÉES NON ENVOYÉES\n- La position ne sera pas envoyée automatiquement sauf si vous la partagez vous-même.\n- Vos contacts ne seront jamais envoyés automatiquement. InChat demande uniquement l\'autorisation de lire les contacts afin d\'afficher localement les photos de profil et noms de contacts XMPP correspondants. Vos contacts ne sont jamais publiés où que ce soit, sauf à votre demande.</string>
+    <string name="about_terms_of_use_label">Conditions d\'utilisation</string>
+    <string name="about_terms_of_use_content" formatted="false">CONDITIONS D\'UTILISATION\n\nEn cas d\'erreur et/ou en vertu de la loi, d\'une décision de justice ou d\'une injonction légale similaire, toutes les parties des présentes conditions d\'utilisation restent en vigueur, à l\'exception de la partie déclarée invalide.\n\nUtilisation de l\'application InChat\n\n- En téléchargeant l\'application InChat, vous acceptez les présentes Conditions d\'utilisation.\n- Cette application est gratuite et peut être copiée, modifiée et distribuée à des tiers sans frais (voir également la section licence).\n- L\'utilisation de cette application se fait à vos propres risques. Nous vérifions le code source au mieux afin de détecter les erreurs et le code défectueux, mais les erreurs ne peuvent pas être exclues à 100 %. Nous ne sommes pas responsables des dommages et/ou pertes de données causés par l\'application.\n- Lorsqu\'une exclusion de responsabilité ne peut s\'appliquer, nous ne sommes responsables qu\'en cas de négligence grave et de faute intentionnelle.</string>
 </resources>

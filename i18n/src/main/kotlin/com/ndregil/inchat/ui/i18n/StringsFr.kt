@@ -1078,4 +1078,35 @@ object FrenchStrings : AppStrings {
     override val inchatAccountXmppJidFormat = "JID : %1\$s"
     override val inchatAccountXmppNotConnected = "Non connecté"
     override val inchatAccountXmppStatusFormat = "Statut de connexion XMPP : %1\$s"
+    override val searchBookmarksPlaceholder = "Rechercher des favoris..."
+    override val noBookmarksMatchSearch = "Aucun favori ne correspond à votre recherche."
+    override val addBookmarkMenu = "Ajouter un favori"
+    override val joinRoomMenu = "Rejoindre le salon"
+    override val addBookmarkDialogTitle = "Ajouter un favori"
+    override val bookmarkRoomJidLabel = "JID du salon"
+    override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
+    override val bookmarkMoreOptionsDesc = "Plus d'options"
+    override val privacyPolicyLabel = "Politique de confidentialité"
+    override val privacyPolicyContent = "POLITIQUE DE CONFIDENTIALITÉ\n\n" +
+        "InChat est un client XMPP pouvant se connecter à presque n'importe quel serveur XMPP. Cette application n'enverra jamais de données au développeur automatiquement. La seule exception concerne les données collectées après un plantage de l'application, et votre accord vous sera demandé avant d'envoyer ces informations. Ces données sont envoyées via votre propre compte XMPP, jamais automatiquement sans votre consentement. Ni InChat ni ses développeurs n'ont de contrôle sur les données que vous envoyez via l'application. Toutefois, les données suivantes peuvent être envoyées à votre fournisseur XMPP :\n\n" +
+        "DONNÉES ENVOYÉES À VOTRE FOURNISSEUR XMPP ET AUX SERVEURS DE VOS CONTACTS\n\n" +
+        "- Tous les messages, y compris les messages texte, images et autres fichiers que vous partagez via l'application\n" +
+        "- Votre avatar / photo de profil\n" +
+        "- Votre message de statut\n" +
+        "- Vos clés publiques pour le chiffrement OMEMO/OpenPGP\n\n" +
+        "DONNÉES ENVOYÉES À InChat Server\n" +
+        "- Le menu Fil (Feed) enregistre les données d'exploration (hors médias ; les médias sont gérés directement depuis le serveur utilisé par chacun)\n\n" +
+        "DONNÉES STOCKÉES SUR VOTRE APPAREIL MOBILE\n" +
+        "- InChat peut enregistrer des sauvegardes (chiffrées et protégées par mot de passe) dans le stockage interne dans le répertoire /Downloads/inchat_backup_xxxxxx.enc (le répertoire peut varier selon le nom choisi)\n\n" +
+        "DONNÉES NON ENVOYÉES\n" +
+        "- La position ne sera pas envoyée automatiquement sauf si vous la partagez vous-même.\n" +
+        "- Vos contacts ne seront jamais envoyés automatiquement. InChat demande uniquement l'autorisation de lire les contacts afin d'afficher localement les photos de profil et noms de contacts XMPP correspondants. Vos contacts ne sont jamais publiés où que ce soit, sauf à votre demande."
+    override val termsOfUseLabel = "Conditions d'utilisation"
+    override val termsOfUseContent = "CONDITIONS D'UTILISATION\n\n" +
+        "En cas d'erreur et/ou en vertu de la loi, d'une décision de justice ou d'une injonction légale similaire, toutes les parties des présentes conditions d'utilisation restent en vigueur, à l'exception de la partie déclarée invalide.\n\n" +
+        "Utilisation de l'application InChat\n\n" +
+        "- En téléchargeant l'application InChat, vous acceptez les présentes Conditions d'utilisation.\n" +
+        "- Cette application est gratuite et peut être copiée, modifiée et distribuée à des tiers sans frais (voir également la section licence).\n" +
+        "- L'utilisation de cette application se fait à vos propres risques. Nous vérifions le code source au mieux afin de détecter les erreurs et le code défectueux, mais les erreurs ne peuvent pas être exclues à 100 %. Nous ne sommes pas responsables des dommages et/ou pertes de données causés par l'application.\n" +
+        "- Lorsqu'une exclusion de responsabilité ne peut s'appliquer, nous ne sommes responsables qu'en cas de négligence grave et de faute intentionnelle."
 }

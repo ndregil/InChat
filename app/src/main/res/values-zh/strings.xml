@@ -100,4 +100,21 @@
     <string name="inchat_account_xmpp_jid">JID：%1$s</string>
     <string name="inchat_account_xmpp_not_connected">未连接</string>
     <string name="inchat_account_xmpp_status">XMPP 连接状态：%1$s</string>
+
+    <!-- Bookmarks -->
+    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_search_placeholder">搜索书签…</string>
+    <string name="bookmark_no_match_search">没有匹配的书签。</string>
+    <string name="bookmark_menu_add">添加书签</string>
+    <string name="bookmark_menu_join_room">加入聊天室</string>
+    <string name="bookmark_add_dialog_title">添加书签</string>
+    <string name="bookmark_room_jid_label">聊天室 JID</string>
+    <string name="bookmark_room_jid_placeholder">room@conference.server.com</string>
+    <string name="bookmark_more_options_cd">更多选项</string>
+
+    <!-- About: Privacy Policy & Terms of Use -->
+    <string name="about_privacy_policy_label">隐私政策</string>
+    <string name="about_privacy_policy_content" formatted="false">隐私政策\n\nInChat 是一个几乎可以连接到任何 XMPP 服务器的 XMPP 客户端。本应用绝不会自动向开发者上传数据。唯一的例外是应用崩溃后收集的数据，但发送这些信息前会征求您的同意。该数据通过您自己的 XMPP 账号发送，绝不会在未经您同意的情况下自动发送。InChat 及其开发者均无法控制您通过应用发送的数据。不过，以下数据可能会上传至您的 XMPP 服务提供商：\n\n上传至您的 XMPP 服务提供商及您联系人服务器的数据\n\n- 所有消息，包括您通过应用分享的文本消息、图片及其他文件\n- 您的头像 / 个人资料照片\n- 您的状态消息\n- 用于 OMEMO/OpenPGP 加密的公钥\n\n发送至 InChat Server 的数据\n- 动态菜单会记录探索数据（不包括媒体文件；媒体文件由您各自使用的服务器直接处理）\n\n保存在您移动设备上的数据\n- InChat 可以将备份（经过加密并受密码保护）保存至内部存储的 /Downloads/inchat_backup_xxxxxx.enc 目录中（目录可能会因所选名称而有所不同）\n\n不会上传的数据\n- 除非您主动分享，否则位置信息不会自动上传。\n- 您的联系人绝不会自动上传。InChat 仅请求读取联系人的权限，以便在本地显示匹配的 XMPP 联系人头像和名称。除非您主动请求，否则您的联系人绝不会发布到任何地方。</string>
+    <string name="about_terms_of_use_label">使用条款</string>
+    <string name="about_terms_of_use_content" formatted="false">使用条款\n\n如发生错误及/或根据法律、法院命令或类似法律命令，除被宣布无效的部分外，以下使用条款的所有部分仍然有效。\n\n使用 InChat 应用\n\n- 下载 InChat 应用即表示您同意本使用条款。\n- 本应用免费提供，可免费复制、修改并分发给第三方（另请参阅许可证部分）。\n- 使用本应用风险由您自行承担。我们会尽最大努力检查源代码以发现错误和损坏的代码，但无法 100% 排除错误。对于本应用造成的损害及/或数据丢失，我们不承担责任。\n- 在无法适用免责条款的情况下，我们仅对重大过失和故意行为承担责任。</string>
 </resources>

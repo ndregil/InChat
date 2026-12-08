@@ -36,6 +36,9 @@ import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,14 +94,12 @@ fun RoomConfigurationDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 680.dp),
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        title = {
-            Column {
+    if (isNicknameOnly) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -108,7 +109,7 @@ fun RoomConfigurationDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (activeTab == 0) Icons.Default.AdminPanelSettings else Icons.Default.Gavel,
+                            imageVector = Icons.Default.Badge,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary
                         )
@@ -116,7 +117,7 @@ fun RoomConfigurationDialog(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = if (isNicknameOnly) strings.changeNicknameTitle else if (isPersonalOnly) strings.changeNicknameNotifTitle else if (activeTab == 0) strings.mucConfigTitle else strings.adminModerationTitle,
+                            text = strings.changeNicknameTitle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -127,42 +128,14 @@ fun RoomConfigurationDialog(
                         )
                     }
                 }
-                
-                if (!isPersonalOnly && !isNicknameOnly) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    
-                    TabRow(
-                        selectedTabIndex = activeTab,
-                        containerColor = Color.Transparent,
-                        divider = {}
-                    ) {
-                        Tab(
-                            selected = activeTab == 0,
-                            onClick = { activeTab = 0 },
-                            text = { Text(strings.settingsTabLabel, fontSize = 13.sp) },
-                            icon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                        )
-                        Tab(
-                            selected = activeTab == 1,
-                            onClick = { activeTab = 1 },
-                            text = { Text(strings.tabModeration, fontSize = 13.sp) },
-                            icon = { Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                        )
-                    }
-                }
-                
-                Spacer(modifier = Modifier.height(8.dp))
-                HorizontalDivider()
-            }
-        },
-        text = {
-            if (isPersonalOnly || activeTab == 0) {
+            },
+            text = {
                 RoomConfigurationContent(
                     initialInfo = initialInfo,
                     initialNotificationMode = initialNotificationMode,
                     isLoading = isLoading,
                     isPersonalOnly = isPersonalOnly,
-                    isNicknameOnly = isNicknameOnly,
+                    isNicknameOnly = true,
                     myRole = myRole,
                     myAffiliation = myAffiliation,
                     onSaveConfig = onSaveConfig,
@@ -171,45 +144,163 @@ fun RoomConfigurationDialog(
                     onUpdateRoomAvatar = onUpdateRoomAvatar,
                     roomAvatar = roomAvatar
                 )
-            } else {
-                val hasModerationAccess = myRole == OccupantRole.OWNER || myRole == OccupantRole.ADMIN ||
-                        myAffiliation == OccupantAffiliation.OWNER || myAffiliation == OccupantAffiliation.ADMIN
-                if (hasModerationAccess) {
-                    ModerationTabContent(
-                        owners = ownersList,
-                        admins = adminsList,
-                        members = membersList,
-                        outcasts = outcastsList,
-                        isLoading = isLoadingAffiliations,
-                        isOwnerOrAdmin = hasModerationAccess,
-                        onGrantOwnership = onGrantOwnership,
-                        onGrantAdmin = onGrantAdmin,
-                        onGrantMembership = onGrantMembership,
-                        onBanUser = onBanUser,
-                        onRevokeAffiliation = onRevokeAffiliation
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Lock, null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error)
-                            Spacer(Modifier.height(12.dp))
-                            Text(strings.restrictedAccessTitle, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                            Text(strings.ownerOnlyFeatureNotice, textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("dismiss_room_config_dialog")
+                ) {
+                    Text(strings.close)
+                }
+            }
+        )
+    } else {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    topBar = {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            TopAppBar(
+                                navigationIcon = {
+                                    IconButton(
+                                        onClick = onDismiss,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("dismiss_room_config_dialog")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = strings.close
+                                        )
+                                    }
+                                },
+                                title = {
+                                    Column {
+                                        Text(
+                                            text = if (isPersonalOnly) strings.changeNicknameNotifTitle else if (activeTab == 0) strings.mucConfigTitle else strings.adminModerationTitle,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = roomJid,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                actions = {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 12.dp)
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (activeTab == 0) Icons.Default.AdminPanelSettings else Icons.Default.Gavel,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            )
+
+                            if (!isPersonalOnly) {
+                                TabRow(
+                                    selectedTabIndex = activeTab,
+                                    containerColor = MaterialTheme.colorScheme.surface
+                                ) {
+                                    Tab(
+                                        selected = activeTab == 0,
+                                        onClick = { activeTab = 0 },
+                                        text = { Text(strings.settingsTabLabel, fontSize = 13.sp) },
+                                        icon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    )
+                                    Tab(
+                                        selected = activeTab == 1,
+                                        onClick = { activeTab = 1 },
+                                        text = { Text(strings.tabModeration, fontSize = 13.sp) },
+                                        icon = { Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    )
+                                }
+                            } else {
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        if (isPersonalOnly || activeTab == 0) {
+                            RoomConfigurationContent(
+                                initialInfo = initialInfo,
+                                initialNotificationMode = initialNotificationMode,
+                                isLoading = isLoading,
+                                isPersonalOnly = isPersonalOnly,
+                                isNicknameOnly = false,
+                                myRole = myRole,
+                                myAffiliation = myAffiliation,
+                                onSaveConfig = onSaveConfig,
+                                onUpdateNickname = onUpdateNickname,
+                                onUpdateTopic = onUpdateTopic,
+                                onUpdateRoomAvatar = onUpdateRoomAvatar,
+                                roomAvatar = roomAvatar
+                            )
+                        } else {
+                            val hasModerationAccess = myRole == OccupantRole.OWNER || myRole == OccupantRole.ADMIN ||
+                                    myAffiliation == OccupantAffiliation.OWNER || myAffiliation == OccupantAffiliation.ADMIN
+                            if (hasModerationAccess) {
+                                ModerationTabContent(
+                                    owners = ownersList,
+                                    admins = adminsList,
+                                    members = membersList,
+                                    outcasts = outcastsList,
+                                    isLoading = isLoadingAffiliations,
+                                    isOwnerOrAdmin = hasModerationAccess,
+                                    onGrantOwnership = onGrantOwnership,
+                                    onGrantAdmin = onGrantAdmin,
+                                    onGrantMembership = onGrantMembership,
+                                    onBanUser = onBanUser,
+                                    onRevokeAffiliation = onRevokeAffiliation
+                                )
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(Icons.Default.Lock, null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error)
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(strings.restrictedAccessTitle, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                        Text(strings.ownerOnlyFeatureNotice, textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("dismiss_room_config_dialog")
-            ) {
-                Text(strings.close)
-            }
         }
-    )
+    }
 }
 
 @Composable

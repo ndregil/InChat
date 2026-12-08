@@ -37,11 +37,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -49,16 +46,12 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,7 +107,6 @@ import com.ndregil.inchat.data.model.RosterContact
 import com.ndregil.inchat.data.model.ThemePreferences
 import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.data.model.XmppAccount
-import com.ndregil.inchat.data.model.XmppRoom
 import com.ndregil.inchat.ui.XmppViewModel
 import com.ndregil.inchat.ui.components.AttachmentSendDialog
 import com.ndregil.inchat.ui.components.ClientCapsBadge
@@ -148,7 +140,6 @@ private fun parseHexColorOrDefault(hex: String, fallback: Color): Color {
 fun RosterContactsScreen(
     viewModel: XmppViewModel,
     onStartDirectChat: ((jid: String, name: String) -> Unit)? = null,
-    onRoomClick: ((String) -> Unit)? = null,
     themePrefs: ThemePreferences = ThemePreferences(),
     onOpenDrawer: (() -> Unit)? = null,
     initialSubTab: Int = 1,
@@ -157,21 +148,18 @@ fun RosterContactsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val strings = LocalAppStrings.current
-    val pagerState = rememberPagerState(initialPage = initialSubTab.coerceIn(0, 2)) { 3 }
+    val pagerState = rememberPagerState(initialPage = initialSubTab.coerceIn(0, 1)) { 2 }
     LaunchedEffect(subTabRequestToken) {
-        if (subTabRequestToken > 0) pagerState.animateScrollToPage(initialSubTab.coerceIn(0, 2))
+        if (subTabRequestToken > 0) pagerState.animateScrollToPage(initialSubTab.coerceIn(0, 1))
     }
     val selectedSubTab = pagerState.currentPage
     val contacts by viewModel.rosterContacts.collectAsStateWithLifecycle()
     val isRosterLoading by viewModel.isRosterLoading.collectAsStateWithLifecycle()
     val isAddingContact by viewModel.isAddingContact.collectAsStateWithLifecycle()
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
-    val avatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
     val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
     val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
-    val savedRooms by viewModel.savedRooms.collectAsStateWithLifecycle()
-    val isSyncingBookmarks by viewModel.isSyncingBookmarks.collectAsStateWithLifecycle()
     val stories by viewModel.stories.collectAsStateWithLifecycle()
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val storyPublishError by viewModel.storyPublishError.collectAsStateWithLifecycle()
@@ -329,8 +317,7 @@ fun RosterContactsScreen(
                             Text(
                                 text = when (selectedSubTab) {
                                     0 -> strings.storiesTab
-                                    1 -> strings.contactsTab
-                                    else -> strings.groupsTab
+                                    else -> strings.contactsTab
                                 },
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleMedium,
@@ -401,29 +388,6 @@ fun RosterContactsScreen(
                                     }
                                 }
                             }
-                            2 -> {
-                                IconButton(
-                                    onClick = { viewModel.syncBookmarks() },
-                                    enabled = !isSyncingBookmarks,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .testTag("btn_sync_bookmarks_roster")
-                                ) {
-                                    if (isSyncingBookmarks) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(19.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Refresh,
-                                            contentDescription = strings.syncBookmarks,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 )
@@ -464,12 +428,6 @@ fun RosterContactsScreen(
                         modifier = Modifier.height(38.dp),
                         text = { Text(strings.contactsTab) }
                     )
-                    Tab(
-                        selected = selectedSubTab == 2,
-                        onClick = { scope.launch { pagerState.animateScrollToPage(2) } },
-                        modifier = Modifier.height(38.dp),
-                        text = { Text(strings.groupsTab) }
-                    )
                 }
             }
         },
@@ -491,22 +449,13 @@ fun RosterContactsScreen(
                         Icon(imageVector = Icons.Default.PersonAdd, contentDescription = strings.addContact)
                     }
                 }
-                2 -> {
-                    FloatingActionButton(
-                        onClick = { viewModel.isJoinCreateDialogOpen.value = true },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.testTag("add_room_fab_roster")
-                    ) {
-                        Icon(imageVector = Icons.Default.GroupAdd, contentDescription = strings.joinOrCreateRoom)
-                    }
-                }
             }
         }
     ) { paddingValues ->
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = false,
             beyondViewportPageCount = 1
         ) { page ->
             when (page) {
@@ -691,20 +640,6 @@ fun RosterContactsScreen(
                             }
                         }
                     }
-                }
-                2 -> {
-                    // Grup Chat (Room Favorit) Tab Content
-                    SavedRoomsInternalContent(
-                        savedRooms = savedRooms,
-                        onSelectRoom = { jid -> onRoomClick?.invoke(jid) },
-                        onRemoveBookmark = { jid -> viewModel.removeSavedRoom(jid) },
-                        avatarRevision = avatarRevision,
-                        getRoomAvatar = { jid -> viewModel.getRoomAvatar(jid) },
-                        onUpdateRoomColor = { jid, color -> viewModel.updateRoomColor(jid, color) },
-                        onToggleAutoJoin = { jid, autoJoin -> viewModel.updateRoomAutoJoin(jid, autoJoin) },
-                        themePrefs = themePrefs,
-                        paddingValues = paddingValues
-                    )
                 }
             }
         }
@@ -1763,463 +1698,6 @@ fun UserPresenceControlCard(
                         fontSize = 11.sp,
                         color = OnlineGreen,
                         fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-    }
-}
-
-
-@Composable
-fun SavedRoomsInternalContent(
-    savedRooms: List<XmppRoom>,
-    onSelectRoom: (String) -> Unit,
-    onRemoveBookmark: (String) -> Unit,
-    avatarRevision: Int = 0,
-    getRoomAvatar: ((String) -> ByteArray?)? = null,
-    onUpdateRoomColor: ((String, String) -> Unit)? = null,
-    onToggleAutoJoin: ((String, Boolean) -> Unit)? = null,
-    themePrefs: ThemePreferences = ThemePreferences(),
-    paddingValues: PaddingValues = PaddingValues(0.dp)
-) {
-    val strings = LocalAppStrings.current
-    var searchQuery by remember { mutableStateOf("") }
-    var roomToColorPick by remember { mutableStateOf<XmppRoom?>(null) }
-    var roomToDelete by remember { mutableStateOf<XmppRoom?>(null) }
-
-    val filteredRooms = remember(savedRooms, searchQuery) {
-        if (searchQuery.isBlank()) savedRooms
-        else savedRooms.filter {
-            it.name.contains(searchQuery, ignoreCase = true) ||
-            it.topic.contains(searchQuery, ignoreCase = true) ||
-            it.jid.contains(searchQuery, ignoreCase = true)
-        }
-    }
-
-    // Color picker dialog
-    if (roomToColorPick != null && onUpdateRoomColor != null) {
-        val targetRoom = roomToColorPick!!
-        var showHsvColorPicker by remember(targetRoom.jid) { mutableStateOf(false) }
-        val isPresetRoomColor = ROOM_PRESET_COLORS.any { it.first.equals(targetRoom.colorHex, ignoreCase = true) }
-        val currentRoomColor = remember(targetRoom.colorHex) {
-            parseHexColorOrDefault(targetRoom.colorHex, Color(0xFF6366F1))
-        }
-        AlertDialog(
-            onDismissRequest = { roomToColorPick = null },
-            icon = {
-                Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            },
-            title = {
-                Text(
-                    text = strings.pickRoomColorTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "${targetRoom.name.substringBefore("@")}: ${strings.pickRoomColorDesc}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    ) {
-                        items(ROOM_PRESET_COLORS, key = { it.first }) { (hex, name) ->
-                            val isSelected = targetRoom.colorHex.equals(hex, ignoreCase = true)
-                            val colorObj = remember(hex) { parseHexColorOrDefault(hex, Color.Gray) }
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(colorObj)
-                                    .border(
-                                        width = if (isSelected) 3.dp else 1.dp,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        onUpdateRoomColor(targetRoom.jid, hex)
-                                        roomToColorPick = null
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = name,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    com.ndregil.inchat.ui.components.ColorPickerOptionCard(
-                        isCustomSelected = !isPresetRoomColor,
-                        selectedColor = currentRoomColor,
-                        selectedHex = targetRoom.colorHex,
-                        onClick = { showHsvColorPicker = true },
-                        modifier = Modifier.testTag("room_color_picker_option")
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { roomToColorPick = null }) {
-                    Text(strings.close)
-                }
-            }
-        )
-
-        if (showHsvColorPicker) {
-            com.ndregil.inchat.ui.components.HsvColorPickerDialog(
-                initialColor = currentRoomColor,
-                onDismiss = { showHsvColorPicker = false },
-                onColorSelected = { hexColor ->
-                    showHsvColorPicker = false
-                    onUpdateRoomColor(targetRoom.jid, hexColor)
-                    roomToColorPick = null
-                }
-            )
-        }
-    }
-
-    // Delete bookmark confirmation dialog
-    if (roomToDelete != null) {
-        val delRoom = roomToDelete!!
-        AlertDialog(
-            onDismissRequest = { roomToDelete = null },
-            icon = {
-                Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-            },
-            title = { Text(strings.removeBookmarkTitle) },
-            text = {
-                Text("${delRoom.name} (${delRoom.jid})\n\n${strings.removeBookmarkConfirm}")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRemoveBookmark(delRoom.jid)
-                        roomToDelete = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text(strings.delete)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { roomToDelete = null }) {
-                    Text(strings.cancel)
-                }
-            }
-        )
-    }
-
-    Column(modifier = Modifier.padding(paddingValues).fillMaxSize()) {
-        // Search Bar
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("search_saved_rooms_roster"),
-            placeholder = { Text(strings.searchFavorites) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-                {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Default.Clear, contentDescription = strings.clearSearch)
-                    }
-                }
-            } else null,
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp)
-        )
-
-        if (filteredRooms.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = if (searchQuery.isEmpty()) Icons.Default.Bookmark else Icons.Default.SearchOff,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = if (searchQuery.isEmpty()) strings.noBookmarksYet else strings.notFound,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (searchQuery.isEmpty())
-                            strings.noBookmarksDesc
-                        else strings.noMatchingRoomDesc,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp, top = 8.dp)
-            ) {
-                items(filteredRooms, key = { it.jid }) { room ->
-                    val avatarBytes = remember(room.jid, avatarRevision) {
-                        getRoomAvatar?.invoke(room.jid)
-                    }
-                    SavedRoomItem(
-                        room = room,
-                        roomAvatar = avatarBytes,
-                        onClick = { onSelectRoom(room.jid) },
-                        onRemove = { roomToDelete = room },
-                        onChangeColorClick = { roomToColorPick = room },
-                        onToggleAutoJoin = onToggleAutoJoin?.let { fn -> { fn(room.jid, !room.isAutoJoin) } },
-                        themePrefs = themePrefs
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun SavedRoomItem(
-    room: XmppRoom,
-    roomAvatar: ByteArray? = null,
-    onClick: () -> Unit,
-    onRemove: () -> Unit,
-    onChangeColorClick: () -> Unit,
-    onToggleAutoJoin: (() -> Unit)? = null,
-    themePrefs: ThemePreferences = LocalThemePreferences.current
-) {
-    val strings = LocalAppStrings.current
-    val defaultPrimary = MaterialTheme.colorScheme.primary
-    val defaultOnSurface = MaterialTheme.colorScheme.onSurface
-
-    val roomColor = remember(room.colorHex, defaultPrimary) {
-        parseHexColorOrDefault(room.colorHex, defaultPrimary)
-    }
-    val titleTextColor = remember(themePrefs.isCustomThemeEnabled, themePrefs.contactColorHex, defaultOnSurface) {
-        if (themePrefs.isCustomThemeEnabled) {
-            parseHexColorOrDefault(themePrefs.contactColorHex, defaultOnSurface)
-        } else {
-            defaultOnSurface
-        }
-    }
-
-    val cleanTitle = remember(room.name, room.jid) {
-        if (room.name.isNotBlank() && !room.name.contains("@")) {
-            room.name
-        } else {
-            val local = room.jid.substringBefore("@")
-            if (local.isNotBlank()) "# $local" else room.jid
-        }
-    }
-
-    val avatarImageBitmap = remember(roomAvatar) {
-        if (roomAvatar != null && roomAvatar.isNotEmpty()) {
-            runCatching {
-                BitmapFactory.decodeByteArray(roomAvatar, 0, roomAvatar.size)?.asImageBitmap()
-            }.getOrNull()
-        } else null
-    }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("saved_room_${room.jid}")
-            .clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-        ),
-        border = BorderStroke(1.5.dp, roomColor.copy(alpha = 0.5f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Room Avatar with accent glow / border
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(roomColor.copy(alpha = 0.16f))
-                        .border(2.dp, roomColor, CircleShape)
-                        .clickable { onChangeColorClick() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (avatarImageBitmap != null) {
-                        Image(
-                            bitmap = avatarImageBitmap,
-                            contentDescription = "Avatar $cleanTitle",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(CircleShape),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Text(
-                            text = cleanTitle.trimStart('#', ' ').take(2).uppercase(Locale.getDefault()),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = roomColor
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = cleanTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontSize = themePrefs.contactFontSizeSp.sp,
-                            lineHeight = (themePrefs.contactFontSizeSp * 1.3f).sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                            color = titleTextColor
-                        )
-                        // Group chat badge
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = roomColor.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = "MUC",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = roomColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Text(
-                        text = room.jid,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontSize = (themePrefs.contactFontSizeSp - 2f).coerceAtLeast(10f).sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    if (room.topic.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = room.topic,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontStyle = FontStyle.Italic
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.1f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = strings.removeBookmark,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Auto-Join Pill Button
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (room.isAutoJoin) roomColor.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        if (room.isAutoJoin) roomColor.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                    ),
-                    modifier = Modifier.clickable { onToggleAutoJoin?.invoke() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (room.isAutoJoin) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (room.isAutoJoin) roomColor else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (room.isAutoJoin) strings.autoJoinActive else strings.autoJoinInactive,
-                            fontSize = 12.sp,
-                            fontWeight = if (room.isAutoJoin) FontWeight.Bold else FontWeight.Medium,
-                            color = if (room.isAutoJoin) roomColor else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // Change Theme Color Button
-                OutlinedButton(
-                    onClick = onChangeColorClick,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, roomColor.copy(alpha = 0.5f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Palette,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = roomColor
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = strings.roomColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }

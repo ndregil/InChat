@@ -452,6 +452,15 @@ class XmppRepository(
             }
         }
         connectionService.start()
+        scope.launch(Dispatchers.IO) {
+            try {
+                if (!smackConnectionManager.isConnected()) {
+                    database.roomDao().resetGroupJoined()
+                }
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Failed resetting stale group joined on init: ${e.message}")
+            }
+        }
         smackConnectionManager.onBeforeConnectPrepared = { conn ->
             omemoEncryptionManager.prepareForConnection(conn)
         }
@@ -1550,6 +1559,9 @@ class XmppRepository(
         } catch (e: Exception) {
             // Handled gracefully
         }
+        try {
+            database.roomDao().resetGroupJoined()
+        } catch (_: Exception) {}
         _currentAccount.value = XmppAccount()
     }
 
@@ -2504,7 +2516,7 @@ class XmppRepository(
                     unreadCount = 0,
                     lastMessageText = "",
                     lastMessageTime = finalMsg.timestamp,
-                    isJoined = isGroup,
+                    isJoined = if (isGroup) smackMucManager.isRoomJoined(finalMsg.roomJid) else true,
                     isBookmarked = false,
                     myRole = if (isGroup) OccupantRole.PARTICIPANT else OccupantRole.NONE,
                     myAffiliation = if (isGroup) OccupantAffiliation.MEMBER else OccupantAffiliation.NONE,
@@ -2578,8 +2590,19 @@ class XmppRepository(
             val isPresenceEvent = isPresenceEventType(finalMsg.messageType)
             val isNonMessageEvent = isNonMessageEventType(finalMsg.messageType)
 
-            // Only count real messages toward unread badge count (never user presence or system events)
-            val unreadIncrement = if (finalMsg.isMine || finalMsg.isHistory || isNonMessageEvent) 0 else 1
+            val viewedRoomJid = FcmPushManager.activeRoomJid
+            val isViewingActiveRoom = FcmPushManager.isAppInForeground &&
+                !viewedRoomJid.isNullOrBlank() &&
+                viewedRoomJid.trim().substringBefore("/").equals(
+                    finalMsg.roomJid.trim().substringBefore("/"),
+                    ignoreCase = true
+                )
+
+            // Only count real messages toward unread badge count (never user presence, system events, or actively viewed room)
+            val unreadIncrement = if (finalMsg.isMine || finalMsg.isHistory || isNonMessageEvent || isViewingActiveRoom) 0 else 1
+            if (isViewingActiveRoom && unreadIncrement == 0 && !finalMsg.isMine && !finalMsg.isHistory && !isNonMessageEvent) {
+                FcmPushManager.clearRoomNotificationHistory(context, finalMsg.roomJid)
+            }
 
             // Do not overwrite room list preview with join/leave/status when message presence is disabled
             val shouldUpdateRoomPreview = !(isPresenceEvent && !showRoomPresenceMessages) &&
@@ -4826,7 +4849,7 @@ class XmppRepository(
                                     unreadCount = 0,
                                     lastMessageText = previewText,
                                     lastMessageTime = now,
-                                    isJoined = isGroup,
+                                    isJoined = if (isGroup) smackMucManager.isRoomJoined(cleanJid) else true,
                                     isBookmarked = false,
                                     myRole = if (isGroup) OccupantRole.PARTICIPANT else OccupantRole.MEMBER,
                                     myAffiliation = OccupantAffiliation.MEMBER,

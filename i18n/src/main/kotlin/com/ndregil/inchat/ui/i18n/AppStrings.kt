@@ -1134,6 +1134,18 @@ interface AppStrings {
     val editNickMenu: String get() = "Ganti Nick"
     val editRoomNameDialogTitle: String get() = "Ganti Nama Room"
     val editNicknameDialogTitle: String get() = "Ganti Nickname"
+    val searchBookmarksPlaceholder: String get() = "Search bookmarks..."
+    val noBookmarksMatchSearch: String get() = "No bookmarks match your search."
+    val addBookmarkMenu: String get() = "Add Bookmark"
+    val joinRoomMenu: String get() = "Join Room"
+    val addBookmarkDialogTitle: String get() = "Add Bookmark"
+    val bookmarkRoomJidLabel: String get() = "Room JID"
+    val bookmarkRoomJidPlaceholder: String get() = "room@conference.server.com"
+    val bookmarkMoreOptionsDesc: String get() = "More options"
+    val privacyPolicyLabel: String get() = "Privacy Policy"
+    val privacyPolicyContent: String get() = ""
+    val termsOfUseLabel: String get() = "Terms of Use"
+    val termsOfUseContent: String get() = ""
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

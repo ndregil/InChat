@@ -100,4 +100,21 @@
     <string name="inchat_account_xmpp_jid">JID: %1$s</string>
     <string name="inchat_account_xmpp_not_connected">غير متصل</string>
     <string name="inchat_account_xmpp_status">حالة اتصال XMPP: %1$s</string>
+
+    <!-- Bookmarks -->
+    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_search_placeholder">ابحث في الإشارات المرجعية…</string>
+    <string name="bookmark_no_match_search">لا توجد إشارات مرجعية مطابقة.</string>
+    <string name="bookmark_menu_add">إضافة إشارة مرجعية</string>
+    <string name="bookmark_menu_join_room">الانضمام إلى الغرفة</string>
+    <string name="bookmark_add_dialog_title">إضافة إشارة مرجعية</string>
+    <string name="bookmark_room_jid_label">معرف الغرفة (JID)</string>
+    <string name="bookmark_room_jid_placeholder">room@conference.server.com</string>
+    <string name="bookmark_more_options_cd">المزيد من الخيارات</string>
+
+    <!-- About: Privacy Policy & Terms of Use -->
+    <string name="about_privacy_policy_label">سياسة الخصوصية</string>
+    <string name="about_privacy_policy_content" formatted="false">سياسة الخصوصية\n\nInChat هو عميل XMPP يمكنه الاتصال بأي خادم XMPP تقريباً. لن يقوم هذا التطبيق أبداً برفع البيانات إلى المطور تلقائياً. الاستثناء الوحيد هو البيانات التي يتم جمعها بعد تعطل التطبيق، وسيُطلب منك إرسال تلك المعلومات. يتم إرسال هذه البيانات عبر حساب XMPP الخاص بك، وليس تلقائياً أبداً دون موافقتك. لا يملك InChat ولا مطوروه أي سيطرة على البيانات التي ترسلها عبر التطبيق. ومع ذلك، قد يتم رفع البيانات التالية إلى مزود XMPP الخاص بك:\n\nالبيانات التي يتم رفعها إلى مزود XMPP الخاص بك وإلى خوادم جهات اتصالك\n\n- جميع الرسائل، بما في ذلك الرسائل النصية والصور والملفات الأخرى التي تشاركها عبر التطبيق\n- صورتك الرمزية / صورة الملف الشخصي\n- رسالة حالتك\n- مفاتيحك العامة لتشفير OMEMO/OpenPGP\n\nالبيانات المرسلة إلى خادم InChat\n- تسجل قائمة الخلاصة (Feed) بيانات الاستكشاف (باستثناء الوسائط؛ يتم التعامل مع الوسائط مباشرة عبر الخادم الذي يستخدمه كل منكم)\n\nالبيانات المحفوظة على جهازك المحمول\n- يمكن لـ InChat حفظ نسخ احتياطية (مشفرة ومحمية بكلمة مرور) في التخزين الداخلي في مجلد /Downloads/inchat_backup_xxxxxx.enc (قد يختلف المجلد حسب الاسم المختار)\n\nالبيانات التي لا يتم رفعها\n- لن يتم رفع الموقع تلقائياً إلا إذا قمت بمشاركته بنفسك.\n- لن يتم رفع جهات اتصالك تلقائياً أبداً. يطلب InChat فقط إذن قراءة جهات الاتصال لعرض صور الملف الشخصي وأسماء جهات اتصال XMPP المطابقة محلياً. لا يتم نشر جهات اتصالك في أي مكان أبداً إلا بطلب منك.</string>
+    <string name="about_terms_of_use_label">شروط الاستخدام</string>
+    <string name="about_terms_of_use_content" formatted="false">شروط الاستخدام\n\nفي حالة حدوث خطأ و/أو بموجب القانون أو أمر محكمة أو أمر قانوني مماثل، تظل جميع أجزاء شروط الاستخدام التالية سارية المفعول، باستثناء الجزء الذي أُعلن عدم صلاحيته.\n\nاستخدام تطبيق InChat\n\n- بتنزيل تطبيق InChat، فإنك توافق على شروط الاستخدام هذه.\n- هذا التطبيق مجاني ويمكن نسخه وتعديله وتوزيعه على أطراف ثالثة دون أي تكلفة (راجع أيضاً قسم الترخيص).\n- استخدام هذا التطبيق على مسؤوليتك الخاصة. نحن نفحص الشيفرة المصدرية بأفضل ما يمكن للعثور على الأخطاء والشيفرات المعطلة، ولكن لا يمكن استبعاد الأخطاء بنسبة 100%. نحن غير مسؤولين عن الأضرار و/أو فقدان البيانات الناتج عن التطبيق.\n- عندما لا يمكن تطبيق استبعاد المسؤولية، نكون مسؤولين فقط عن الإهمال الجسيم وسوء السلوك المتعمد.</string>
 </resources>
