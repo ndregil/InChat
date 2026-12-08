@@ -70,7 +70,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -144,8 +151,18 @@ fun PanggilanScreen(
     onPermissionsUpdated: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val windowInfo = LocalWindowInfo.current
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val isVideoCall = call.callType.equals("Video", ignoreCase = true)
+
+    LaunchedEffect(call.callId, call.state, windowInfo.isWindowFocused) {
+        if (windowInfo.isWindowFocused) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     BackHandler {
         when (call.state) {
@@ -297,6 +314,20 @@ fun PanggilanScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(backdropBrush)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        event.changes.forEach { change ->
+                            if (!change.isConsumed &&
+                                (change.changedToDownIgnoreConsumed() || change.changedToUpIgnoreConsumed())
+                            ) {
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         // Real WebRTC Remote Video (or full-screen Local preview while ringing)
         if (showRemoteVideo && remoteVideoTrack != null && eglBaseContext != null) {
@@ -754,6 +785,8 @@ private fun WebRtcVideoSurface(
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             setEnableHardwareScaler(true)
             setZOrderMediaOverlay(isOverlay)
+            isFocusable = false
+            isFocusableInTouchMode = false
             if (cornerRadiusDp > 0f) {
                 val radiusPx = cornerRadiusDp * context.resources.displayMetrics.density
                 outlineProvider = object : ViewOutlineProvider() {

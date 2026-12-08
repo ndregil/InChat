@@ -609,11 +609,31 @@ fun MultiRoomMainScreen(
         if (activeNavIndex != 5) isFeedOverlayOpen = false
     }
     val directChatsList by viewModel.directChats.collectAsStateWithLifecycle()
+    val currentCall by viewModel.currentCall.collectAsStateWithLifecycle()
+    val callFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val callKeyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val hasActiveCall = currentCall != null
+    LaunchedEffect(hasActiveCall) {
+        if (hasActiveCall) {
+            callFocusManager.clearFocus(force = true)
+            callKeyboardController?.hide()
+            showRoomMenu = false
+            showTopicDetailDialog = false
+            selectedOccupantForMenu = null
+            selectedProfileOccupant = null
+            selectedCapsOccupant = null
+            viewModel.isRosterSheetOpen.value = false
+            if (drawerState.isOpen) {
+                drawerState.close()
+            }
+        }
+    }
     val roomUnread = remember(activeGroupRooms) { activeGroupRooms.sumOf { it.unreadCount } }
     val directUnread = remember(directChatsList) { directChatsList.sumOf { it.unreadCount } }
+    Box(modifier = modifier.fillMaxSize()) {
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = true,
+        gesturesEnabled = !hasActiveCall,
         drawerContent = {
             ModalDrawerSheet(
                 modifier = Modifier.width(280.dp)
@@ -837,7 +857,7 @@ fun MultiRoomMainScreen(
         }
     ) {
     Box(
-        modifier = modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize()
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -3715,6 +3735,7 @@ fun MultiRoomMainScreen(
 
     StoryComposerOverlay(viewModel = viewModel)
     PanggilanOverlay(viewModel = viewModel)
+    }
 }
 
 @Composable
