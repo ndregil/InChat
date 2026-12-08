@@ -5618,14 +5618,60 @@ fun ScrollNavigationButtons(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val coroutineScope = rememberCoroutineScope()
-    val showScrollToBottom by remember(listState, totalMessagesCount) {
-        derivedStateOf {
-            totalMessagesCount > 0 && listState.canScrollForward
+    var isDragging by remember(listState) { mutableStateOf(false) }
+    var isManualScrollSession by remember(listState) { mutableStateOf(false) }
+    var showScrollButtons by remember(listState) { mutableStateOf(false) }
+
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is androidx.compose.foundation.interaction.DragInteraction.Start -> {
+                    isDragging = true
+                    isManualScrollSession = true
+                    showScrollButtons = true
+                }
+                is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                is androidx.compose.foundation.interaction.DragInteraction.Cancel -> {
+                    isDragging = false
+                }
+            }
         }
     }
-    val showScrollToTop by remember(listState, totalMessagesCount) {
+
+    LaunchedEffect(listState, isDragging, isManualScrollSession) {
+        if (!isManualScrollSession) {
+            showScrollButtons = false
+            return@LaunchedEffect
+        }
+        if (isDragging) {
+            showScrollButtons = true
+            return@LaunchedEffect
+        }
+        // Keep visible while manual fling momentum finishes
+        if (listState.isScrollInProgress) {
+            androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }
+                .collect { scrolling ->
+                    if (!scrolling) {
+                        kotlinx.coroutines.delay(1800L)
+                        showScrollButtons = false
+                        isManualScrollSession = false
+                    }
+                }
+        } else {
+            kotlinx.coroutines.delay(1800L)
+            showScrollButtons = false
+            isManualScrollSession = false
+        }
+    }
+
+    val showScrollToBottom by remember(listState, totalMessagesCount, showScrollButtons) {
         derivedStateOf {
-            totalMessagesCount > 0 && listState.firstVisibleItemIndex > 2
+            showScrollButtons && totalMessagesCount > 0 && listState.canScrollForward
+        }
+    }
+    val showScrollToTop by remember(listState, totalMessagesCount, showScrollButtons) {
+        derivedStateOf {
+            showScrollButtons && totalMessagesCount > 0 && listState.canScrollBackward
         }
     }
 
@@ -5646,6 +5692,8 @@ fun ScrollNavigationButtons(
                 ) {
                     SmallFloatingActionButton(
                         onClick = {
+                            isManualScrollSession = false
+                            showScrollButtons = false
                             coroutineScope.launch {
                                 listState.animateScrollToItem(0)
                             }
@@ -5673,8 +5721,10 @@ fun ScrollNavigationButtons(
                 ) {
                     FloatingActionButton(
                         onClick = {
+                            isManualScrollSession = false
+                            showScrollButtons = false
                             coroutineScope.launch {
-                                val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(totalMessagesCount)
+                                val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                                 listState.animateScrollToItem(lastIndex)
                             }
                         },
