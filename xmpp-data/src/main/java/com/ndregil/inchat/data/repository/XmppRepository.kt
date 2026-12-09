@@ -2091,7 +2091,8 @@ class XmppRepository(
                                         timestamp = timestamp,
                                         postId = postId,
                                         commentId = commentId,
-                                        openComments = true
+                                        openComments = true,
+                                        feedType = com.ndregil.inchat.data.network.fcm.FeedNotificationType.COMMENT
                                     )
                                 } catch (_: Exception) {}
                             }
@@ -2144,7 +2145,8 @@ class XmppRepository(
                                         timestamp = timestamp,
                                         postId = postId,
                                         commentId = commentId,
-                                        openComments = true
+                                        openComments = true,
+                                        feedType = com.ndregil.inchat.data.network.fcm.FeedNotificationType.COMMENT_LIKE
                                     )
                                 } catch (_: Exception) {}
                             }
@@ -2188,7 +2190,8 @@ class XmppRepository(
                                         bodyText = strings.feedPostLikeNotif,
                                         timestamp = timestamp,
                                         postId = postId,
-                                        openComments = false
+                                        openComments = false,
+                                        feedType = com.ndregil.inchat.data.network.fcm.FeedNotificationType.POST_LIKE
                                     )
                                 } catch (_: Exception) {}
                             }

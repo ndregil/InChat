@@ -1159,6 +1159,22 @@ interface AppStrings {
     val confirmBlockMessage: String get() = "You will no longer receive messages or calls from %1\$s."
     val blockedStatusLabel: String get() = "Blocked"
     val blockedContactsSubtitle: String get() = "Manage blocked contacts list"
+    val feedNotifSettingsTitle: String get() = "Feed Notifications"
+    val feedNotifSettingsDesc: String get() = "Manage alerts for comments, replies, and likes in Feed."
+    val feedNotifEnabledStatus: String get() = "Feed Notifications Enabled"
+    val feedNotifDisabledStatus: String get() = "Feed Notifications Disabled"
+    val feedNotifCommentsTitle: String get() = "Comments & Replies"
+    val feedNotifCommentsDesc: String get() = "Notify when someone comments or replies on your Feed"
+    val feedNotifLikesTitle: String get() = "Post & Comment Likes"
+    val feedNotifLikesDesc: String get() = "Notify when someone likes your post or comment"
+    val feedNotifSystemChannelBtn: String get() = "System Channel Settings (Feed)"
+    val feedNotifGlobalOffHint: String get() = "Enable main notifications above to receive Feed alerts."
+    val testNotifFeedBtn: String get() = "Test Feed"
+    val testNotifFeedSampleBody: String get() = "Commented on your post: Nice update!"
+    val testNotifFeedToast: String get() = "Test Feed notification sent!"
+    val testNotifFeedBlockedToast: String get() = "Feed notifications are currently turned off."
+    val notifChannelActiveLabel: String get() = "Active"
+    val notifChannelPausedLabel: String get() = "Off"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {
