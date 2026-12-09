@@ -114,7 +114,7 @@ fun AppUpdateDialog(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = "v${AppVersionComparator.stripLeadingV(AppBuildInfo.versionName)}",
+                            text = "v${AppVersionComparator.stripLeadingV(AppBuildInfo.resolveVersionName(context))}",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

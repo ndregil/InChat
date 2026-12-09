@@ -455,7 +455,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                 timestamp = timestamp,
                                 postId = postId.takeIf { it.isNotBlank() },
                                 commentId = commentId.takeIf { it.isNotBlank() },
-                                openComments = true
+                                openComments = true,
+                                feedType = FeedNotificationType.COMMENT
                             )
                         }
 
@@ -481,7 +482,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                 timestamp = timestamp,
                                 postId = postId.takeIf { it.isNotBlank() },
                                 commentId = commentId.takeIf { it.isNotBlank() },
-                                openComments = true
+                                openComments = true,
+                                feedType = FeedNotificationType.COMMENT_LIKE
                             )
                         }
 
@@ -505,7 +507,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                 bodyText = strings.feedPostLikeNotif,
                                 timestamp = timestamp,
                                 postId = postId.takeIf { it.isNotBlank() },
-                                openComments = false
+                                openComments = false,
+                                feedType = FeedNotificationType.POST_LIKE
                             )
                         }
                     }

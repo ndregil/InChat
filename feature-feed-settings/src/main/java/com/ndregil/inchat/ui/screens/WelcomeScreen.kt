@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +38,8 @@ fun WelcomeScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val currentVersionName = remember(context) { AppBuildInfo.resolveVersionName(context) }
     var showLangMenu by remember { mutableStateOf(false) }
     val currentLang = remember(themePreferences.appLanguage) {
         SUPPORTED_APP_LANGUAGES.find { it.code.equals(themePreferences.appLanguage, ignoreCase = true) }
@@ -206,7 +209,11 @@ fun WelcomeScreen(
                 Spacer(modifier = Modifier.height(32.dp))
 
                 Text(
-                    text = "XMPP Community Client • v${AppBuildInfo.versionName}",
+                    text = if (currentVersionName.isNotBlank()) {
+                        "XMPP Community Client • v$currentVersionName"
+                    } else {
+                        "XMPP Community Client"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 )

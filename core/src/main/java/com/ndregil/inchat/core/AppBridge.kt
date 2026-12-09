@@ -13,7 +13,7 @@ object AppBuildInfo {
     var isDebug: Boolean = false
 
     @Volatile
-    var versionName: String = "1.6.3-feed"
+    var versionName: String = ""
 
     @Volatile
     var launchActivityClass: Class<*>? = null
@@ -21,10 +21,14 @@ object AppBuildInfo {
     fun resolveVersionName(context: Context): String {
         val current = versionName
         if (current.isNotBlank()) return current
-        return runCatching {
+        val resolved = runCatching {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.6.3-feed"
+        }.getOrNull()?.trim().orEmpty()
+        if (resolved.isNotBlank()) {
+            versionName = resolved
+        }
+        return resolved
     }
 }
 

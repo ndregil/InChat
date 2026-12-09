@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.data.network.fcm.FcmPushManager
+import com.ndregil.inchat.data.network.fcm.FeedNotificationType
 import com.ndregil.inchat.data.network.fcm.PushMessagePayload
 import com.ndregil.inchat.data.network.fcm.XmppForegroundService
 import com.ndregil.inchat.ui.theme.AwayAmber
@@ -1596,6 +1597,8 @@ fun AboutSubSettings(
     onCheckForUpdates: () -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val context = LocalContext.current
+    val currentVersionName = remember(context) { AppBuildInfo.resolveVersionName(context) }
     val uriHandler = LocalUriHandler.current
     var showGplDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
@@ -1647,7 +1650,7 @@ fun AboutSubSettings(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         ) {
             Text(
-                text = "${strings.versionPrefix} ${AppBuildInfo.versionName}",
+                text = "${strings.versionPrefix} $currentVersionName",
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                 fontWeight = FontWeight.SemiBold
@@ -1960,8 +1963,11 @@ fun UpdateSubSettings(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            val installedVersion = AppBuildInfo.resolveVersionName(context)
                             Text(
-                                text = "${strings.currentVersionLabel}: v${AppBuildInfo.versionName}",
+                                text = "${strings.currentVersionLabel}: v${
+                                    com.ndregil.inchat.data.network.update.AppVersionComparator.stripLeadingV(installedVersion)
+                                }",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2277,6 +2283,10 @@ fun NotificationSubSettings() {
     }
 
     val isAllMessagesPushEnabled by FcmPushManager.isPushEnabled.collectAsStateWithLifecycle()
+    val isMucMentionOnly by FcmPushManager.isMucMentionOnly.collectAsStateWithLifecycle()
+    val isFeedNotifEnabled by FcmPushManager.isFeedNotifEnabled.collectAsStateWithLifecycle()
+    val isFeedCommentsNotifEnabled by FcmPushManager.isFeedCommentsNotifEnabled.collectAsStateWithLifecycle()
+    val isFeedLikesNotifEnabled by FcmPushManager.isFeedLikesNotifEnabled.collectAsStateWithLifecycle()
 
     var hasNotificationPermission by remember {
         mutableStateOf(
@@ -2319,6 +2329,7 @@ fun NotificationSubSettings() {
     var mucSound by remember { mutableStateOf("Default") }
     var vibrationEnabled by remember { mutableStateOf(true) }
     var soundPreviewToast by remember { mutableStateOf<String?>(null) }
+    var testNotifFeedback by remember { mutableStateOf<String?>(null) }
 
     val soundOptions = listOf("Default", "Whistle", "Pop", "Ping", "Chime", "Silent")
     val mucSoundOptions = listOf("Default", "Group Beep", "Chime", "Bubble", "Silent")
@@ -2337,52 +2348,76 @@ fun NotificationSubSettings() {
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Master Notification Toggle Card (All Messages)
+        // 1. Master Notification, MUC Mode & Push Service Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth().testTag("card_notification_all_messages"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_notification_all_messages"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (isAllMessagesPushEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    }
+                )
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Surface(
                                 modifier = Modifier.size(40.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer
+                                color = if (isAllMessagesPushEnabled) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.NotificationsActive,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(24.dp)
+                                        tint = if (isAllMessagesPushEnabled) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    strings.notifAllMessagesTitle,
+                                    text = strings.notifAllMessagesTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    if (isAllMessagesPushEnabled) strings.notifAllMessagesOn else strings.notifAllMessagesOff,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = if (isAllMessagesPushEnabled) strings.notifAllMessagesOn else strings.notifAllMessagesOff,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = if (isAllMessagesPushEnabled) OnlineGreen else MaterialTheme.colorScheme.error
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = isAllMessagesPushEnabled,
                             onCheckedChange = { FcmPushManager.setPushEnabled(context, it) },
@@ -2391,31 +2426,11 @@ fun NotificationSubSettings() {
                     }
 
                     Text(
-                        strings.notifAllMessagesDesc,
+                        text = strings.notifAllMessagesDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 10.dp)
                     )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // MUC Mention Only Toggle
-                    val isMucMentionOnly by FcmPushManager.isMucMentionOnly.collectAsStateWithLifecycle()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.notifMucGroupTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(if (isMucMentionOnly) strings.notifMucMentionOnly else strings.notifMucAllMessages, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                        Switch(
-                            checked = isMucMentionOnly,
-                            onCheckedChange = { FcmPushManager.setMucNotificationMode(context, it) },
-                            modifier = Modifier.testTag("switch_muc_mention_only")
-                        )
-                    }
 
                     // Android 13+ Permission Warning if not granted
                     if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2423,15 +2438,15 @@ fun NotificationSubSettings() {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f))
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    Icons.Default.Warning,
+                                    imageVector = Icons.Default.Warning,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(22.dp)
@@ -2439,15 +2454,14 @@ fun NotificationSubSettings() {
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        strings.notifPermMissingTitle,
+                                        text = strings.notifPermMissingTitle,
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.error
                                     )
                                     Text(
-                                        strings.notifPermMissingDesc,
+                                        text = strings.notifPermMissingDesc,
                                         style = MaterialTheme.typography.bodySmall,
-                                        fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -2456,7 +2470,9 @@ fun NotificationSubSettings() {
                                     onClick = {
                                         permissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                                     },
-                                    modifier = Modifier.testTag("btn_grant_notification_permission"),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("btn_grant_notification_permission"),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                                 ) {
@@ -2466,18 +2482,408 @@ fun NotificationSubSettings() {
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Test Notification Quick Actions
+                    // MUC Mention Only Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Forum,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.notifMucGroupTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (isMucMentionOnly) strings.notifMucMentionOnly else strings.notifMucAllMessages,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = isMucMentionOnly,
+                            onCheckedChange = { FcmPushManager.setMucNotificationMode(context, it) },
+                            modifier = Modifier.testTag("switch_muc_mention_only")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Compact FCM Push Background Delivery Card
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("card_fcm_push_settings"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = strings.pushServiceHeader,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isAllMessagesPushEnabled) {
+                                            OnlineGreen.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (isAllMessagesPushEnabled) strings.notifChannelActiveLabel else strings.notifChannelPausedLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAllMessagesPushEnabled) OnlineGreen else MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = strings.fcmPushTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.fcmPushDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = isAllMessagesPushEnabled,
+                                onCheckedChange = { FcmPushManager.setPushEnabled(context, it) },
+                                modifier = Modifier.testTag("switch_fcm_push")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Feed Notification Settings Card
+        item {
+            val isFeedEffectiveActive = isAllMessagesPushEnabled && isFeedNotifEnabled
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_feed_notification_settings"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (isFeedEffectiveActive) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.32f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    }
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(40.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isFeedEffectiveActive) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.DynamicFeed,
+                                        contentDescription = null,
+                                        tint = if (isFeedEffectiveActive) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = strings.feedNotifSettingsTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isFeedEffectiveActive) strings.feedNotifEnabledStatus else strings.feedNotifDisabledStatus,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isFeedEffectiveActive) OnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = isFeedNotifEnabled,
+                            onCheckedChange = { FcmPushManager.setFeedNotifEnabled(context, it) },
+                            modifier = Modifier.testTag("switch_feed_notifications")
+                        )
+                    }
+
                     Text(
-                        strings.testNotifHeader,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        text = strings.feedNotifSettingsDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (!isAllMessagesPushEnabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = strings.feedNotifGlobalOffHint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = isFeedNotifEnabled) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Feed Comments & Replies Toggle
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ChatBubbleOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = strings.feedNotifCommentsTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = strings.feedNotifCommentsDesc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = isFeedCommentsNotifEnabled,
+                                    onCheckedChange = { FcmPushManager.setFeedCommentsNotifEnabled(context, it) },
+                                    enabled = isAllMessagesPushEnabled,
+                                    modifier = Modifier.testTag("switch_feed_comments_notification")
+                                )
+                            }
+
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                            )
+
+                            // Feed Post & Comment Likes Toggle
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FavoriteBorder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = strings.feedNotifLikesTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = strings.feedNotifLikesDesc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = isFeedLikesNotifEnabled,
+                                    onCheckedChange = { FcmPushManager.setFeedLikesNotifEnabled(context, it) },
+                                    enabled = isAllMessagesPushEnabled,
+                                    modifier = Modifier.testTag("switch_feed_likes_notification")
+                                )
+                            }
+                        }
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                FcmPushManager.ensureInitialized(context)
+                                val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    putExtra(Settings.EXTRA_CHANNEL_ID, FcmPushManager.CHANNEL_FEED)
+                                }
+                                try {
+                                    context.startActivity(intent)
+                                } catch (_: Exception) {
+                                    try {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            }
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_feed_system_channel"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = strings.feedNotifSystemChannelBtn,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Test Notification Quick Actions Card
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_test_notifications"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            modifier = Modifier.size(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationAdd,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = strings.testNotifHeader,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2493,13 +2899,28 @@ fun NotificationSubSettings() {
                                     roomTitle = strings.testNotifMucSampleTitle
                                 )
                                 FcmPushManager.showSystemNotification(context, testPayload)
-                                soundPreviewToast = strings.testNotifMucToast
+                                testNotifFeedback = strings.testNotifMucToast
                             },
-                            modifier = Modifier.weight(1f).testTag("btn_test_notification_muc"),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_test_notification_muc"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(strings.testNotifMucBtn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                imageVector = Icons.Default.Forum,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.testNotifMucBtn,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         OutlinedButton(
@@ -2513,15 +2934,37 @@ fun NotificationSubSettings() {
                                     roomTitle = "Alice Wonderland"
                                 )
                                 FcmPushManager.showSystemNotification(context, testPayload)
-                                soundPreviewToast = strings.testNotifDirectToast
+                                testNotifFeedback = strings.testNotifDirectToast
                             },
-                            modifier = Modifier.weight(1f).testTag("btn_test_notification_direct"),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_test_notification_direct"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(strings.testNotifDirectBtn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.testNotifDirectBtn,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
                             onClick = {
                                 val testPayload = PushMessagePayload(
@@ -2533,99 +2976,144 @@ fun NotificationSubSettings() {
                                     roomTitle = strings.testNotifMucSampleTitle
                                 )
                                 FcmPushManager.showSystemNotification(context, testPayload)
-                                soundPreviewToast = strings.testNotifWhisperToast
+                                testNotifFeedback = strings.testNotifWhisperToast
                             },
-                            modifier = Modifier.weight(1f).testTag("btn_test_notification_whisper"),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_test_notification_whisper"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(strings.testNotifWhisperBtn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.testNotifWhisperBtn,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                FcmPushManager.ensureInitialized(context)
+                                if (FcmPushManager.shouldNotifyFeed(FeedNotificationType.COMMENT)) {
+                                    FcmPushManager.showFeedNotification(
+                                        context = context,
+                                        eventKey = "test_feed_preview",
+                                        messageId = "test_feed_${System.currentTimeMillis()}",
+                                        senderJid = "test@inchat.app",
+                                        senderName = strings.feedMenuTitle,
+                                        bodyText = strings.testNotifFeedSampleBody,
+                                        openComments = true,
+                                        feedType = FeedNotificationType.COMMENT
+                                    )
+                                    testNotifFeedback = strings.testNotifFeedToast
+                                } else {
+                                    testNotifFeedback = strings.testNotifFeedBlockedToast
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_test_notification_feed"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DynamicFeed,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.testNotifFeedBtn,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    testNotifFeedback?.let { feedback ->
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = feedback,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // FCM Push Service Card (moved from Account Configuration)
+        // 4. Notification Sound & Vibration Settings Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth().testTag("card_fcm_push_settings"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_notification_sound_vibration"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Surface(
+                            modifier = Modifier.size(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.VolumeUp,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            strings.pushServiceHeader,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                strings.fcmPushTitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                strings.fcmPushDesc,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = isAllMessagesPushEnabled,
-                            onCheckedChange = { FcmPushManager.setPushEnabled(context, it) },
-                            modifier = Modifier.testTag("switch_fcm_push")
-                        )
-                    }
-                }
-            }
-        }
-
-        // Notification Sound Settings Card
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            strings.notifSoundVibrationHeader,
-                            style = MaterialTheme.typography.titleMedium,
+                            text = strings.notifSoundVibrationHeader,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
                     Text(
-                        strings.notifSoundVibrationDesc,
+                        text = strings.notifSoundVibrationDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
+                        modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
                     )
 
                     // Vibration Toggle
@@ -2635,9 +3123,18 @@ fun NotificationSubSettings() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.vibrateOnIncomingTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(strings.vibrateOnIncomingDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = strings.vibrateOnIncomingTitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = strings.vibrateOnIncomingDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = vibrationEnabled,
                             onCheckedChange = { vibrationEnabled = it },
@@ -2646,16 +3143,23 @@ fun NotificationSubSettings() {
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     Spacer(modifier = Modifier.height(12.dp))
 
                     // Private Message Sound Selector
-                    Text(strings.privateSoundLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = strings.privateSoundLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
 
                     androidx.compose.foundation.lazy.LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("private_sound_selector")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("private_sound_selector")
                     ) {
                         items(soundOptions.size) { idx ->
                             val sound = soundOptions[idx]
@@ -2667,7 +3171,7 @@ fun NotificationSubSettings() {
                                     privateSound = sound
                                     soundPreviewToast = "${strings.privateSoundSetToastPrefix} $soundLabel"
                                 },
-                                label = { Text(soundLabel, fontSize = 11.sp) },
+                                label = { Text(soundLabel, fontSize = 12.sp) },
                                 leadingIcon = if (isSelected) {
                                     { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
                                 } else null,
@@ -2676,15 +3180,22 @@ fun NotificationSubSettings() {
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     // MUC Message Sound Selector
-                    Text(strings.mucSoundLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = strings.mucSoundLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
 
                     androidx.compose.foundation.lazy.LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("muc_sound_selector")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("muc_sound_selector")
                     ) {
                         items(mucSoundOptions.size) { idx ->
                             val sound = mucSoundOptions[idx]
@@ -2696,7 +3207,7 @@ fun NotificationSubSettings() {
                                     mucSound = sound
                                     soundPreviewToast = "${strings.mucSoundSetToastPrefix} $soundLabel"
                                 },
-                                label = { Text(soundLabel, fontSize = 11.sp) },
+                                label = { Text(soundLabel, fontSize = 12.sp) },
                                 leadingIcon = if (isSelected) {
                                     { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
                                 } else null,
@@ -2709,15 +3220,26 @@ fun NotificationSubSettings() {
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.VolumeUp, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(toast, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                                Icon(
+                                    imageVector = Icons.Default.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = toast,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
@@ -2725,48 +3247,70 @@ fun NotificationSubSettings() {
             }
         }
 
-        // Battery Optimization & Anti-Kill Card
+        // 5. Battery Optimization & Anti-Kill Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                border = if (!isIgnoringBatteryOptimizations) BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)) else null
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_battery_anti_kill"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (!isIgnoringBatteryOptimizations) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    }
+                )
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.VerifiedUser,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Surface(
+                            modifier = Modifier.size(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            strings.batteryAntiKillHeader,
-                            style = MaterialTheme.typography.titleMedium,
+                            text = strings.batteryAntiKillHeader,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
                     Text(
-                        strings.batteryAntiKillDesc,
+                        text = strings.batteryAntiKillDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                        modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
                     )
 
                     // Battery Optimization Status & Action
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isIgnoringBatteryOptimizations)
+                        color = if (isIgnoringBatteryOptimizations) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                        else
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
-                        border = if (!isIgnoringBatteryOptimizations)
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.2f))
-                        else null
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                        },
+                        border = if (!isIgnoringBatteryOptimizations) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f))
+                        } else {
+                            null
+                        }
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -2781,19 +3325,20 @@ fun NotificationSubSettings() {
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (isIgnoringBatteryOptimizations) strings.batteryOptSafeTitle else strings.batteryOptRestrictedTitle,
+                                    text = if (isIgnoringBatteryOptimizations) strings.batteryOptSafeTitle else strings.batteryOptRestrictedTitle,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isIgnoringBatteryOptimizations) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
                                 )
                                 Text(
-                                    if (isIgnoringBatteryOptimizations) strings.batteryOptSafeDesc else strings.batteryOptRestrictedDesc,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = if (isIgnoringBatteryOptimizations) strings.batteryOptSafeDesc else strings.batteryOptRestrictedDesc,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
                             if (!isIgnoringBatteryOptimizations) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 FilledTonalButton(
                                     onClick = {
                                         try {
@@ -2805,28 +3350,33 @@ fun NotificationSubSettings() {
                                             try {
                                                 val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                                 context.startActivity(intent)
-                                            } catch (ex: Exception) {}
+                                            } catch (_: Exception) {}
                                         }
                                     },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(32.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.minimumInteractiveComponentSize(),
                                     colors = ButtonDefaults.filledTonalButtonColors(
                                         containerColor = MaterialTheme.colorScheme.error,
                                         contentColor = MaterialTheme.colorScheme.onError
                                     )
                                 ) {
-                                    Text(strings.fixAction, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(strings.fixAction, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Text(strings.antiKillManualHeader, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = strings.antiKillManualHeader,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     AntiKillMethodRow(
                         title = strings.foregroundServiceTitle,
@@ -2835,7 +3385,7 @@ fun NotificationSubSettings() {
                         onStop = { XmppForegroundService.stopService(context) }
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     AntiKillMethodRow(
                         title = strings.workManagerTitle,

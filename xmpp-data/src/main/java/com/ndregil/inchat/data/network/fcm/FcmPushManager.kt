@@ -51,6 +51,12 @@ data class RegisteredPushState(
     val token: String
 )
 
+enum class FeedNotificationType {
+    COMMENT,
+    POST_LIKE,
+    COMMENT_LIKE
+}
+
 object FcmPushManager {
 
     const val CHANNEL_MUC = "xmpp_muc_channel"
@@ -79,6 +85,9 @@ object FcmPushManager {
     private const val KEY_PUSH_SERVICE_JID = "push_service_jid"
     private const val KEY_PUSH_NODE_LEGACY = "push_node"
     private const val KEY_MUC_NOTIFICATION_MODE = "muc_notification_mode"
+    private const val KEY_FEED_NOTIF_ENABLED = "feed_notif_enabled"
+    private const val KEY_FEED_COMMENTS_ENABLED = "feed_comments_enabled"
+    private const val KEY_FEED_LIKES_ENABLED = "feed_likes_enabled"
     private const val KEY_USER_CLOSED_APP = "user_closed_app"
     private const val KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested"
     private const val KEY_REG_ACCOUNT_JID = "xep0357_account_jid"
@@ -151,6 +160,15 @@ object FcmPushManager {
     private val _isMucMentionOnly = MutableStateFlow(true)
     val isMucMentionOnly: StateFlow<Boolean> = _isMucMentionOnly.asStateFlow()
 
+    private val _isFeedNotifEnabled = MutableStateFlow(true)
+    val isFeedNotifEnabled: StateFlow<Boolean> = _isFeedNotifEnabled.asStateFlow()
+
+    private val _isFeedCommentsNotifEnabled = MutableStateFlow(true)
+    val isFeedCommentsNotifEnabled: StateFlow<Boolean> = _isFeedCommentsNotifEnabled.asStateFlow()
+
+    private val _isFeedLikesNotifEnabled = MutableStateFlow(true)
+    val isFeedLikesNotifEnabled: StateFlow<Boolean> = _isFeedLikesNotifEnabled.asStateFlow()
+
     private val _pushServiceJid = MutableStateFlow(DEFAULT_PUSH_SERVICE_JID)
     val pushServiceJid: StateFlow<String> = _pushServiceJid.asStateFlow()
 
@@ -207,6 +225,9 @@ object FcmPushManager {
         _fcmToken.value = savedToken?.takeIf { it.isNotBlank() }
         _isPushEnabled.value = prefs.getBoolean(KEY_PUSH_ENABLED, true)
         _isMucMentionOnly.value = prefs.getBoolean(KEY_MUC_NOTIFICATION_MODE, true)
+        _isFeedNotifEnabled.value = prefs.getBoolean(KEY_FEED_NOTIF_ENABLED, true)
+        _isFeedCommentsNotifEnabled.value = prefs.getBoolean(KEY_FEED_COMMENTS_ENABLED, true)
+        _isFeedLikesNotifEnabled.value = prefs.getBoolean(KEY_FEED_LIKES_ENABLED, true)
 
         val savedServiceJid = prefs.getString(KEY_PUSH_SERVICE_JID, null)
         if (!savedServiceJid.isNullOrBlank()) {
@@ -244,6 +265,27 @@ object FcmPushManager {
         _isMucMentionOnly.value = mentionOnly
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_MUC_NOTIFICATION_MODE, mentionOnly).apply()
+    }
+
+    fun setFeedNotifEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        _isFeedNotifEnabled.value = enabled
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_FEED_NOTIF_ENABLED, enabled).apply()
+    }
+
+    fun setFeedCommentsNotifEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        _isFeedCommentsNotifEnabled.value = enabled
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_FEED_COMMENTS_ENABLED, enabled).apply()
+    }
+
+    fun setFeedLikesNotifEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        _isFeedLikesNotifEnabled.value = enabled
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_FEED_LIKES_ENABLED, enabled).apply()
     }
 
     fun setPushServiceJid(context: Context, serviceJid: String) {
@@ -525,6 +567,15 @@ object FcmPushManager {
      * Shows a dedicated Feed notification (for Feed likes and comments) that opens the Feed tab
      * without polluting 1-on-1 chat history or showing chat Direct Reply actions.
      */
+    fun shouldNotifyFeed(feedType: FeedNotificationType): Boolean {
+        if (!_isPushEnabled.value || !_isFeedNotifEnabled.value) return false
+        return when (feedType) {
+            FeedNotificationType.COMMENT -> _isFeedCommentsNotifEnabled.value
+            FeedNotificationType.POST_LIKE,
+            FeedNotificationType.COMMENT_LIKE -> _isFeedLikesNotifEnabled.value
+        }
+    }
+
     fun showFeedNotification(
         context: Context,
         eventKey: String,
@@ -535,10 +586,11 @@ object FcmPushManager {
         timestamp: Long = System.currentTimeMillis(),
         postId: String? = null,
         commentId: String? = null,
-        openComments: Boolean = false
+        openComments: Boolean = false,
+        feedType: FeedNotificationType = FeedNotificationType.COMMENT
     ) {
         ensureInitialized(context)
-        if (!_isPushEnabled.value) return
+        if (!shouldNotifyFeed(feedType)) return
 
         val appContext = context.applicationContext
         val notificationManager = NotificationManagerCompat.from(appContext)
