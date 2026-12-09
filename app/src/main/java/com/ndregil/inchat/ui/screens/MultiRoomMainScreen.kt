@@ -49,9 +49,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.BubbleChart
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -236,7 +238,8 @@ private enum class RoomActionConfirmationType {
     DELETE_ROOM_OR_BOOKMARK,
     CLEAR_CHAT_HISTORY,
     LEAVE_ROOM,
-    CLOSE_CONVERSATION
+    CLOSE_CONVERSATION,
+    BLOCK_CONTACT
 }
 
 private data class RoomActionDialogUiData(
@@ -320,6 +323,8 @@ fun MultiRoomMainScreen(
     val contactOmemoSupport by viewModel.contactOmemoSupport.collectAsStateWithLifecycle()
     val pendingOmemoBypass by viewModel.pendingOmemoBypass.collectAsStateWithLifecycle()
     val pendingOmemoTrust by viewModel.pendingOmemoTrust.collectAsStateWithLifecycle()
+    val blockedJids by viewModel.blockedJids.collectAsStateWithLifecycle()
+    val rosterContactsList by viewModel.rosterContacts.collectAsStateWithLifecycle()
 
     val groupRoomsList by viewModel.groupRooms.collectAsStateWithLifecycle()
     val activeGroupRooms = remember(groupRoomsList) { groupRoomsList.filter { it.isJoined } }
@@ -478,6 +483,19 @@ fun MultiRoomMainScreen(
 
         // 5. Consume token
         viewModel.consumeWhisperNotificationToken()
+    }
+
+    // Handle token-based navigation for Feed notifications from status bar
+    val feedNotificationToken by viewModel.feedNotificationToken.collectAsStateWithLifecycle()
+    LaunchedEffect(feedNotificationToken) {
+        if (feedNotificationToken == null) return@LaunchedEffect
+        viewModel.clearSelectedRoom()
+        isDirectConversationOpen = false
+        showBookmarksScreen = false
+        showCustomThemeScreen = false
+        showAccountSettingsDirectly = false
+        activeNavIndex = 5
+        viewModel.consumeFeedNotificationToken()
     }
 
     // Update whisperTarget with real occupant once activeRoomOccupants finishes loading
@@ -2329,6 +2347,38 @@ fun MultiRoomMainScreen(
                                                         viewModel.isThemeWallpaperDialogOpen.value = true
                                                     }
                                                 )
+                                                val isDirectContactBlocked = bareDirectJid.isNotBlank() && blockedJids.contains(bareDirectJid)
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = if (isDirectContactBlocked) strings.unblockContact else strings.blockContact,
+                                                            color = if (isDirectContactBlocked) OnlineGreen else DndRed
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (isDirectContactBlocked) Icons.Default.CheckCircle else Icons.Default.Block,
+                                                            contentDescription = null,
+                                                            tint = if (isDirectContactBlocked) OnlineGreen else DndRed
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showDirectMenu = false
+                                                        activeRoom?.let { room ->
+                                                            val targetBare = room.jid.trim().substringBefore("/").lowercase()
+                                                            if (isDirectContactBlocked) {
+                                                                viewModel.unblockContact(targetBare)
+                                                                Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
+                                                            } else {
+                                                                pendingConfirmActionType = RoomActionConfirmationType.BLOCK_CONTACT.name
+                                                                pendingConfirmRoomJid = targetBare
+                                                                pendingConfirmRoomName = directDisplayName.ifBlank { targetBare }
+                                                                pendingConfirmRoomIsGroup = false
+                                                            }
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("menu_direct_toggle_block")
+                                                )
                                                 DropdownMenuItem(
                                                     text = { Text(strings.clearChatHistoryMenu) },
                                                     leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null) },
@@ -2359,6 +2409,56 @@ fun MultiRoomMainScreen(
                                         }
                                     }
                                 )
+
+                                if (activeBareJid.isNotBlank() && blockedJids.contains(activeBareJid.lowercase())) {
+                                    Surface(
+                                        color = DndRed.copy(alpha = 0.12f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Block,
+                                                    contentDescription = null,
+                                                    tint = DndRed,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "${strings.blockedStatusLabel}: ${directDisplayName.ifBlank { activeBareJid }}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = DndRed,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    viewModel.unblockContact(activeBareJid)
+                                                    Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
+                                                },
+                                                modifier = Modifier.testTag("btn_direct_banner_unblock")
+                                            ) {
+                                                Text(
+                                                    text = strings.unblockContact,
+                                                    color = OnlineGreen,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
 
                                 // Message Feed (Direct Chat)
                                 val directRoomJid = activeRoom?.jid ?: ""
@@ -2750,7 +2850,10 @@ fun MultiRoomMainScreen(
                             onGoogleAdminSignedIn = { viewModel.refreshGoogleAdminState() },
                             onGoogleAdminSignOut = { viewModel.signOutGoogleAdmin() },
                             onAddJelajahAdmin = { email, name -> viewModel.addJelajahAdmin(email, name) },
-                            onRemoveJelajahAdmin = { docId -> viewModel.removeJelajahAdmin(docId) }
+                            onRemoveJelajahAdmin = { docId -> viewModel.removeJelajahAdmin(docId) },
+                            blockedJids = blockedJids,
+                            rosterContacts = rosterContactsList,
+                            onUnblockContact = { jid -> viewModel.unblockContact(jid) }
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
@@ -3476,6 +3579,12 @@ fun MultiRoomMainScreen(
                 confirmText = strings.confirm,
                 isDestructive = false
             )
+            RoomActionConfirmationType.BLOCK_CONTACT -> RoomActionDialogUiData(
+                title = strings.confirmBlockTitle,
+                message = String.format(strings.confirmBlockMessage, displayRoomName),
+                confirmText = strings.blockContact,
+                isDestructive = true
+            )
         }
         AlertDialog(
             onDismissRequest = clearPendingAction,
@@ -3514,6 +3623,10 @@ fun MultiRoomMainScreen(
                             RoomActionConfirmationType.CLOSE_CONVERSATION -> {
                                 viewModel.closeConversation(confirmTargetJid)
                                 isDirectConversationOpen = false
+                            }
+                            RoomActionConfirmationType.BLOCK_CONTACT -> {
+                                viewModel.blockContact(confirmTargetJid)
+                                Toast.makeText(context, strings.contactBlockedToast, Toast.LENGTH_SHORT).show()
                             }
                         }
                         clearPendingAction()

@@ -5,6 +5,7 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.ndregil.inchat.core.AppRes
 import com.ndregil.inchat.data.local.AppDatabase
+import com.ndregil.inchat.data.local.ThemePreferencesManager
 import com.ndregil.inchat.data.local.entity.AccountEntity
 import com.ndregil.inchat.data.local.entity.MessageEntity
 import com.ndregil.inchat.data.local.entity.RoomEntity
@@ -12,14 +13,19 @@ import com.ndregil.inchat.data.model.DeliveryStatus
 import com.ndregil.inchat.data.model.MessageType
 import com.ndregil.inchat.data.model.OccupantAffiliation
 import com.ndregil.inchat.data.model.OccupantRole
+import com.ndregil.inchat.data.network.BlockedContactsManager
 import com.ndregil.inchat.data.repository.XmppRepository
+import com.ndregil.inchat.ui.i18n.getAppStrings
 import com.ndregil.inchat.util.MentionDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.abs
 
 class XmppFirebaseMessagingService : FirebaseMessagingService() {
@@ -74,7 +80,33 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
             ?.trim()
             ?.takeIf { it.isNotBlank() }
 
+        val blockedTarget = senderJidExtra ?: roomJid
+        if (BlockedContactsManager.isJidBlocked(applicationContext, blockedTarget) ||
+            BlockedContactsManager.isJidBlocked(applicationContext, roomJid)
+        ) {
+            Log.i(TAG, "Ignoring FCM push from blocked contact: $blockedTarget")
+            return
+        }
+
         val isOmemoPush = detectOmemoPush(data, rawBody)
+        val subjectExtra = (data["subject"] ?: data["stanza_subject"])?.trim()
+        val trimmedRawBody = rawBody?.trim()
+        if (!isOmemoPush && XmppRepository.isInternalControlPayload(subjectExtra, trimmedRawBody)) {
+            val pushTimestamp = remoteMessage.sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+            val fallbackId = data["message_id"]?.trim()?.takeIf { it.isNotBlank() }
+                ?: (data["server_id"] ?: data["stanza_id"] ?: data["serverId"] ?: data["stanzaId"])?.trim()?.takeIf { it.isNotBlank() }
+                ?: remoteMessage.messageId?.trim()?.takeIf { it.isNotBlank() }
+            handleInternalControlPush(
+                subject = subjectExtra,
+                rawBody = trimmedRawBody.orEmpty(),
+                senderJid = senderJidExtra ?: roomJid,
+                senderNick = senderNick,
+                fallbackMessageId = fallbackId,
+                fallbackTimestamp = pushTimestamp
+            )
+            return
+        }
+
         val body = if (isOmemoPush) {
             AppRes.str(this, "notif_omemo_generic_body")
         } else {
@@ -327,6 +359,157 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
 
         if (result != null && result.shouldShowNotification) {
             FcmPushManager.showSystemNotification(applicationContext, result.payload)
+        }
+    }
+
+    private fun handleInternalControlPush(
+        subject: String?,
+        rawBody: String,
+        senderJid: String,
+        senderNick: String,
+        fallbackMessageId: String?,
+        fallbackTimestamp: Long
+    ) {
+        val trimmed = rawBody.trim()
+        val isStoryControl = subject.equals("INCHAT_STORY", ignoreCase = true) ||
+            subject.equals("INCHAT_STORY_VIEW", ignoreCase = true) ||
+            trimmed.startsWith("[STORY_UPDATE]") ||
+            trimmed.startsWith("[STORY_VIEWED]")
+        if (isStoryControl) {
+            Log.d(TAG, "Silently ignored internal story control FCM push from $senderJid")
+            return
+        }
+
+        val isFeedComment = subject.equals("INCHAT_FEED_COMMENT", ignoreCase = true) ||
+            trimmed.startsWith("[FEED_COMMENT]")
+        val isFeedCommentLike = subject.equals("INCHAT_FEED_COMMENT_LIKE", ignoreCase = true) ||
+            trimmed.startsWith("[FEED_COMMENT_LIKE]")
+        val isFeedLike = subject.equals("INCHAT_FEED_LIKE", ignoreCase = true) ||
+            trimmed.startsWith("[FEED_LIKE]")
+        if (!isFeedComment && !isFeedCommentLike && !isFeedLike) {
+            return
+        }
+
+        val senderBare = senderJid.trim().substringBefore("/").lowercase(Locale.ROOT)
+        runBlocking(Dispatchers.IO) {
+            try {
+                withTimeout(PROCESSING_TIMEOUT_MS) {
+                    val db = AppDatabase.getDatabase(applicationContext)
+                    val activeAccount = db.accountDao().getActiveAccountSync() ?: return@withTimeout
+                    val myBare = activeAccount.jid.trim().substringBefore("/").lowercase(Locale.ROOT)
+                    if (myBare.isNotBlank() && senderBare == myBare) {
+                        return@withTimeout
+                    }
+
+                    val contact = if (senderBare.isNotBlank()) {
+                        db.contactDao().getContactByJidIgnoreCase(senderBare)
+                    } else null
+                    val savedContactName = contact?.nickname?.takeIf { it.isNotBlank() }
+                        ?: contact?.name?.takeIf { it.isNotBlank() }
+
+                    val appLanguage = runCatching {
+                        ThemePreferencesManager(applicationContext).themePreferences.first().appLanguage
+                    }.getOrDefault("system")
+                    val resolvedLang = if (appLanguage.equals("system", ignoreCase = true) || appLanguage.isBlank()) {
+                        Locale.getDefault().language
+                    } else {
+                        appLanguage
+                    }
+                    val strings = getAppStrings(resolvedLang)
+
+                    when {
+                        isFeedComment -> {
+                            val jsonStr = trimmed.removePrefix("[FEED_COMMENT]").trim()
+                            val json = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@withTimeout
+                            val postId = json.optString("postId", "").trim()
+                            val commentId = json.optString("commentId", "").trim()
+                                .ifBlank { fallbackMessageId ?: buildDeterministicPushId(senderBare, senderNick, trimmed, fallbackTimestamp) }
+                            val text = json.optString("text", "").trim()
+                            val mediaType = json.optString("mediaType", "TEXT").trim()
+                            val fileName = json.optString("fileName", "").trim()
+                            val timestamp = json.optLong("timestamp", fallbackTimestamp).takeIf { it > 0L } ?: fallbackTimestamp
+                            val authorName = savedContactName
+                                ?: json.optString("authorName", "").trim().takeIf { it.isNotBlank() }
+                                ?: senderNick.takeIf { it.isNotBlank() }
+                                ?: senderBare.substringBefore("@")
+                            val commentPreview = text.ifBlank {
+                                when (mediaType.uppercase(Locale.ROOT)) {
+                                    "IMAGE" -> "📷"
+                                    "VIDEO" -> "🎥"
+                                    "FILE" -> fileName.ifBlank { "📎" }
+                                    else -> ""
+                                }
+                            }
+                            val notifBody = if (commentPreview.isNotBlank()) {
+                                String.format(strings.feedCommentNotifBody, commentPreview)
+                            } else {
+                                String.format(strings.feedCommentNotifBody, "").trimEnd(':', ' ')
+                            }
+                            FcmPushManager.showFeedNotification(
+                                context = applicationContext,
+                                eventKey = "feed_comment:$postId:$senderBare",
+                                messageId = commentId,
+                                senderJid = senderBare,
+                                senderName = authorName,
+                                bodyText = notifBody,
+                                timestamp = timestamp,
+                                postId = postId.takeIf { it.isNotBlank() }
+                            )
+                        }
+
+                        isFeedCommentLike -> {
+                            val jsonStr = trimmed.removePrefix("[FEED_COMMENT_LIKE]").trim()
+                            val json = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@withTimeout
+                            if (!json.optBoolean("liked", true)) return@withTimeout
+                            val postId = json.optString("postId", "").trim()
+                            val commentId = json.optString("commentId", "").trim()
+                            val timestamp = json.optLong("timestamp", fallbackTimestamp).takeIf { it > 0L } ?: fallbackTimestamp
+                            val authorName = savedContactName
+                                ?: senderNick.takeIf { it.isNotBlank() }
+                                ?: senderBare.substringBefore("@")
+                            val messageId = fallbackMessageId
+                                ?: "feed_clike_${postId}_${commentId}_${senderBare}_${timestamp / 5_000L}"
+                            FcmPushManager.showFeedNotification(
+                                context = applicationContext,
+                                eventKey = "feed_comment_like:$postId:$senderBare",
+                                messageId = messageId,
+                                senderJid = senderBare,
+                                senderName = authorName,
+                                bodyText = strings.feedCommentLikeNotif,
+                                timestamp = timestamp,
+                                postId = postId.takeIf { it.isNotBlank() }
+                            )
+                        }
+
+                        isFeedLike -> {
+                            val jsonStr = trimmed.removePrefix("[FEED_LIKE]").trim()
+                            val json = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@withTimeout
+                            if (!json.optBoolean("liked", true)) return@withTimeout
+                            val postId = json.optString("postId", "").trim()
+                            val timestamp = json.optLong("timestamp", fallbackTimestamp).takeIf { it > 0L } ?: fallbackTimestamp
+                            val authorName = savedContactName
+                                ?: senderNick.takeIf { it.isNotBlank() }
+                                ?: senderBare.substringBefore("@")
+                            val messageId = fallbackMessageId
+                                ?: "feed_like_${postId}_${senderBare}_${timestamp / 5_000L}"
+                            FcmPushManager.showFeedNotification(
+                                context = applicationContext,
+                                eventKey = "feed_like:$postId:$senderBare",
+                                messageId = messageId,
+                                senderJid = senderBare,
+                                senderName = authorName,
+                                bodyText = strings.feedPostLikeNotif,
+                                timestamp = timestamp,
+                                postId = postId.takeIf { it.isNotBlank() }
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed handling internal Feed FCM push from $senderJid: ${e.message}")
+            }
         }
     }
 

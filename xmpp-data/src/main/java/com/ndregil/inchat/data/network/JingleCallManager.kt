@@ -52,6 +52,8 @@ class JingleCallManager(
     private val connectionManager: XmppConnectionManager,
     private val scope: CoroutineScope
 ) {
+    var isBlockedChecker: ((String) -> Boolean)? = null
+
     companion object {
         private const val TAG = "JingleCallManager"
         private const val NS_JINGLE = "urn:xmpp:jingle:1"
@@ -268,6 +270,14 @@ class JingleCallManager(
         val fromJid = msg.from ?: return
         val fromBare = fromJid.asBareJid()
 
+        if (isBlockedChecker?.invoke(fromBare.toString()) == true) {
+            Log.i(TAG, "Rejecting incoming Jingle message proposal from blocked contact $fromBare")
+            if (elemName == "propose") {
+                sendJingleMessageAction(fromBare, "reject", sid)
+            }
+            return
+        }
+
         Log.d(TAG, "Received XEP-0353 <$elemName id='$sid'> from $fromJid")
 
         when (elemName) {
@@ -371,6 +381,14 @@ class JingleCallManager(
             ?: return
         val fromJid = iq.from ?: return
         val fromBare = fromJid.asBareJid()
+
+        if (isBlockedChecker?.invoke(fromBare.toString()) == true) {
+            Log.i(TAG, "Rejecting incoming Jingle session from blocked contact $fromBare")
+            if (action == "session-initiate") {
+                sendTerminateToJid(fromJid, sid, "decline")
+            }
+            return
+        }
 
         Log.d(TAG, "Received Jingle IQ: action=$action, sid=$sid, from=$fromJid")
 

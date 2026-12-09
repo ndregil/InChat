@@ -56,6 +56,7 @@ object FcmPushManager {
     const val CHANNEL_MUC = "xmpp_muc_channel"
     const val CHANNEL_WHISPER = "xmpp_whisper_channel"
     const val CHANNEL_DIRECT = "xmpp_direct_channel"
+    const val CHANNEL_FEED = "xmpp_feed_channel"
     const val EXTRA_ROOM_JID = "target_room_jid"
     const val EXTRA_NOTIFICATION_ID = "notification_id"
     const val EXTRA_IS_DIRECT = "extra_is_direct"
@@ -63,10 +64,12 @@ object FcmPushManager {
     const val EXTRA_SENDER_NICKNAME = "extra_sender_nickname"
     const val EXTRA_WHISPER_TOKEN = "extra_whisper_token"
     const val EXTRA_REPLY_TEXT = "extra_reply_text"
+    const val EXTRA_FEED_POST_ID = "extra_feed_post_id"
     const val ACTION_MARK_AS_READ = "com.ndregil.inchat.ACTION_MARK_AS_READ"
     const val ACTION_REPLY = "com.ndregil.inchat.ACTION_REPLY"
     const val ACTION_OPEN_WHISPER = "com.ndregil.inchat.ACTION_OPEN_WHISPER"
     const val ACTION_OPEN_ROOM = "com.ndregil.inchat.ACTION_OPEN_ROOM"
+    const val ACTION_OPEN_FEED = "com.ndregil.inchat.ACTION_OPEN_FEED"
 
     private const val PREFS_NAME = "xmpp_fcm_prefs"
     private const val KEY_FCM_TOKEN = "fcm_token"
@@ -401,9 +404,23 @@ object FcmPushManager {
                 setShowBadge(true)
             }
 
+            // InChat Feed Channel
+            val feedChannel = NotificationChannel(
+                CHANNEL_FEED,
+                AppRes.str(appContext, "notif_channel_feed_name"),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = AppRes.str(appContext, "notif_channel_feed_desc")
+                setSound(defaultSoundUri, audioAttributes)
+                enableVibration(true)
+                vibrationPattern = VIBRATION_PATTERN
+                setShowBadge(true)
+            }
+
             notificationManager.createNotificationChannel(mucChannel)
             notificationManager.createNotificationChannel(whisperChannel)
             notificationManager.createNotificationChannel(directChannel)
+            notificationManager.createNotificationChannel(feedChannel)
         }
     }
 
@@ -500,6 +517,104 @@ object FcmPushManager {
 
         _lastReceivedPayload.value = payload
         postConversationAndSummary(appContext, notificationId, snapshot, onlyAlertOnce = false)
+    }
+
+    /**
+     * Shows a dedicated Feed notification (for Feed likes and comments) that opens the Feed tab
+     * without polluting 1-on-1 chat history or showing chat Direct Reply actions.
+     */
+    fun showFeedNotification(
+        context: Context,
+        eventKey: String,
+        messageId: String,
+        senderJid: String,
+        senderName: String,
+        bodyText: String,
+        timestamp: Long = System.currentTimeMillis(),
+        postId: String? = null
+    ) {
+        ensureInitialized(context)
+        if (!_isPushEnabled.value) return
+
+        val appContext = context.applicationContext
+        val notificationManager = NotificationManagerCompat.from(appContext)
+        if (!canPostNotifications(appContext, notificationManager)) return
+
+        val cleanSenderJid = senderJid.trim().substringBefore("/").lowercase(Locale.ROOT)
+        val cleanTitle = senderName.trim().ifBlank {
+            cleanSenderJid.substringBefore("@").ifBlank { AppRes.str(appContext, "app_name") }
+        }
+        val cleanBody = bodyText.trim().ifBlank { AppRes.str(appContext, "notif_channel_feed_name") }
+        val normalizedFeedKey = "feed_notif:${eventKey.trim().lowercase(Locale.ROOT)}"
+        val roundedBucket = timestamp / 5_000L
+        val idDedupKey = messageId.trim().takeIf { it.isNotBlank() }?.let { "$normalizedFeedKey|id|$it" }
+        val fallbackDedupKey = "$normalizedFeedKey|hash|${sha256Hex("$cleanSenderJid|$cleanBody|$roundedBucket")}"
+
+        synchronized(historyLock) {
+            val isDuplicate = (idDedupKey != null && recentNotificationKeys.containsKey(idDedupKey)) ||
+                recentNotificationKeys.containsKey(fallbackDedupKey)
+            if (isDuplicate) return
+            if (idDedupKey != null) {
+                recentNotificationKeys[idDedupKey] = messageId
+            }
+            recentNotificationKeys.putIfAbsent(fallbackDedupKey, messageId)
+        }
+
+        val notificationId = getNotificationId("feed_notif:${cleanSenderJid}:${postId.orEmpty()}")
+        val launchClass = AppBuildInfo.launchActivityClass
+        val contentIntent = (if (launchClass != null) {
+            Intent(appContext, launchClass)
+        } else {
+            appContext.packageManager.getLaunchIntentForPackage(appContext.packageName) ?: Intent()
+        }).apply {
+            action = ACTION_OPEN_FEED
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (!postId.isNullOrBlank()) {
+                putExtra(EXTRA_FEED_POST_ID, postId)
+            }
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            appContext,
+            getContentRequestCode(notificationId),
+            contentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val smallIconId = AppRes.drawableId(appContext, "ic_notification_small")
+            .takeIf { it != 0 } ?: android.R.drawable.stat_notify_chat
+        val largeIconBitmap = getLargeIconBitmap(appContext)
+        val channelName = AppRes.str(appContext, "notif_channel_feed_name")
+
+        val notification = NotificationCompat.Builder(appContext, CHANNEL_FEED)
+            .setSmallIcon(smallIconId)
+            .apply {
+                if (largeIconBitmap != null) {
+                    setLargeIcon(largeIconBitmap)
+                }
+            }
+            .setColor(NOTIFICATION_COLOR)
+            .setSubText(channelName)
+            .setContentTitle(cleanTitle)
+            .setContentText(cleanBody)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(cleanTitle)
+                    .bigText(cleanBody)
+            )
+            .setWhen(timestamp)
+            .setShowWhen(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setGroup("com.ndregil.inchat.FEED_GROUP")
+            .setContentIntent(contentPendingIntent)
+            .build()
+
+        try {
+            notificationManager.notify(notificationId, notification)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
     }
 
     private fun sha256Hex(input: String): String {

@@ -1109,4 +1109,17 @@ object ChineseStrings : AppStrings {
         "- 本应用免费提供，可免费复制、修改并分发给第三方（另请参阅许可证部分）。\n" +
         "- 使用本应用风险由您自行承担。我们会尽最大努力检查源代码以发现错误和损坏的代码，但无法 100% 排除错误。对于本应用造成的损害及/或数据丢失，我们不承担责任。\n" +
         "- 在无法适用免责条款的情况下，我们仅对重大过失和故意行为承担责任。"
+    override val feedCommentNotifBody = "评论了你的动态：%s"
+    override val feedCommentLikeNotif = "赞了你在动态中的评论。"
+    override val feedPostLikeNotif = "赞了你的动态。"
+    override val blockContact = "屏蔽联系人"
+    override val unblockContact = "解除屏蔽"
+    override val blockedContacts = "已屏蔽联系人"
+    override val blockedContactsEmpty = "暂无已屏蔽联系人。"
+    override val contactBlockedToast = "已屏蔽该联系人。"
+    override val contactUnblockedToast = "已解除屏蔽该联系人。"
+    override val confirmBlockTitle = "屏蔽联系人？"
+    override val confirmBlockMessage = "你将不再收到来自 %1\$s 的消息或通话。"
+    override val blockedStatusLabel = "已屏蔽"
+    override val blockedContactsSubtitle = "管理已屏蔽联系人列表"
 }

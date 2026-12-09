@@ -146,6 +146,32 @@ class XmppRepository(
         private const val MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION = 2
         private const val MAM_SYNC_TOTAL_TIMEOUT_MS = 60_000L
 
+        private val INTERNAL_CONTROL_SUBJECTS = setOf(
+            "INCHAT_FEED_COMMENT",
+            "INCHAT_FEED_LIKE",
+            "INCHAT_FEED_COMMENT_LIKE",
+            "INCHAT_STORY",
+            "INCHAT_STORY_VIEW"
+        )
+
+        private val INTERNAL_CONTROL_PREFIXES = listOf(
+            "[FEED_COMMENT]",
+            "[FEED_LIKE]",
+            "[FEED_COMMENT_LIKE]",
+            "[STORY_UPDATE]",
+            "[STORY_VIEWED]"
+        )
+
+        fun isInternalControlPayload(subject: String?, body: String?): Boolean {
+            val cleanSubject = subject?.trim()
+            if (!cleanSubject.isNullOrBlank() && INTERNAL_CONTROL_SUBJECTS.any { it.equals(cleanSubject, ignoreCase = true) }) {
+                return true
+            }
+            val cleanBody = body?.trim() ?: return false
+            if (cleanBody.isEmpty()) return false
+            return INTERNAL_CONTROL_PREFIXES.any { prefix -> cleanBody.startsWith(prefix) }
+        }
+
         @Volatile
         private var INSTANCE: XmppRepository? = null
 
@@ -196,8 +222,14 @@ class XmppRepository(
     val smackRosterManager = RosterManager(smackConnectionManager, smackAvatarManager, scope)
     val smackFileUploadManager = com.ndregil.inchat.data.network.FileTransferManager(context)
     val smackCallManager = JingleCallManager(context, smackConnectionManager, scope)
+    val blockedContactsManager = com.ndregil.inchat.data.network.BlockedContactsManager(context, smackConnectionManager)
+    val blockedJids: StateFlow<Set<String>> = blockedContactsManager.blockedJids
     val jabberSearchManager = com.ndregil.inchat.data.network.JabberNetworkSearchManager()
     val backupManager = com.ndregil.inchat.data.local.backup.ChatBackupManager(context, database)
+
+    init {
+        smackCallManager.isBlockedChecker = { blockedContactsManager.isBlocked(it) }
+    }
 
     private fun buildOwnClientCaps(): com.ndregil.inchat.data.model.ClientCaps {
         val myCapsVer = try {
@@ -613,6 +645,7 @@ class XmppRepository(
         // Collect theme preferences to sync current language and room presence preview behavior
         scope.launch(Dispatchers.IO) {
             try {
+                cleanupLeakedInternalMessages()
                 migratePresenceUnreadCountsIfNeeded()
                 themePreferencesManager.themePreferences.collect { prefs ->
                     currentAppLanguage = prefs.appLanguage
@@ -714,6 +747,7 @@ class XmppRepository(
                     if (status == ConnectionStatus.CONNECTED) {
                         Log.i("XmppRepository", "Connection established, setting up listeners and verifying auto-join.")
                         setupIncomingStanzaListener()
+                        blockedContactsManager.syncWithServer(smackConnectionManager.getRawConnection())
 
                         // REJOIN logic: Join rooms that were previously joined or are marked for auto-join
                         scope.launch {
@@ -1779,6 +1813,10 @@ class XmppRepository(
             } catch (_: Exception) { null }
             if (pepFeedEvent != null) {
                 val eventFromBare = message.from?.asBareJid()?.toString().orEmpty()
+                if (blockedContactsManager.isBlocked(eventFromBare)) {
+                    Log.i("XmppRepository", "Ignored PEP feed event from blocked contact: $eventFromBare")
+                    return@addAsyncStanzaListener
+                }
                 val incomingPosts = pubSubFeedManager.parseIncomingPepEvent(pepFeedEvent, eventFromBare)
                 if (incomingPosts.isNotEmpty()) {
                     scope.launch(Dispatchers.IO) {
@@ -1866,7 +1904,298 @@ class XmppRepository(
                 return@addAsyncStanzaListener
             }
 
+            if (blockedContactsManager.isBlocked(fromBareJid)) {
+                Log.i("XmppRepository", "Ignored incoming stanza from blocked contact: $fromBareJid")
+                return@addAsyncStanzaListener
+            }
+
             val stanzaId = message.stanzaId
+            val trimmedBody = bodyText.trim()
+            val isInternalControl = isInternalControlPayload(message.subject, trimmedBody)
+
+            if (isInternalControl) {
+                if (fromBareJid.equals(myBareJid, ignoreCase = true)) {
+                    return@addAsyncStanzaListener
+                }
+                if (!stanzaId.isNullOrBlank()) {
+                    val alreadySeen = synchronized(processedStanzaIdsLock) {
+                        if (processedStanzaIds.containsKey(stanzaId)) {
+                            true
+                        } else {
+                            processedStanzaIds[stanzaId] = true
+                            false
+                        }
+                    }
+                    if (alreadySeen) return@addAsyncStanzaListener
+                }
+
+                // Intercept Story updates from contacts
+                if (message.subject.equals("INCHAT_STORY", ignoreCase = true) || trimmedBody.startsWith("[STORY_UPDATE]")) {
+                    val jsonStr = trimmedBody.removePrefix("[STORY_UPDATE]").trim()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val json = org.json.JSONObject(jsonStr)
+                            val storyId = json.optString("id", java.util.UUID.randomUUID().toString())
+                            val senderName = json.optString("senderName", fromBareJid.substringBefore("@"))
+                            val text = json.optString("text", "")
+                            val mediaUrl = json.optString("mediaUrl", "").takeIf { it.isNotBlank() }
+                            val mediaType = json.optString("mediaType", "TEXT")
+                            val bgColor = json.optString("bgColor", "#0284C7")
+                            val timestamp = json.optLong("timestamp", System.currentTimeMillis())
+
+                            val storyEntity = com.ndregil.inchat.data.local.entity.StoryEntity(
+                                id = storyId,
+                                senderJid = fromBareJid,
+                                senderName = senderName,
+                                text = text,
+                                mediaUrl = mediaUrl,
+                                mediaType = mediaType,
+                                backgroundColorHex = bgColor,
+                                timestamp = timestamp,
+                                isMine = false,
+                                isViewed = false
+                            )
+                            database.storyDao().insertOrUpdateStory(storyEntity)
+                            Log.i("XmppRepository", "Saved incoming story update from $fromBareJid")
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "Failed to parse incoming story update: ${e.message}")
+                        }
+                    }
+                    return@addAsyncStanzaListener
+                }
+
+                // Intercept Story view notifications from contacts
+                if (message.subject.equals("INCHAT_STORY_VIEW", ignoreCase = true) || trimmedBody.startsWith("[STORY_VIEWED]")) {
+                    val jsonStr = trimmedBody.removePrefix("[STORY_VIEWED]").trim()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val json = org.json.JSONObject(jsonStr)
+                            val storyId = json.optString("storyId", "").trim()
+                            if (storyId.isBlank()) return@launch
+
+                            val myStory = database.storyDao().getMyStoryById(storyId)
+                            if (myStory == null || !myStory.isMine) {
+                                Log.w("XmppRepository", "Ignored incoming story view notification: story $storyId is unknown or not mine.")
+                                return@launch
+                            }
+
+                            val rawViewerJid = json.optString("viewerJid", "").ifBlank { fromBareJid }
+                            val normalizedViewerJid = rawViewerJid.trim().substringBefore("/").lowercase()
+                            if (normalizedViewerJid.isBlank() ||
+                                (myBareJid.isNotBlank() && normalizedViewerJid.equals(myBareJid, ignoreCase = true))
+                            ) {
+                                return@launch
+                            }
+                            val contactMatch = rosterContacts.value.find {
+                                it.jid.trim().substringBefore("/").equals(normalizedViewerJid, ignoreCase = true)
+                            }
+                            val viewerName = contactMatch?.displayName?.takeIf { it.isNotBlank() }
+                                ?: contactMatch?.name?.takeIf { it.isNotBlank() }
+                                ?: json.optString("viewerName", "").takeIf { it.isNotBlank() }
+                                ?: normalizedViewerJid.substringBefore("@")
+                            val timestamp = json.optLong("timestamp", System.currentTimeMillis())
+
+                            val viewerEntity = com.ndregil.inchat.data.local.entity.StoryViewerEntity(
+                                id = "${storyId}_${normalizedViewerJid}",
+                                storyId = storyId,
+                                viewerJid = normalizedViewerJid,
+                                viewerName = viewerName,
+                                viewedAt = timestamp
+                            )
+                            database.storyDao().insertOrUpdateViewer(viewerEntity)
+                            Log.i("XmppRepository", "Saved incoming story view notification for story $storyId from $normalizedViewerJid")
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "Failed to parse incoming story view notification: ${e.message}")
+                        }
+                    }
+                    return@addAsyncStanzaListener
+                }
+
+                // Intercept Feed Comment stanzas from contacts
+                if (message.subject.equals("INCHAT_FEED_COMMENT", ignoreCase = true) || trimmedBody.startsWith("[FEED_COMMENT]")) {
+                    val jsonStr = trimmedBody.removePrefix("[FEED_COMMENT]").trim()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val json = org.json.JSONObject(jsonStr)
+                            val postId = json.optString("postId", "").trim()
+                            val commentId = json.optString("commentId", java.util.UUID.randomUUID().toString())
+                            val text = json.optString("text", "").trim()
+                            val mediaUrl = json.optString("mediaUrl", "").takeIf { it.isNotBlank() }
+                            val mediaType = runCatching {
+                                com.ndregil.inchat.ui.model.FeedMediaType.valueOf(json.optString("mediaType", "TEXT"))
+                            }.getOrDefault(com.ndregil.inchat.ui.model.FeedMediaType.TEXT)
+                            val fileName = json.optString("fileName", "").takeIf { it.isNotBlank() }
+                            val fileMimeType = json.optString("fileMimeType", "").takeIf { it.isNotBlank() }
+                            val parentCommentId = json.optString("parentCommentId", "").takeIf { it.isNotBlank() }
+                            val replyToAuthorName = json.optString("replyToAuthorName", "").takeIf { it.isNotBlank() }
+                            val timestamp = json.optLong("timestamp", System.currentTimeMillis())
+                            if (postId.isBlank() || (text.isBlank() && mediaUrl == null)) return@launch
+
+                            val contactMatch = findContactByBareJid(fromBareJid)
+                            val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() }
+                                ?: json.optString("authorName", "").takeIf { it.isNotBlank() }
+                                ?: fromBareJid.substringBefore("@")
+                            val resolvedMediaType = if (mediaUrl != null && mediaType == com.ndregil.inchat.ui.model.FeedMediaType.TEXT) {
+                                when {
+                                    com.ndregil.inchat.util.MediaUrlUtils.isKnownVideoUrl(mediaUrl, fileMimeType) ->
+                                        com.ndregil.inchat.ui.model.FeedMediaType.VIDEO
+                                    com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(mediaUrl, fileMimeType) ->
+                                        com.ndregil.inchat.ui.model.FeedMediaType.IMAGE
+                                    else -> com.ndregil.inchat.ui.model.FeedMediaType.FILE
+                                }
+                            } else {
+                                mediaType
+                            }
+                            val comment = com.ndregil.inchat.ui.model.FeedComment(
+                                id = commentId,
+                                authorJid = fromBareJid,
+                                authorName = authorName,
+                                text = text,
+                                timestamp = timestamp,
+                                mediaUrl = mediaUrl,
+                                mediaType = resolvedMediaType,
+                                fileName = fileName,
+                                fileMimeType = fileMimeType,
+                                parentCommentId = parentCommentId,
+                                replyToAuthorName = replyToAuthorName
+                            )
+                            val currentMap = _feedInteractions.value.toMutableMap()
+                            val existing = currentMap[postId] ?: com.ndregil.inchat.data.network.FeedEngagement()
+                            if (existing.comments.none { it.id == comment.id }) {
+                                currentMap[postId] = existing.copy(comments = existing.comments + comment)
+                                _feedInteractions.value = currentMap
+                                pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+
+                                try {
+                                    val strings = getAppStrings(currentAppLanguage)
+                                    val commentPreview = text.ifBlank {
+                                        when (resolvedMediaType) {
+                                            com.ndregil.inchat.ui.model.FeedMediaType.IMAGE -> "📷"
+                                            com.ndregil.inchat.ui.model.FeedMediaType.VIDEO -> "🎥"
+                                            com.ndregil.inchat.ui.model.FeedMediaType.FILE -> fileName ?: "📎"
+                                            else -> ""
+                                        }
+                                    }
+                                    val notifBody = if (commentPreview.isNotBlank()) {
+                                        String.format(strings.feedCommentNotifBody, commentPreview)
+                                    } else {
+                                        String.format(strings.feedCommentNotifBody, "").trimEnd(':', ' ')
+                                    }
+                                    FcmPushManager.showFeedNotification(
+                                        context = context,
+                                        eventKey = "feed_comment:$postId:$fromBareJid",
+                                        messageId = commentId,
+                                        senderJid = fromBareJid,
+                                        senderName = authorName,
+                                        bodyText = notifBody,
+                                        timestamp = timestamp,
+                                        postId = postId
+                                    )
+                                } catch (_: Exception) {}
+                            }
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "Failed to parse incoming feed comment: ${e.message}")
+                        }
+                    }
+                    return@addAsyncStanzaListener
+                }
+
+                // Intercept Feed Comment Like stanzas from contacts
+                if (message.subject.equals("INCHAT_FEED_COMMENT_LIKE", ignoreCase = true) || trimmedBody.startsWith("[FEED_COMMENT_LIKE]")) {
+                    val jsonStr = trimmedBody.removePrefix("[FEED_COMMENT_LIKE]").trim()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val json = org.json.JSONObject(jsonStr)
+                            val postId = json.optString("postId", "").trim()
+                            val commentId = json.optString("commentId", "").trim()
+                            val liked = json.optBoolean("liked", true)
+                            val timestamp = json.optLong("timestamp", System.currentTimeMillis())
+                            if (postId.isBlank() || commentId.isBlank()) return@launch
+                            val currentMap = _feedInteractions.value.toMutableMap()
+                            val existing = currentMap[postId]
+                            if (existing != null) {
+                                val updatedComments = existing.comments.map { c ->
+                                    if (c.id == commentId) {
+                                        val updatedCount = if (liked) c.likesCount + 1 else (c.likesCount - 1).coerceAtLeast(0)
+                                        c.copy(likesCount = updatedCount)
+                                    } else c
+                                }
+                                currentMap[postId] = existing.copy(comments = updatedComments)
+                                _feedInteractions.value = currentMap
+                                pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+                            }
+
+                            if (liked) {
+                                try {
+                                    val strings = getAppStrings(currentAppLanguage)
+                                    val contactMatch = findContactByBareJid(fromBareJid)
+                                    val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
+                                    val msgId = stanzaId?.takeIf { it.isNotBlank() }
+                                        ?: "feed_clike_${postId}_${commentId}_${fromBareJid}_${timestamp / 5_000L}"
+                                    FcmPushManager.showFeedNotification(
+                                        context = context,
+                                        eventKey = "feed_comment_like:$postId:$fromBareJid",
+                                        messageId = msgId,
+                                        senderJid = fromBareJid,
+                                        senderName = authorName,
+                                        bodyText = strings.feedCommentLikeNotif,
+                                        timestamp = timestamp,
+                                        postId = postId
+                                    )
+                                } catch (_: Exception) {}
+                            }
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "Failed to parse incoming feed comment like: ${e.message}")
+                        }
+                    }
+                    return@addAsyncStanzaListener
+                }
+
+                // Intercept Feed Like stanzas from contacts
+                if (message.subject.equals("INCHAT_FEED_LIKE", ignoreCase = true) || trimmedBody.startsWith("[FEED_LIKE]")) {
+                    val jsonStr = trimmedBody.removePrefix("[FEED_LIKE]").trim()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val json = org.json.JSONObject(jsonStr)
+                            val postId = json.optString("postId", "").trim()
+                            val liked = json.optBoolean("liked", true)
+                            val timestamp = json.optLong("timestamp", System.currentTimeMillis())
+                            if (postId.isBlank()) return@launch
+                            val currentMap = _feedInteractions.value.toMutableMap()
+                            val existing = currentMap[postId] ?: com.ndregil.inchat.data.network.FeedEngagement()
+                            val updatedCount = if (liked) existing.likesCount + 1 else (existing.likesCount - 1).coerceAtLeast(0)
+                            currentMap[postId] = existing.copy(likesCount = updatedCount)
+                            _feedInteractions.value = currentMap
+                            pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+
+                            if (liked) {
+                                try {
+                                    val strings = getAppStrings(currentAppLanguage)
+                                    val contactMatch = findContactByBareJid(fromBareJid)
+                                    val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
+                                    val msgId = stanzaId?.takeIf { it.isNotBlank() }
+                                        ?: "feed_like_${postId}_${fromBareJid}_${timestamp / 5_000L}"
+                                    FcmPushManager.showFeedNotification(
+                                        context = context,
+                                        eventKey = "feed_like:$postId:$fromBareJid",
+                                        messageId = msgId,
+                                        senderJid = fromBareJid,
+                                        senderName = authorName,
+                                        bodyText = strings.feedPostLikeNotif,
+                                        timestamp = timestamp,
+                                        postId = postId
+                                    )
+                                } catch (_: Exception) {}
+                            }
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "Failed to parse incoming feed like: ${e.message}")
+                        }
+                    }
+                    return@addAsyncStanzaListener
+                }
+
+                return@addAsyncStanzaListener
+            }
 
             // Untuk pesan 1-on-1 OMEMO, biarkan OmemoManager mendekripsi terlebih dahulu via OmemoMessageListener.
             // Jangan langsung menyimpan fallback body / placeholder dengan stanzaId yang sama, karena akan
@@ -1916,243 +2245,6 @@ class XmppRepository(
                     }
                 }
                 if (alreadySeen) return@addAsyncStanzaListener
-            }
-
-            // Intercept Story updates from contacts
-            if (message.subject == "INCHAT_STORY" || bodyText.startsWith("[STORY_UPDATE]")) {
-                val jsonStr = bodyText.removePrefix("[STORY_UPDATE]").trim()
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val json = org.json.JSONObject(jsonStr)
-                        val storyId = json.optString("id", java.util.UUID.randomUUID().toString())
-                        val senderName = json.optString("senderName", fromBareJid.substringBefore("@"))
-                        val text = json.optString("text", "")
-                        val mediaUrl = json.optString("mediaUrl", "").takeIf { it.isNotBlank() }
-                        val mediaType = json.optString("mediaType", "TEXT")
-                        val bgColor = json.optString("bgColor", "#0284C7")
-                        val timestamp = json.optLong("timestamp", System.currentTimeMillis())
-
-                        val storyEntity = com.ndregil.inchat.data.local.entity.StoryEntity(
-                            id = storyId,
-                            senderJid = fromBareJid,
-                            senderName = senderName,
-                            text = text,
-                            mediaUrl = mediaUrl,
-                            mediaType = mediaType,
-                            backgroundColorHex = bgColor,
-                            timestamp = timestamp,
-                            isMine = false,
-                            isViewed = false
-                        )
-                        database.storyDao().insertOrUpdateStory(storyEntity)
-                        Log.i("XmppRepository", "Saved incoming story update from $fromBareJid")
-                    } catch (e: Exception) {
-                        Log.w("XmppRepository", "Failed to parse incoming story update: ${e.message}")
-                    }
-                }
-                return@addAsyncStanzaListener
-            }
-
-            // Intercept Story view notifications from contacts
-            if (message.subject == "INCHAT_STORY_VIEW" || bodyText.startsWith("[STORY_VIEWED]")) {
-                val jsonStr = bodyText.removePrefix("[STORY_VIEWED]").trim()
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val json = org.json.JSONObject(jsonStr)
-                        val storyId = json.optString("storyId", "").trim()
-                        if (storyId.isBlank()) return@launch
-
-                        val myStory = database.storyDao().getMyStoryById(storyId)
-                        if (myStory == null || !myStory.isMine) {
-                            Log.w("XmppRepository", "Ignored incoming story view notification: story $storyId is unknown or not mine.")
-                            return@launch
-                        }
-
-                        val rawViewerJid = json.optString("viewerJid", "").ifBlank { fromBareJid }
-                        val normalizedViewerJid = rawViewerJid.trim().substringBefore("/").lowercase()
-                        if (normalizedViewerJid.isBlank() ||
-                            (myBareJid.isNotBlank() && normalizedViewerJid.equals(myBareJid, ignoreCase = true))
-                        ) {
-                            return@launch
-                        }
-                        val contactMatch = rosterContacts.value.find {
-                            it.jid.trim().substringBefore("/").equals(normalizedViewerJid, ignoreCase = true)
-                        }
-                        val viewerName = contactMatch?.displayName?.takeIf { it.isNotBlank() }
-                            ?: contactMatch?.name?.takeIf { it.isNotBlank() }
-                            ?: json.optString("viewerName", "").takeIf { it.isNotBlank() }
-                            ?: normalizedViewerJid.substringBefore("@")
-                        val timestamp = json.optLong("timestamp", System.currentTimeMillis())
-
-                        val viewerEntity = com.ndregil.inchat.data.local.entity.StoryViewerEntity(
-                            id = "${storyId}_${normalizedViewerJid}",
-                            storyId = storyId,
-                            viewerJid = normalizedViewerJid,
-                            viewerName = viewerName,
-                            viewedAt = timestamp
-                        )
-                        database.storyDao().insertOrUpdateViewer(viewerEntity)
-                        Log.i("XmppRepository", "Saved incoming story view notification for story $storyId from $normalizedViewerJid")
-                    } catch (e: Exception) {
-                        Log.w("XmppRepository", "Failed to parse incoming story view notification: ${e.message}")
-                    }
-                }
-                return@addAsyncStanzaListener
-            }
-
-            // Intercept Feed Comment stanzas from contacts
-            if (message.subject == "INCHAT_FEED_COMMENT" || bodyText.startsWith("[FEED_COMMENT]")) {
-                val jsonStr = bodyText.removePrefix("[FEED_COMMENT]").trim()
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val json = org.json.JSONObject(jsonStr)
-                        val postId = json.optString("postId", "").trim()
-                        val commentId = json.optString("commentId", java.util.UUID.randomUUID().toString())
-                        val text = json.optString("text", "").trim()
-                        val mediaUrl = json.optString("mediaUrl", "").takeIf { it.isNotBlank() }
-                        val mediaType = runCatching {
-                            com.ndregil.inchat.ui.model.FeedMediaType.valueOf(json.optString("mediaType", "TEXT"))
-                        }.getOrDefault(com.ndregil.inchat.ui.model.FeedMediaType.TEXT)
-                        val fileName = json.optString("fileName", "").takeIf { it.isNotBlank() }
-                        val fileMimeType = json.optString("fileMimeType", "").takeIf { it.isNotBlank() }
-                        val parentCommentId = json.optString("parentCommentId", "").takeIf { it.isNotBlank() }
-                        val replyToAuthorName = json.optString("replyToAuthorName", "").takeIf { it.isNotBlank() }
-                        val timestamp = json.optLong("timestamp", System.currentTimeMillis())
-                        if (postId.isBlank() || (text.isBlank() && mediaUrl == null)) return@launch
-
-                        val contactMatch = findContactByBareJid(fromBareJid)
-                        val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() }
-                            ?: json.optString("authorName", "").takeIf { it.isNotBlank() }
-                            ?: fromBareJid.substringBefore("@")
-                        val comment = com.ndregil.inchat.ui.model.FeedComment(
-                            id = commentId,
-                            authorJid = fromBareJid,
-                            authorName = authorName,
-                            text = text,
-                            timestamp = timestamp,
-                            mediaUrl = mediaUrl,
-                            mediaType = if (mediaUrl != null && mediaType == com.ndregil.inchat.ui.model.FeedMediaType.TEXT) {
-                                when {
-                                    com.ndregil.inchat.util.MediaUrlUtils.isKnownVideoUrl(mediaUrl, fileMimeType) ->
-                                        com.ndregil.inchat.ui.model.FeedMediaType.VIDEO
-                                    com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(mediaUrl, fileMimeType) ->
-                                        com.ndregil.inchat.ui.model.FeedMediaType.IMAGE
-                                    else -> com.ndregil.inchat.ui.model.FeedMediaType.FILE
-                                }
-                            } else {
-                                mediaType
-                            },
-                            fileName = fileName,
-                            fileMimeType = fileMimeType,
-                            parentCommentId = parentCommentId,
-                            replyToAuthorName = replyToAuthorName
-                        )
-                        val currentMap = _feedInteractions.value.toMutableMap()
-                        val existing = currentMap[postId] ?: com.ndregil.inchat.data.network.FeedEngagement()
-                        if (existing.comments.none { it.id == comment.id }) {
-                            currentMap[postId] = existing.copy(comments = existing.comments + comment)
-                            _feedInteractions.value = currentMap
-                            pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
-
-                            try {
-                                val notifPayload = com.ndregil.inchat.data.network.fcm.PushMessagePayload(
-                                    messageId = commentId,
-                                    roomJid = fromBareJid,
-                                    senderNickname = authorName,
-                                    body = "Mengomentari postingan Anda: $text",
-                                    timestamp = timestamp,
-                                    isDirect = true
-                                )
-                                com.ndregil.inchat.data.network.fcm.FcmPushManager.showSystemNotification(context, notifPayload)
-                            } catch (_: Exception) {}
-                        }
-                    } catch (e: Exception) {
-                        Log.w("XmppRepository", "Failed to parse incoming feed comment: ${e.message}")
-                    }
-                }
-                return@addAsyncStanzaListener
-            }
-
-            // Intercept Feed Comment Like stanzas from contacts
-            if (message.subject == "INCHAT_FEED_COMMENT_LIKE" || bodyText.startsWith("[FEED_COMMENT_LIKE]")) {
-                val jsonStr = bodyText.removePrefix("[FEED_COMMENT_LIKE]").trim()
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val json = org.json.JSONObject(jsonStr)
-                        val postId = json.optString("postId", "").trim()
-                        val commentId = json.optString("commentId", "").trim()
-                        val liked = json.optBoolean("liked", true)
-                        if (postId.isBlank() || commentId.isBlank()) return@launch
-                        val currentMap = _feedInteractions.value.toMutableMap()
-                        val existing = currentMap[postId] ?: return@launch
-                        val updatedComments = existing.comments.map { c ->
-                            if (c.id == commentId) {
-                                val updatedCount = if (liked) c.likesCount + 1 else (c.likesCount - 1).coerceAtLeast(0)
-                                c.copy(likesCount = updatedCount)
-                            } else c
-                        }
-                        currentMap[postId] = existing.copy(comments = updatedComments)
-                        _feedInteractions.value = currentMap
-                        pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
-
-                        if (liked) {
-                            try {
-                                val contactMatch = findContactByBareJid(fromBareJid)
-                                val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
-                                val notifPayload = com.ndregil.inchat.data.network.fcm.PushMessagePayload(
-                                    messageId = java.util.UUID.randomUUID().toString(),
-                                    roomJid = fromBareJid,
-                                    senderNickname = authorName,
-                                    body = "Menyukai komentar Anda di feed.",
-                                    timestamp = System.currentTimeMillis(),
-                                    isDirect = true
-                                )
-                                com.ndregil.inchat.data.network.fcm.FcmPushManager.showSystemNotification(context, notifPayload)
-                            } catch (_: Exception) {}
-                        }
-                    } catch (e: Exception) {
-                        Log.w("XmppRepository", "Failed to parse incoming feed comment like: ${e.message}")
-                    }
-                }
-                return@addAsyncStanzaListener
-            }
-
-            // Intercept Feed Like stanzas from contacts
-            if (message.subject == "INCHAT_FEED_LIKE" || bodyText.startsWith("[FEED_LIKE]")) {
-                val jsonStr = bodyText.removePrefix("[FEED_LIKE]").trim()
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val json = org.json.JSONObject(jsonStr)
-                        val postId = json.optString("postId", "").trim()
-                        val liked = json.optBoolean("liked", true)
-                        if (postId.isBlank()) return@launch
-                        val currentMap = _feedInteractions.value.toMutableMap()
-                        val existing = currentMap[postId] ?: com.ndregil.inchat.data.network.FeedEngagement()
-                        val updatedCount = if (liked) existing.likesCount + 1 else (existing.likesCount - 1).coerceAtLeast(0)
-                        currentMap[postId] = existing.copy(likesCount = updatedCount)
-                        _feedInteractions.value = currentMap
-                        pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
-
-                        if (liked) {
-                            try {
-                                val contactMatch = findContactByBareJid(fromBareJid)
-                                val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
-                                val notifPayload = com.ndregil.inchat.data.network.fcm.PushMessagePayload(
-                                    messageId = java.util.UUID.randomUUID().toString(),
-                                    roomJid = fromBareJid,
-                                    senderNickname = authorName,
-                                    body = "Menyukai postingan feed Anda.",
-                                    timestamp = System.currentTimeMillis(),
-                                    isDirect = true
-                                )
-                                com.ndregil.inchat.data.network.fcm.FcmPushManager.showSystemNotification(context, notifPayload)
-                            } catch (_: Exception) {}
-                        }
-                    } catch (e: Exception) {
-                        Log.w("XmppRepository", "Failed to parse incoming feed like: ${e.message}")
-                    }
-                }
-                return@addAsyncStanzaListener
             }
 
             val resourcePart = (fromJid as? org.jxmpp.jid.FullJid)?.resourcepart?.toString()
@@ -2350,7 +2442,19 @@ class XmppRepository(
 
     private suspend fun processIncomingMessage(msg: XmppMessage) = incomingMessageMutex.withLock {
         try {
-            val canonicalRoomJid = database.roomDao().getRoomByJid(msg.roomJid)?.jid ?: msg.roomJid.trim()
+            if (isInternalControlPayload(null, msg.body)) {
+                Log.d("XmppRepository", "Blocked internal control payload from entering chat DB (room=${msg.roomJid})")
+                return@withLock
+            }
+            val roomLookup = database.roomDao().getRoomByJid(msg.roomJid)
+            val canonicalRoomJid = roomLookup?.jid ?: msg.roomJid.trim()
+            val isGroupRoom = roomLookup?.isGroupChat ?: isMucJid(canonicalRoomJid)
+
+            val senderBare = msg.senderJid.trim().substringBefore("/").ifBlank { canonicalRoomJid.substringBefore("/") }
+            if (!msg.isMine && (blockedContactsManager.isBlocked(senderBare) || (!isGroupRoom && blockedContactsManager.isBlocked(canonicalRoomJid)))) {
+                Log.i("XmppRepository", "Dropped incoming message from blocked contact: $senderBare (room: $canonicalRoomJid)")
+                return@withLock
+            }
 
             // Deduplication by ID, explicit stanzaId, or serverMsgId (and upgrade placeholder OMEMO rows)
             val byId = if (msg.id.isNotBlank()) database.messageDao().getMessageByIdSync(msg.id) else null
@@ -2815,6 +2919,48 @@ class XmppRepository(
         }
     }
 
+    private suspend fun cleanupLeakedInternalMessages() {
+        try {
+            val affectedRoomJids = database.messageDao().getRoomJidsWithInternalControlMessages().toMutableSet()
+            val deletedCount = database.messageDao().deleteInternalControlMessages()
+            val allRooms = database.roomDao().getAllRoomsList()
+            allRooms.forEach { room ->
+                if (isInternalControlPayload(null, room.lastMessageText)) {
+                    affectedRoomJids.add(room.jid)
+                }
+            }
+            affectedRoomJids.forEach { roomJid ->
+                val latestReal = database.messageDao().getLatestNonPresenceMessageSync(roomJid)
+                if (latestReal != null) {
+                    val previewText = formatRoomPreviewText(
+                        messageType = latestReal.messageType,
+                        body = latestReal.body,
+                        fileName = latestReal.fileName,
+                        senderNickname = latestReal.senderNickname
+                    )
+                    database.roomDao().updateLastMessagePreviewOnly(roomJid, previewText, latestReal.timestamp)
+                } else {
+                    val existingRoom = database.roomDao().getRoomByJid(roomJid)
+                    if (existingRoom != null) {
+                        database.roomDao().updateLastMessagePreviewOnly(roomJid, "", existingRoom.lastMessageTime)
+                    }
+                }
+                val nonSystemIncomingCount = database.messageDao().getNonSystemIncomingMessageCountSync(roomJid)
+                val existingRoom = database.roomDao().getRoomByJid(roomJid)
+                if (existingRoom != null && existingRoom.unreadCount > nonSystemIncomingCount) {
+                    database.roomDao().setUnreadCount(roomJid, nonSystemIncomingCount.coerceAtLeast(0))
+                }
+            }
+            if (deletedCount > 0 || affectedRoomJids.isNotEmpty()) {
+                Log.i("XmppRepository", "Cleaned up $deletedCount leaked internal control message(s) across ${affectedRoomJids.size} room(s)")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("XmppRepository", "Cleanup leaked internal messages warning: ${e.message}")
+        }
+    }
+
     suspend fun joinRoom(
         roomJid: String,
         name: String,
@@ -3202,6 +3348,7 @@ class XmppRepository(
         val seenServerIds = mutableSetOf<String>()
 
         for (msg in xmppMessages) {
+            if (isInternalControlPayload(null, msg.body)) continue
             if (!seenIds.add(msg.id)) continue
             val srvId = msg.serverMsgId?.ifBlank { null }
             if (srvId != null && !seenServerIds.add(srvId)) continue
@@ -3680,6 +3827,10 @@ class XmppRepository(
                                     smackMsg.body ?: return@forEach
                                 }
 
+                                if (isInternalControlPayload(smackMsg.subject, body)) {
+                                    return@forEach
+                                }
+
                                 xmppMessages.add(
                                     parseMamSmackMessage(
                                         smackMsg = smackMsg,
@@ -3843,6 +3994,10 @@ class XmppRepository(
                             }
                         } else {
                             smackMsg.body ?: return@forEach
+                        }
+
+                        if (isInternalControlPayload(smackMsg.subject, body)) {
+                            return@forEach
                         }
 
                         xmppMessages.add(
@@ -5361,6 +5516,18 @@ class XmppRepository(
         return smackRosterManager.acceptSubscriptionRequest(jid)
     }
 
+    suspend fun blockContact(jid: String): Result<Unit> {
+        return blockedContactsManager.blockContact(jid)
+    }
+
+    suspend fun unblockContact(jid: String): Result<Unit> {
+        return blockedContactsManager.unblockContact(jid)
+    }
+
+    fun isContactBlocked(jid: String): Boolean {
+        return blockedContactsManager.isBlocked(jid)
+    }
+
     // --- STORIES / STATUS (WhatsApp-style ephemeral updates) ---
     val stories: Flow<List<com.ndregil.inchat.data.model.UserStory>> = combine(
         database.storyDao().getActiveStories(System.currentTimeMillis() - 24 * 60 * 60 * 1000L),
@@ -5431,6 +5598,7 @@ class XmppRepository(
             ).apply {
                 subject = "INCHAT_STORY_VIEW"
                 body = "[STORY_VIEWED] $viewJson"
+                attachInternalControlHints(this)
             }
             conn.sendStanza(msg)
             val logXml = try { msg.toXML().toString() } catch (_: Throwable) { "" }
@@ -5751,6 +5919,7 @@ class XmppRepository(
                         )
                         msg.subject = "INCHAT_STORY"
                         msg.body = "[STORY_UPDATE]$storyJson"
+                        attachInternalControlHints(msg)
                         conn.sendStanza(msg)
                     } catch (e: Exception) {
                         Log.w("XmppRepository", "Could not send story to ${contact.jid}: ${e.message}")
@@ -6558,6 +6727,7 @@ class XmppRepository(
                             ).apply {
                                 subject = "INCHAT_FEED_LIKE"
                                 body = "[FEED_LIKE]$payload"
+                                attachInternalControlHints(this)
                             }
                             conn.sendStanza(msg)
                         } catch (_: Exception) {}
@@ -6598,6 +6768,7 @@ class XmppRepository(
                     ).apply {
                         subject = "INCHAT_FEED_LIKE"
                         body = "[FEED_LIKE]$payload"
+                        attachInternalControlHints(this)
                     }
                     conn.sendStanza(msg)
                 } catch (_: Exception) {
@@ -6751,6 +6922,7 @@ class XmppRepository(
                             ).apply {
                                 subject = "INCHAT_FEED_COMMENT"
                                 body = "[FEED_COMMENT]$payload"
+                                attachInternalControlHints(this)
                             }
                             conn.sendStanza(msg)
                         } catch (_: Exception) {}
@@ -6957,6 +7129,7 @@ class XmppRepository(
                                 ).apply {
                                     subject = "INCHAT_FEED_COMMENT"
                                     body = "[FEED_COMMENT]$payload"
+                                    attachInternalControlHints(this)
                                 }
                                 conn.sendStanza(msg)
                             } catch (_: Exception) {
@@ -7048,6 +7221,7 @@ class XmppRepository(
                             ).apply {
                                 subject = "INCHAT_FEED_COMMENT_LIKE"
                                 body = "[FEED_COMMENT_LIKE]$payload"
+                                attachInternalControlHints(this)
                             }
                             conn.sendStanza(msg)
                         } catch (_: Exception) {
@@ -7636,6 +7810,22 @@ class XmppRepository(
         }
         // (d) Fallback terakhir: heuristik nama domain
         return isMucDomainHeuristic(domain)
+    }
+
+    private fun attachInternalControlHints(message: org.jivesoftware.smack.packet.Message) {
+        try {
+            message.addExtension(
+                org.jivesoftware.smack.packet.StandardExtensionElement
+                    .builder("no-permanent-store", "urn:xmpp:hints")
+                    .build()
+            )
+            message.addExtension(
+                org.jivesoftware.smack.packet.StandardExtensionElement
+                    .builder("no-copy", "urn:xmpp:hints")
+                    .build()
+            )
+        } catch (_: Throwable) {
+        }
     }
 
     private fun randomColorForRoom(roomJid: String): String {

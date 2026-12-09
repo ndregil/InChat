@@ -1140,4 +1140,17 @@ object EnglishStrings : AppStrings {
         "- This application is free and may be copied, modified, and distributed to third parties at no cost (see also the license section).\n" +
         "- Use of this application is at your own risk. We review the source code as carefully as possible to find errors and broken code, but errors cannot be 100% ruled out. We are not responsible for damage and/or data loss caused by the application.\n" +
         "- Where an exclusion of liability cannot be applied, we are only liable for gross negligence and willful misconduct."
+    override val feedCommentNotifBody = "Commented on your post: %s"
+    override val feedCommentLikeNotif = "Liked your comment in feed."
+    override val feedPostLikeNotif = "Liked your feed post."
+    override val blockContact = "Block Contact"
+    override val unblockContact = "Unblock Contact"
+    override val blockedContacts = "Blocked Contacts"
+    override val blockedContactsEmpty = "No blocked contacts."
+    override val contactBlockedToast = "Contact blocked."
+    override val contactUnblockedToast = "Contact unblocked."
+    override val confirmBlockTitle = "Block Contact?"
+    override val confirmBlockMessage = "You will no longer receive messages or calls from %1\$s."
+    override val blockedStatusLabel = "Blocked"
+    override val blockedContactsSubtitle = "Manage blocked contacts list"
 }

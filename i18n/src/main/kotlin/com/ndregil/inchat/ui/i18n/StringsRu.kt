@@ -1109,4 +1109,17 @@ object RussianStrings : AppStrings {
         "- Это приложение является бесплатным; его можно копировать, изменять и распространять третьим лицам бесплатно (см. также раздел о лицензии).\n" +
         "- Вы используете это приложение на свой собственный риск. Мы проверяем исходный код максимально тщательно на наличие ошибок и повреждённого кода, однако ошибки нельзя исключить на 100%. Мы не несём ответственности за ущерб и/или потерю данных, вызванные приложением.\n" +
         "- Если исключение ответственности неприменимо, мы несём ответственность только за грубую небрежность и умышленные действия."
+    override val feedCommentNotifBody = "Прокомментировал вашу запись: %s"
+    override val feedCommentLikeNotif = "Понравился ваш комментарий в ленте."
+    override val feedPostLikeNotif = "Понравилась ваша запись в ленте."
+    override val blockContact = "Заблокировать контакт"
+    override val unblockContact = "Разблокировать"
+    override val blockedContacts = "Заблокированные контакты"
+    override val blockedContactsEmpty = "Нет заблокированных контактов."
+    override val contactBlockedToast = "Контакт заблокирован."
+    override val contactUnblockedToast = "Контакт разблокирован."
+    override val confirmBlockTitle = "Заблокировать контакт?"
+    override val confirmBlockMessage = "Вы больше не будете получать сообщения и звонки от %1\$s."
+    override val blockedStatusLabel = "Заблокирован"
+    override val blockedContactsSubtitle = "Управление списком заблокированных контактов"
 }

@@ -323,6 +323,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
+        if (intent?.action == FcmPushManager.ACTION_OPEN_FEED) {
+            val postId = intent.getStringExtra(FcmPushManager.EXTRA_FEED_POST_ID)
+            intent.removeExtra(FcmPushManager.EXTRA_FEED_POST_ID)
+            viewModel.openFeedFromNotification(postId)
+            return
+        }
         val targetRoomJid = intent?.getStringExtra(FcmPushManager.EXTRA_ROOM_JID)
         val isWhisper = intent?.action == FcmPushManager.ACTION_OPEN_WHISPER ||
             intent?.getBooleanExtra(FcmPushManager.EXTRA_IS_WHISPER, false) == true

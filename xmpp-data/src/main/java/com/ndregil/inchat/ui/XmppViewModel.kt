@@ -72,6 +72,11 @@ data class WhisperNotificationToken(
     val senderNickname: String
 )
 
+data class FeedNotificationToken(
+    val token: Long = System.nanoTime(),
+    val postId: String? = null
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -85,6 +90,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val rosterContacts: StateFlow<List<RosterContact>> = repository.rosterContacts
     val rosterPresenceMap: StateFlow<Map<String, UserPresence>> = repository.rosterPresenceMap
     val isRosterLoading: StateFlow<Boolean> = repository.isRosterLoading
+    val blockedJids: StateFlow<Set<String>> = repository.blockedJids
     val autoApproveSubscription: StateFlow<Boolean> = repository.autoApproveSubscription
     fun setAutoApproveSubscription(enabled: Boolean) {
         repository.setAutoApproveSubscription(enabled)
@@ -2245,6 +2251,21 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         _whisperNotificationToken.value = null
     }
 
+    private val _feedNotificationToken = MutableStateFlow<FeedNotificationToken?>(null)
+    val feedNotificationToken: StateFlow<FeedNotificationToken?> = _feedNotificationToken.asStateFlow()
+
+    fun openFeedFromNotification(postId: String? = null) {
+        clearSelectedRoom()
+        _feedNotificationToken.value = FeedNotificationToken(
+            token = System.nanoTime(),
+            postId = postId?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun consumeFeedNotificationToken() {
+        _feedNotificationToken.value = null
+    }
+
     /**
      * Hooks a custom MessageListener callback to receive incoming MUC messages directly in UI.
      */
@@ -2327,6 +2348,20 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             repository.addRosterContactToGroup(jid, group)
         }
     }
+
+    fun blockContact(jid: String) {
+        viewModelScope.launch {
+            repository.blockContact(jid)
+        }
+    }
+
+    fun unblockContact(jid: String) {
+        viewModelScope.launch {
+            repository.unblockContact(jid)
+        }
+    }
+
+    fun isContactBlocked(jid: String): Boolean = repository.isContactBlocked(jid)
 
     fun acceptSubscriptionRequest(jid: String) {
         viewModelScope.launch {
