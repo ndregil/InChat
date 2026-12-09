@@ -98,6 +98,7 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
     CONNECTION("Pengaturan Koneksi", "Server host, port, TLS, status koneksi & protokol XEP", Icons.Default.Router),
     NOTIFICATION("Pengaturan Notifikasi", "Push notification, stabilitas background & anti-kill", Icons.Default.Notifications),
     SECURITY("Enkripsi & Keamanan (OMEMO)", "Enkripsi OMEMO (XEP-0384), sidik jari kunci, verifikasi perangkat & OpenPGP", Icons.Default.Lock),
+    BLOCKED_CONTACTS("Kontak Diblokir", "Kelola daftar kontak yang diblokir", Icons.Default.Block),
     UPDATE("Pengaturan Pembaruan", "Periksa pembaruan APK, cek harian & izin instalasi", Icons.Default.SystemUpdate),
     MISC("Pengaturan Lainnya", "Konfigurasi tingkat lanjut, stanza stream debug", Icons.Default.Build),
     ABOUT("Tentang Aplikasi", "Informasi versi, lisensi & pengembang", Icons.Default.Info);
@@ -115,6 +116,7 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
             CONNECTION -> s.settingsConnectionTitle
             NOTIFICATION -> s.settingsNotificationTitle
             SECURITY -> "Enkripsi & Keamanan (OMEMO)"
+            BLOCKED_CONTACTS -> s.blockedContacts
             UPDATE -> s.settingsUpdateTitle
             MISC -> s.settingsMiscTitle
             ABOUT -> s.settingsAboutTitle
@@ -134,6 +136,7 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
             CONNECTION -> s.settingsConnectionSubtitle
             NOTIFICATION -> s.settingsNotificationSubtitle
             SECURITY -> "Enkripsi OMEMO (XEP-0384), sidik jari perangkat, verifikasi & OpenPGP"
+            BLOCKED_CONTACTS -> s.blockedContactsSubtitle
             UPDATE -> s.settingsUpdateSubtitle
             MISC -> s.settingsMiscSubtitle
             ABOUT -> s.settingsAboutSubtitle
@@ -188,7 +191,10 @@ fun SettingsScreen(
     onGoogleAdminSignedIn: () -> Unit = {},
     onGoogleAdminSignOut: () -> Unit = {},
     onAddJelajahAdmin: suspend (String, String) -> Result<Unit> = { _, _ -> Result.failure(Exception("Unavailable")) },
-    onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) }
+    onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) },
+    blockedJids: Set<String> = emptySet(),
+    rosterContacts: List<com.ndregil.inchat.data.model.RosterContact> = emptyList(),
+    onUnblockContact: (String) -> Unit = {}
 ) {
     var selectedCategory by remember { mutableStateOf<SubSettingCategory?>(null) }
 
@@ -264,7 +270,10 @@ fun SettingsScreen(
                 onGoogleAdminSignedIn = onGoogleAdminSignedIn,
                 onGoogleAdminSignOut = onGoogleAdminSignOut,
                 onAddJelajahAdmin = onAddJelajahAdmin,
-                onRemoveJelajahAdmin = onRemoveJelajahAdmin
+                onRemoveJelajahAdmin = onRemoveJelajahAdmin,
+                blockedJids = blockedJids,
+                rosterContacts = rosterContacts,
+                onUnblockContact = onUnblockContact
             )
         }
     }
@@ -627,7 +636,10 @@ fun SubSettingDetailScreen(
     onGoogleAdminSignedIn: () -> Unit = {},
     onGoogleAdminSignOut: () -> Unit = {},
     onAddJelajahAdmin: suspend (String, String) -> Result<Unit> = { _, _ -> Result.failure(Exception("Unavailable")) },
-    onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) }
+    onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) },
+    blockedJids: Set<String> = emptySet(),
+    rosterContacts: List<com.ndregil.inchat.data.model.RosterContact> = emptyList(),
+    onUnblockContact: (String) -> Unit = {}
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -731,6 +743,11 @@ fun SubSettingDetailScreen(
                     ownOmemoFingerprint = ownOmemoFingerprint,
                     ownOmemoDeviceId = ownOmemoDeviceId,
                     onToggleAutoTrustOmemo = onToggleAutoTrustOmemo
+                )
+                SubSettingCategory.BLOCKED_CONTACTS -> BlockedContactsSubSettings(
+                    blockedJids = blockedJids,
+                    rosterContacts = rosterContacts,
+                    onUnblockContact = onUnblockContact
                 )
                 SubSettingCategory.UPDATE -> UpdateSubSettings(
                     updateUiState = updateUiState,
@@ -4636,6 +4653,196 @@ fun InChatAccountSubSettings(
     }
 }
 
+@Composable
+fun BlockedContactsSubSettings(
+    blockedJids: Set<String>,
+    rosterContacts: List<com.ndregil.inchat.data.model.RosterContact>,
+    onUnblockContact: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val sortedBlocked = remember(blockedJids) { blockedJids.sorted() }
 
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = DndRed.copy(alpha = 0.08f)
+                ),
+                border = BorderStroke(1.dp, DndRed.copy(alpha = 0.25f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        modifier = Modifier.size(46.dp),
+                        shape = CircleShape,
+                        color = DndRed.copy(alpha = 0.15f)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Block,
+                                contentDescription = null,
+                                tint = DndRed,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${strings.blockedContacts} (${sortedBlocked.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = strings.blockedContactsSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
 
+        if (sortedBlocked.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = OnlineGreen.copy(alpha = 0.7f),
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = strings.blockedContactsEmpty,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(sortedBlocked, key = { it }) { blockedJid ->
+                val matchedContact = remember(rosterContacts, blockedJid) {
+                    rosterContacts.find {
+                        it.jid.trim().substringBefore("/").equals(blockedJid, ignoreCase = true)
+                    }
+                }
+                val displayName = matchedContact?.displayName?.takeIf { it.isNotBlank() }
+                    ?: blockedJid.substringBefore("@").ifBlank { blockedJid }
+                val avatarBmp = remember(matchedContact?.avatar) {
+                    matchedContact?.avatar?.let { bytes ->
+                        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                    }
+                }
 
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("blocked_contact_item_$blockedJid"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    ),
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (avatarBmp != null) {
+                                Image(
+                                    bitmap = avatarBmp,
+                                    contentDescription = displayName,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Text(
+                                    text = displayName.take(2).uppercase(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    fontSize = 15.sp
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = blockedJid,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                onUnblockContact(blockedJid)
+                                Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = OnlineGreen
+                            ),
+                            border = BorderStroke(1.dp, OnlineGreen.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("btn_unblock_$blockedJid")
+                        ) {
+                            Text(
+                                text = strings.unblockContact,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

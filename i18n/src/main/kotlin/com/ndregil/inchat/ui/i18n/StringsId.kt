@@ -1140,4 +1140,17 @@ object IndonesianStrings : AppStrings {
         "- Aplikasi ini gratis, boleh disalin, diubah, dan didistribusikan kepada pihak ketiga tanpa biaya (lihat juga bagian lisensi).\n" +
         "- Penggunaan aplikasi ini adalah risiko Anda sendiri. Kami memeriksa kode sumber sebaik mungkin untuk menemukan kesalahan dan kode yang rusak, tetapi kesalahan tidak dapat dikesampingkan 100%. Kami tidak bertanggung jawab atas kerusakan dan/atau kehilangan data yang disebabkan oleh aplikasi.\n" +
         "- Jika pengecualian tanggung jawab tidak dapat diterapkan, kami hanya bertanggung jawab atas kelalaian berat dan kesengajaan."
+    override val feedCommentNotifBody = "Mengomentari postingan Anda: %s"
+    override val feedCommentLikeNotif = "Menyukai komentar Anda di feed."
+    override val feedPostLikeNotif = "Menyukai postingan feed Anda."
+    override val blockContact = "Blokir Kontak"
+    override val unblockContact = "Buka Blokir"
+    override val blockedContacts = "Kontak Diblokir"
+    override val blockedContactsEmpty = "Tidak ada kontak yang diblokir."
+    override val contactBlockedToast = "Kontak diblokir."
+    override val contactUnblockedToast = "Blokir kontak dibuka."
+    override val confirmBlockTitle = "Blokir Kontak?"
+    override val confirmBlockMessage = "Anda tidak akan lagi menerima pesan atau panggilan dari %1\$s."
+    override val blockedStatusLabel = "Diblokir"
+    override val blockedContactsSubtitle = "Kelola daftar kontak yang diblokir"
 }

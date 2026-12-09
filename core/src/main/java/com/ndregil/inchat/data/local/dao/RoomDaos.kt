@@ -306,6 +306,26 @@ interface MessageDao {
     @Query("SELECT MIN(timestamp) FROM messages WHERE LOWER(roomJid) = LOWER(:roomJid) AND messageType = 'OMEMO_DECRYPT_FAILED' AND timestamp >= :minTimestamp")
     suspend fun getEarliestOmemoDecryptFailedTimestamp(roomJid: String, minTimestamp: Long): Long?
 
+    @Query("""
+        SELECT DISTINCT roomJid FROM messages
+        WHERE LTRIM(body) LIKE '[FEED_COMMENT]%'
+           OR LTRIM(body) LIKE '[FEED_LIKE]%'
+           OR LTRIM(body) LIKE '[FEED_COMMENT_LIKE]%'
+           OR LTRIM(body) LIKE '[STORY_UPDATE]%'
+           OR LTRIM(body) LIKE '[STORY_VIEWED]%'
+    """)
+    suspend fun getRoomJidsWithInternalControlMessages(): List<String>
+
+    @Query("""
+        DELETE FROM messages
+        WHERE LTRIM(body) LIKE '[FEED_COMMENT]%'
+           OR LTRIM(body) LIKE '[FEED_LIKE]%'
+           OR LTRIM(body) LIKE '[FEED_COMMENT_LIKE]%'
+           OR LTRIM(body) LIKE '[STORY_UPDATE]%'
+           OR LTRIM(body) LIKE '[STORY_VIEWED]%'
+    """)
+    suspend fun deleteInternalControlMessages(): Int
+
     @Query("DELETE FROM messages WHERE id = :id")
     suspend fun deleteMessage(id: String)
 

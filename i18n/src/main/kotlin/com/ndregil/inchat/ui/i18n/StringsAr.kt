@@ -1109,4 +1109,17 @@ object ArabicStrings : AppStrings {
         "- هذا التطبيق مجاني ويمكن نسخه وتعديله وتوزيعه على أطراف ثالثة دون أي تكلفة (راجع أيضاً قسم الترخيص).\n" +
         "- استخدام هذا التطبيق على مسؤوليتك الخاصة. نحن نفحص الشيفرة المصدرية بأفضل ما يمكن للعثور على الأخطاء والشيفرات المعطلة، ولكن لا يمكن استبعاد الأخطاء بنسبة 100%. نحن غير مسؤولين عن الأضرار و/أو فقدان البيانات الناتج عن التطبيق.\n" +
         "- عندما لا يمكن تطبيق استبعاد المسؤولية، نكون مسؤولين فقط عن الإهمال الجسيم وسوء السلوك المتعمد."
+    override val feedCommentNotifBody = "علق على منشورك: %s"
+    override val feedCommentLikeNotif = "أعجب بتعليقك في الخلاصة."
+    override val feedPostLikeNotif = "أعجب بمنشورك في الخلاصة."
+    override val blockContact = "حظر الاتصال"
+    override val unblockContact = "إلغاء الحظر"
+    override val blockedContacts = "جهات الاتصال المححظورة"
+    override val blockedContactsEmpty = "لا توجد جهات اتصال محظورة."
+    override val contactBlockedToast = "تم حظر جهة الاتصال."
+    override val contactUnblockedToast = "تم إلغاء حظر جهة الاتصال."
+    override val confirmBlockTitle = "حظر جهة الاتصال؟"
+    override val confirmBlockMessage = "لن تتلقى بعد الآن رسائل أو مكالمات من %1\$s."
+    override val blockedStatusLabel = "مححظور"
+    override val blockedContactsSubtitle = "إدارة قائمة جهات الاتصال المححظورة"
 }

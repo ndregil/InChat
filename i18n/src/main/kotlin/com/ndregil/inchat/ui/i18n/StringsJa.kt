@@ -1109,4 +1109,17 @@ object JapaneseStrings : AppStrings {
         "- 本アプリは無料であり、無償で複製、改変、および第三者へ配布することができます（ライセンスのセクションもご参照ください）。\n" +
         "- 本アプリの利用はユーザー自身の責任で行ってください。不具合や破損したコードを見つけるためにソースコードを可能な限り確認していますが、エラーを 100% 排除することはできません。本アプリによって生じた損害および/またはデータ損失について、当社は責任を負いません。\n" +
         "- 免責事項が適用できない場合、重過失および故意による場合にのみ責任を負います。"
+    override val feedCommentNotifBody = "投稿にコメントしました: %s"
+    override val feedCommentLikeNotif = "フィードのコメントにいいねしました。"
+    override val feedPostLikeNotif = "フィードの投稿にいいねしました。"
+    override val blockContact = "連絡先をブロック"
+    override val unblockContact = "ブロック解除"
+    override val blockedContacts = "ブロックした連絡先"
+    override val blockedContactsEmpty = "ブロックされた連絡先はありません。"
+    override val contactBlockedToast = "連絡先をブロックしました。"
+    override val contactUnblockedToast = "連絡先のブロックを解除しました。"
+    override val confirmBlockTitle = "連絡先をブロックしますか？"
+    override val confirmBlockMessage = "%1\$s からのメッセージや通話を受信しなくなります。"
+    override val blockedStatusLabel = "ブロック中"
+    override val blockedContactsSubtitle = "ブロックされた連絡先リストの管理"
 }

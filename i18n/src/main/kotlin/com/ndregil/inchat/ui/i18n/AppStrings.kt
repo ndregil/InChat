@@ -1146,6 +1146,19 @@ interface AppStrings {
     val privacyPolicyContent: String get() = ""
     val termsOfUseLabel: String get() = "Terms of Use"
     val termsOfUseContent: String get() = ""
+    val feedCommentNotifBody: String get() = "Commented on your post: %s"
+    val feedCommentLikeNotif: String get() = "Liked your comment in feed."
+    val feedPostLikeNotif: String get() = "Liked your feed post."
+    val blockContact: String get() = "Block Contact"
+    val unblockContact: String get() = "Unblock Contact"
+    val blockedContacts: String get() = "Blocked Contacts"
+    val blockedContactsEmpty: String get() = "No blocked contacts."
+    val contactBlockedToast: String get() = "Contact blocked."
+    val contactUnblockedToast: String get() = "Contact unblocked."
+    val confirmBlockTitle: String get() = "Block Contact?"
+    val confirmBlockMessage: String get() = "You will no longer receive messages or calls from %1\$s."
+    val blockedStatusLabel: String get() = "Blocked"
+    val blockedContactsSubtitle: String get() = "Manage blocked contacts list"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

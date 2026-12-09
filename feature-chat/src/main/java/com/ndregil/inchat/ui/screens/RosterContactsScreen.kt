@@ -37,8 +37,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -154,6 +156,7 @@ fun RosterContactsScreen(
     }
     val selectedSubTab = pagerState.currentPage
     val contacts by viewModel.rosterContacts.collectAsStateWithLifecycle()
+    val blockedJids by viewModel.blockedJids.collectAsStateWithLifecycle()
     val isRosterLoading by viewModel.isRosterLoading.collectAsStateWithLifecycle()
     val isAddingContact by viewModel.isAddingContact.collectAsStateWithLifecycle()
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
@@ -198,6 +201,7 @@ fun RosterContactsScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var contactToRename by remember { mutableStateOf<RosterContact?>(null) }
     var contactToDelete by remember { mutableStateOf<RosterContact?>(null) }
+    var contactToBlock by remember { mutableStateOf<RosterContact?>(null) }
     var selectedCapsContact by remember { mutableStateOf<RosterContact?>(null) }
 
     val presenceCounts = remember(contacts) {
@@ -216,19 +220,25 @@ fun RosterContactsScreen(
         ContactPresenceCounts(online = online, away = away, dnd = dnd, offline = offline)
     }
 
+    val blockedCount = remember(contacts, blockedJids) {
+        contacts.count { blockedJids.contains(it.jid.trim().substringBefore("/").lowercase()) }
+    }
+
     // Filter contacts based on search and granular presence status
-    val filteredContacts = remember(contacts, searchQuery, selectedFilter) {
+    val filteredContacts = remember(contacts, searchQuery, selectedFilter, blockedJids) {
         contacts.filter { contact ->
             val matchesQuery = searchQuery.isBlank() ||
                 contact.name.contains(searchQuery, ignoreCase = true) ||
                 contact.jid.contains(searchQuery, ignoreCase = true) ||
                 contact.groups.any { it.contains(searchQuery, ignoreCase = true) }
 
+            val isBlocked = blockedJids.contains(contact.jid.trim().substringBefore("/").lowercase())
             val matchesFilter = when (selectedFilter) {
                 "ONLINE" -> contact.presence == UserPresence.ONLINE || contact.presence == UserPresence.CHAT
                 "AWAY" -> contact.presence == UserPresence.AWAY || contact.presence == UserPresence.XA
                 "DND" -> contact.presence == UserPresence.DND
                 "OFFLINE" -> contact.presence == UserPresence.OFFLINE
+                "BLOCKED" -> isBlocked
                 else -> true
             }
 
@@ -559,6 +569,14 @@ fun RosterContactsScreen(
                                     modifier = Modifier.testTag("filter_offline_contacts")
                                 )
                             }
+                            item {
+                                FilterChip(
+                                    selected = selectedFilter == "BLOCKED",
+                                    onClick = { selectedFilter = "BLOCKED" },
+                                    label = { Text("${strings.blockedStatusLabel} ($blockedCount)") },
+                                    modifier = Modifier.testTag("filter_blocked_contacts")
+                                )
+                            }
                         }
 
                         // Contact List or Empty State
@@ -615,8 +633,10 @@ fun RosterContactsScreen(
                                     .testTag("roster_contact_list")
                             ) {
                                 items(filteredContacts, key = { it.jid }) { contact ->
+                                    val isBlocked = blockedJids.contains(contact.jid.trim().substringBefore("/").lowercase())
                                     RosterContactListItem(
                                         contact = contact,
+                                        isBlocked = isBlocked,
                                         onChatClick = {
                                             if (onStartDirectChat != null) {
                                                 onStartDirectChat(contact.jid, contact.displayName)
@@ -626,6 +646,14 @@ fun RosterContactsScreen(
                                         },
                                         onRenameClick = { contactToRename = contact },
                                         onDeleteClick = { contactToDelete = contact },
+                                        onToggleBlockClick = {
+                                            if (isBlocked) {
+                                                viewModel.unblockContact(contact.jid)
+                                                Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                contactToBlock = contact
+                                            }
+                                        },
                                         onCapsClick = { selectedCapsContact = contact },
                                         onCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Audio") },
                                         onVideoCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Video") },
@@ -718,6 +746,43 @@ fun RosterContactsScreen(
         )
     }
 
+    // Block Contact Confirmation Dialog
+    contactToBlock?.let { contact ->
+        AlertDialog(
+            onDismissRequest = { contactToBlock = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Block,
+                    contentDescription = null,
+                    tint = DndRed
+                )
+            },
+            title = { Text(strings.confirmBlockTitle) },
+            text = { Text(String.format(strings.confirmBlockMessage, contact.displayName)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.blockContact(contact.jid)
+                        Toast.makeText(context, strings.contactBlockedToast, Toast.LENGTH_SHORT).show()
+                        contactToBlock = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DndRed,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_block_contact_button")
+                ) {
+                    Text(strings.blockContact)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { contactToBlock = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
     pendingContactAttachment?.let { pending ->
         AttachmentSendDialog(
             attachment = pending,
@@ -747,9 +812,11 @@ fun RosterContactsScreen(
 @Composable
 fun RosterContactListItem(
     contact: RosterContact,
+    isBlocked: Boolean = false,
     onChatClick: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onToggleBlockClick: (() -> Unit)? = null,
     onCapsClick: () -> Unit = {},
     onCallClick: () -> Unit,
     onVideoCallClick: () -> Unit,
@@ -886,6 +953,21 @@ fun RosterContactListItem(
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (isBlocked) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = DndRed.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        text = strings.blockedStatusLabel,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DndRed,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
                             }
@@ -1143,6 +1225,28 @@ fun RosterContactListItem(
                                     onRenameClick()
                                 }
                             )
+                            if (onToggleBlockClick != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (isBlocked) strings.unblockContact else strings.blockContact,
+                                            color = if (isBlocked) OnlineGreen else DndRed
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isBlocked) Icons.Default.CheckCircle else Icons.Default.Block,
+                                            contentDescription = null,
+                                            tint = if (isBlocked) OnlineGreen else DndRed
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onToggleBlockClick()
+                                    },
+                                    modifier = Modifier.testTag("menu_toggle_block_${contact.jid}")
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(strings.deleteContact) },
                                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },

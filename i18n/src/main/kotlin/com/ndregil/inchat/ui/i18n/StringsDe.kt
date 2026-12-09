@@ -1109,4 +1109,17 @@ object GermanStrings : AppStrings {
         "- Diese App ist kostenlos und darf kopiert, verändert und unentgeltlich an Dritte weitergegeben werden (siehe auch Abschnitt Lizenz).\n" +
         "- Die Nutzung dieser App erfolgt auf eigenes Risiko. Wir prüfen den Quellcode bestmöglich auf Fehler und fehlerhaften Code, jedoch können Fehler nicht zu 100 % ausgeschlossen werden. Wir haften nicht für Schäden und/oder Datenverlust, die durch die App verursacht werden.\n" +
         "- Soweit ein Haftungsausschluss nicht anwendbar ist, haften wir nur für grobe Fahrlässigkeit und Vorsatz."
+    override val feedCommentNotifBody = "Hat deinen Beitrag kommentiert: %s"
+    override val feedCommentLikeNotif = "Hat deinen Kommentar im Feed geliked."
+    override val feedPostLikeNotif = "Hat deinen Feed-Beitrag geliked."
+    override val blockContact = "Kontakt blockieren"
+    override val unblockContact = "Entblocken"
+    override val blockedContacts = "Blockierte Kontakte"
+    override val blockedContactsEmpty = "Keine blockierten Kontakte."
+    override val contactBlockedToast = "Kontakt blockiert."
+    override val contactUnblockedToast = "Kontakt entblockt."
+    override val confirmBlockTitle = "Kontakt blockieren?"
+    override val confirmBlockMessage = "Sie erhalten keine Nachrichten oder Anrufe mehr von %1\$s."
+    override val blockedStatusLabel = "Blockiert"
+    override val blockedContactsSubtitle = "Blockierte Kontakte verwalten"
 }
