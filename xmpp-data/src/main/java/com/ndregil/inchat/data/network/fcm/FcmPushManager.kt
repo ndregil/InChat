@@ -65,6 +65,8 @@ object FcmPushManager {
     const val EXTRA_WHISPER_TOKEN = "extra_whisper_token"
     const val EXTRA_REPLY_TEXT = "extra_reply_text"
     const val EXTRA_FEED_POST_ID = "extra_feed_post_id"
+    const val EXTRA_FEED_COMMENT_ID = "extra_feed_comment_id"
+    const val EXTRA_FEED_OPEN_COMMENTS = "extra_feed_open_comments"
     const val ACTION_MARK_AS_READ = "com.ndregil.inchat.ACTION_MARK_AS_READ"
     const val ACTION_REPLY = "com.ndregil.inchat.ACTION_REPLY"
     const val ACTION_OPEN_WHISPER = "com.ndregil.inchat.ACTION_OPEN_WHISPER"
@@ -531,7 +533,9 @@ object FcmPushManager {
         senderName: String,
         bodyText: String,
         timestamp: Long = System.currentTimeMillis(),
-        postId: String? = null
+        postId: String? = null,
+        commentId: String? = null,
+        openComments: Boolean = false
     ) {
         ensureInitialized(context)
         if (!_isPushEnabled.value) return
@@ -572,6 +576,10 @@ object FcmPushManager {
             if (!postId.isNullOrBlank()) {
                 putExtra(EXTRA_FEED_POST_ID, postId)
             }
+            if (!commentId.isNullOrBlank()) {
+                putExtra(EXTRA_FEED_COMMENT_ID, commentId)
+            }
+            putExtra(EXTRA_FEED_OPEN_COMMENTS, openComments || !commentId.isNullOrBlank())
         }
         val contentPendingIntent = PendingIntent.getActivity(
             appContext,

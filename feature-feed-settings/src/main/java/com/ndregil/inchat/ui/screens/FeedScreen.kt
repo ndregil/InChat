@@ -171,6 +171,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 private val FEED_STORY_COLORS = listOf(
     "#0284C7", "#059669", "#7C3AED", "#DB2777",
@@ -242,6 +243,8 @@ fun FeedScreen(
     var pendingCameraAction by rememberSaveable { mutableStateOf("PHOTO") }
 
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
+    var targetScrollCommentId by remember { mutableStateOf<String?>(null) }
+    var pendingScrollPostId by remember { mutableStateOf<String?>(null) }
     var newCommentText by remember { mutableStateOf("") }
     var pendingCommentAttachment by remember { mutableStateOf<PendingAttachment?>(null) }
     var replyingToComment by remember { mutableStateOf<FeedComment?>(null) }
@@ -257,8 +260,60 @@ fun FeedScreen(
     var adminDeleteConfirmPostId by remember { mutableStateOf<String?>(null) }
     var adminDeleteConfirmComment by remember { mutableStateOf<Pair<String, String>?>(null) } // postId to commentId
 
+    val feedNotificationToken by viewModel.feedNotificationToken.collectAsStateWithLifecycle()
+    val feedListState = rememberLazyListState()
+
     LaunchedEffect(Unit) {
         viewModel.refreshFeed()
+    }
+
+    LaunchedEffect(feedNotificationToken?.token) {
+        val token = feedNotificationToken ?: return@LaunchedEffect
+        if (token.postId.isNullOrBlank()) return@LaunchedEffect
+        viewModel.refreshFeed()
+        delay(8_000L)
+        if (viewModel.feedNotificationToken.value?.token == token.token) {
+            viewModel.consumeFeedNotificationToken()
+        }
+    }
+
+    LaunchedEffect(feedNotificationToken, berandaPosts, jelajahPosts) {
+        val token = feedNotificationToken ?: return@LaunchedEffect
+        val targetPostId = token.postId?.trim()?.takeIf { it.isNotBlank() } ?: run {
+            viewModel.consumeFeedNotificationToken()
+            return@LaunchedEffect
+        }
+        val inBeranda = berandaPosts.find { it.id == targetPostId || it.idAliases.contains(targetPostId) }
+        val inJelajah = jelajahPosts.find { it.id == targetPostId || it.idAliases.contains(targetPostId) }
+        val targetPost = inJelajah ?: inBeranda ?: return@LaunchedEffect
+
+        val targetTab = if (inJelajah != null && (inBeranda == null || targetPost.source == FeedSource.PUBSUB)) 1 else 0
+        selectedTab = targetTab
+        viewingStoryGroupTarget = null
+        activeVideoPlayerPost = null
+        activeCommentVideoSource = null
+        activeFullscreenImageUrl = null
+        showCreateDialog = false
+        showModerationPanel = false
+        showQuickAttachMenu = false
+        showDialogAttachMenu = false
+        showCommentAttachMenu = false
+        replyingToComment = null
+        attachmentTargetIsComment = false
+
+        if (token.openComments || !token.commentId.isNullOrBlank()) {
+            if (activeCommentPostId != targetPost.id) {
+                newCommentText = ""
+                pendingCommentAttachment = null
+            }
+            targetScrollCommentId = token.commentId
+            activeCommentPostId = targetPost.id
+        } else {
+            activeCommentPostId = null
+            targetScrollCommentId = null
+            pendingScrollPostId = targetPost.id
+        }
+        viewModel.consumeFeedNotificationToken()
     }
 
     LaunchedEffect(selectedTab, connectionStatus) {
@@ -479,6 +534,7 @@ fun FeedScreen(
             showModerationPanel -> showModerationPanel = false
             activeCommentPost != null && !isSendingComment -> {
                 activeCommentPostId = null
+                targetScrollCommentId = null
                 pendingCommentAttachment = null
                 replyingToComment = null
                 showCommentAttachMenu = false
@@ -608,7 +664,22 @@ fun FeedScreen(
             }
         }
     ) { paddingValues ->
+        val hasQuickComposer = !(selectedTab == 1 && isBannedFromJelajah)
+        val hasStoriesTray = selectedTab == 0 && (myStories.isNotEmpty() || contactStoryGroups.isNotEmpty())
+        val hasExploreStatusBanner = selectedTab == 1 && !exploreFeedStatus.isNullOrBlank()
+        LaunchedEffect(pendingScrollPostId, selectedTab, displayedPosts, hasQuickComposer, hasStoriesTray, hasExploreStatusBanner) {
+            val targetId = pendingScrollPostId ?: return@LaunchedEffect
+            val postIndex = displayedPosts.indexOfFirst { it.id == targetId || it.idAliases.contains(targetId) }
+            if (postIndex >= 0) {
+                val headerCount = (if (hasQuickComposer) 1 else 0) +
+                    (if (hasStoriesTray) 1 else 0) +
+                    (if (hasExploreStatusBanner) 1 else 0)
+                feedListState.animateScrollToItem(headerCount + postIndex)
+                pendingScrollPostId = null
+            }
+        }
         LazyColumn(
+            state = feedListState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues),
@@ -1028,6 +1099,7 @@ fun FeedScreen(
                                     replyingToComment = null
                                     pendingCommentAttachment = null
                                 }
+                                targetScrollCommentId = null
                                 activeCommentPostId = post.id
                             },
                             onShareClick = { viewModel.sharePost(context, post) },
@@ -1085,6 +1157,7 @@ fun FeedScreen(
         val isJelajahComments = activeCommentPost.source == FeedSource.PUBSUB
         FeedCommentsFullScreenView(
             post = activeCommentPost,
+            targetCommentId = targetScrollCommentId,
             myNickname = myNick,
             commentText = newCommentText,
             onCommentTextChange = { if (it.length <= 1000) newCommentText = it },
@@ -1164,6 +1237,7 @@ fun FeedScreen(
                     newCommentText = ""
                     pendingCommentAttachment = null
                     replyingToComment = null
+                    targetScrollCommentId = null
                 }
             },
             onPostMediaClick = {
@@ -1194,6 +1268,7 @@ fun FeedScreen(
             onDismiss = {
                 if (!isSendingComment) {
                     activeCommentPostId = null
+                    targetScrollCommentId = null
                     pendingCommentAttachment = null
                     replyingToComment = null
                     showCommentAttachMenu = false
@@ -2506,6 +2581,7 @@ private fun FeedAvatarCircle(
 @Composable
 private fun FeedCommentsFullScreenView(
     post: FeedPost,
+    targetCommentId: String? = null,
     myNickname: String = "",
     commentText: String,
     onCommentTextChange: (String) -> Unit,
@@ -2555,6 +2631,17 @@ private fun FeedCommentsFullScreenView(
             .sortedBy { it.timestamp }
             .groupBy { it.parentCommentId!! }
     }
+    val commentItemIndexMap = remember(rootComments, repliesByRoot) {
+        val indexMap = HashMap<String, Int>()
+        var itemIdx = 2 // 0 = comment_post_summary, 1 = comment_section_divider
+        rootComments.forEach { root ->
+            indexMap[root.id] = itemIdx++
+            repliesByRoot[root.id].orEmpty().forEach { reply ->
+                indexMap[reply.id] = itemIdx++
+            }
+        }
+        indexMap
+    }
 
     LaunchedEffect(replyingToComment?.id) {
         if (replyingToComment != null) {
@@ -2563,11 +2650,16 @@ private fun FeedCommentsFullScreenView(
         }
     }
 
-    LaunchedEffect(post.comments.size) {
+    LaunchedEffect(post.id, targetCommentId, post.comments.size) {
         if (post.comments.isNotEmpty() && replyingToComment == null) {
-            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-            if (lastIdx > 0) {
-                listState.animateScrollToItem(lastIdx)
+            val targetedIdx = targetCommentId?.takeIf { it.isNotBlank() }?.let { commentItemIndexMap[it] }
+            if (targetedIdx != null) {
+                listState.animateScrollToItem(targetedIdx)
+            } else {
+                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                if (lastIdx > 0) {
+                    listState.animateScrollToItem(lastIdx)
+                }
             }
         }
     }
@@ -2708,6 +2800,7 @@ private fun FeedCommentsFullScreenView(
                                 comment = rootComment,
                                 avatarBytes = avatarForJid(rootComment.authorJid),
                                 isReply = false,
+                                isHighlighted = !targetCommentId.isNullOrBlank() && rootComment.id == targetCommentId,
                                 myNickname = myNickname,
                                 onLikeClick = { onLikeComment(rootComment) },
                                 onReplyClick = { onReplyToComment(rootComment) },
@@ -2742,6 +2835,7 @@ private fun FeedCommentsFullScreenView(
                                         comment = reply,
                                         avatarBytes = avatarForJid(reply.authorJid),
                                         isReply = true,
+                                        isHighlighted = !targetCommentId.isNullOrBlank() && reply.id == targetCommentId,
                                         myNickname = myNickname,
                                         onLikeClick = { onLikeComment(reply) },
                                         onReplyClick = { onReplyToComment(reply) },
@@ -3086,6 +3180,7 @@ fun CommentItem(
     comment: FeedComment,
     avatarBytes: ByteArray? = null,
     isReply: Boolean = false,
+    isHighlighted: Boolean = false,
     myNickname: String = "",
     onLikeClick: () -> Unit = {},
     onReplyClick: () -> Unit = {},
@@ -3118,8 +3213,19 @@ fun CommentItem(
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = if (isHighlighted) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                border = BorderStroke(
+                    width = if (isHighlighted) 1.8.dp else 1.2.dp,
+                    color = if (isHighlighted) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(

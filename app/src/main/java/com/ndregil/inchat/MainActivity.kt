@@ -325,8 +325,19 @@ class MainActivity : ComponentActivity() {
     private fun handleNotificationIntent(intent: Intent?) {
         if (intent?.action == FcmPushManager.ACTION_OPEN_FEED) {
             val postId = intent.getStringExtra(FcmPushManager.EXTRA_FEED_POST_ID)
+            val commentId = intent.getStringExtra(FcmPushManager.EXTRA_FEED_COMMENT_ID)
+            val openComments = intent.getBooleanExtra(
+                FcmPushManager.EXTRA_FEED_OPEN_COMMENTS,
+                !commentId.isNullOrBlank()
+            )
             intent.removeExtra(FcmPushManager.EXTRA_FEED_POST_ID)
-            viewModel.openFeedFromNotification(postId)
+            intent.removeExtra(FcmPushManager.EXTRA_FEED_COMMENT_ID)
+            intent.removeExtra(FcmPushManager.EXTRA_FEED_OPEN_COMMENTS)
+            viewModel.openFeedFromNotification(
+                postId = postId,
+                commentId = commentId,
+                openComments = openComments
+            )
             return
         }
         val targetRoomJid = intent?.getStringExtra(FcmPushManager.EXTRA_ROOM_JID)

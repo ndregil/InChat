@@ -487,15 +487,20 @@ fun MultiRoomMainScreen(
 
     // Handle token-based navigation for Feed notifications from status bar
     val feedNotificationToken by viewModel.feedNotificationToken.collectAsStateWithLifecycle()
-    LaunchedEffect(feedNotificationToken) {
-        if (feedNotificationToken == null) return@LaunchedEffect
+    var lastHandledFeedNavToken by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(feedNotificationToken?.token) {
+        val token = feedNotificationToken ?: return@LaunchedEffect
+        if (lastHandledFeedNavToken == token.token) return@LaunchedEffect
+        lastHandledFeedNavToken = token.token
         viewModel.clearSelectedRoom()
         isDirectConversationOpen = false
         showBookmarksScreen = false
         showCustomThemeScreen = false
         showAccountSettingsDirectly = false
         activeNavIndex = 5
-        viewModel.consumeFeedNotificationToken()
+        if (token.postId.isNullOrBlank()) {
+            viewModel.consumeFeedNotificationToken()
+        }
     }
 
     // Update whisperTarget with real occupant once activeRoomOccupants finishes loading

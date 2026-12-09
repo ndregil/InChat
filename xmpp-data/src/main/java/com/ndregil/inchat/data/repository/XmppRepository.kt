@@ -2089,7 +2089,9 @@ class XmppRepository(
                                         senderName = authorName,
                                         bodyText = notifBody,
                                         timestamp = timestamp,
-                                        postId = postId
+                                        postId = postId,
+                                        commentId = commentId,
+                                        openComments = true
                                     )
                                 } catch (_: Exception) {}
                             }
@@ -2140,7 +2142,9 @@ class XmppRepository(
                                         senderName = authorName,
                                         bodyText = strings.feedCommentLikeNotif,
                                         timestamp = timestamp,
-                                        postId = postId
+                                        postId = postId,
+                                        commentId = commentId,
+                                        openComments = true
                                     )
                                 } catch (_: Exception) {}
                             }
@@ -2183,7 +2187,8 @@ class XmppRepository(
                                         senderName = authorName,
                                         bodyText = strings.feedPostLikeNotif,
                                         timestamp = timestamp,
-                                        postId = postId
+                                        postId = postId,
+                                        openComments = false
                                     )
                                 } catch (_: Exception) {}
                             }
