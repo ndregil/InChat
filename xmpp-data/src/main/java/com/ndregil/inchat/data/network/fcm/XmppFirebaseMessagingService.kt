@@ -453,7 +453,9 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                 senderName = authorName,
                                 bodyText = notifBody,
                                 timestamp = timestamp,
-                                postId = postId.takeIf { it.isNotBlank() }
+                                postId = postId.takeIf { it.isNotBlank() },
+                                commentId = commentId.takeIf { it.isNotBlank() },
+                                openComments = true
                             )
                         }
 
@@ -477,7 +479,9 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                 senderName = authorName,
                                 bodyText = strings.feedCommentLikeNotif,
                                 timestamp = timestamp,
-                                postId = postId.takeIf { it.isNotBlank() }
+                                postId = postId.takeIf { it.isNotBlank() },
+                                commentId = commentId.takeIf { it.isNotBlank() },
+                                openComments = true
                             )
                         }
 
@@ -500,7 +504,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                 senderName = authorName,
                                 bodyText = strings.feedPostLikeNotif,
                                 timestamp = timestamp,
-                                postId = postId.takeIf { it.isNotBlank() }
+                                postId = postId.takeIf { it.isNotBlank() },
+                                openComments = false
                             )
                         }
                     }

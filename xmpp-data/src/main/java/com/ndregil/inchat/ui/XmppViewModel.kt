@@ -74,7 +74,9 @@ data class WhisperNotificationToken(
 
 data class FeedNotificationToken(
     val token: Long = System.nanoTime(),
-    val postId: String? = null
+    val postId: String? = null,
+    val commentId: String? = null,
+    val openComments: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -2254,11 +2256,17 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     private val _feedNotificationToken = MutableStateFlow<FeedNotificationToken?>(null)
     val feedNotificationToken: StateFlow<FeedNotificationToken?> = _feedNotificationToken.asStateFlow()
 
-    fun openFeedFromNotification(postId: String? = null) {
+    fun openFeedFromNotification(
+        postId: String? = null,
+        commentId: String? = null,
+        openComments: Boolean = false
+    ) {
         clearSelectedRoom()
         _feedNotificationToken.value = FeedNotificationToken(
             token = System.nanoTime(),
-            postId = postId?.takeIf { it.isNotBlank() }
+            postId = postId?.takeIf { it.isNotBlank() },
+            commentId = commentId?.takeIf { it.isNotBlank() },
+            openComments = openComments || !commentId.isNullOrBlank()
         )
     }
 
