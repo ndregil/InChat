@@ -1117,6 +1117,8 @@ object IndonesianStrings : AppStrings {
     override val bookmarkRoomJidLabel = "JID Room"
     override val bookmarkRoomJidPlaceholder = "ruang@conference.server.com"
     override val bookmarkMoreOptionsDesc = "Opsi lainnya"
+    override val turnOnAutoJoin = "Aktifkan Auto-Join"
+    override val turnOffAutoJoin = "Matikan Auto-Join"
     override val privacyPolicyLabel = "Privacy Policy"
     override val privacyPolicyContent = "PRIVACY POLICY (KEBIJAKAN PRIVASI)\n\n" +
         "InChat adalah klien XMPP yang dapat terhubung ke hampir semua server XMPP. Aplikasi ini tidak akan pernah mengunggah data ke pengembang secara otomatis. Satu-satunya pengecualian adalah data yang dikumpulkan setelah aplikasi mengalami crash, tetapi Anda akan diminta untuk mengirimkan informasi tersebut. Data ini dikirim melalui akun XMPP Anda sendiri, tidak pernah secara otomatis tanpa persetujuan Anda. InChat, maupun pengembangnya tidak memiliki kendali atas data yang Anda kirim melalui aplikasi. Namun, data berikut mungkin diunggah ke penyedia XMPP Anda:\n\n" +

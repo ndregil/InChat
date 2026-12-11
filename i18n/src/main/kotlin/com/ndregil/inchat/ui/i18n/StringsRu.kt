@@ -1086,6 +1086,8 @@ object RussianStrings : AppStrings {
     override val bookmarkRoomJidLabel = "JID комнаты"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "Дополнительные параметры"
+    override val turnOnAutoJoin = "Включить авто-вход"
+    override val turnOffAutoJoin = "Выключить авто-вход"
     override val privacyPolicyLabel = "Политика конфиденциальности"
     override val privacyPolicyContent = "ПОЛИТИКА КОНФИДЕНЦИАЛЬНОСТИ\n\n" +
         "InChat — это XMPP-клиент, который может подключаться практически к любому XMPP-серверу. Это приложение никогда не загружает данные разработчику автоматически. Единственным исключением являются данные, собираемые после сбоя приложения, но перед их отправкой у вас будет запрошено подтверждение. Эти данные отправляются через вашу собственную учётную запись XMPP и никогда автоматически без вашего согласия. Ни InChat, ни его разработчики не контролируют данные, которые вы отправляете через приложение. Тем не менее следующие данные могут загружаться на ваш XMPP-провайдер:\n\n" +

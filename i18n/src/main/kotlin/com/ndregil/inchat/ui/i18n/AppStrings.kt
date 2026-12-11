@@ -1142,6 +1142,8 @@ interface AppStrings {
     val bookmarkRoomJidLabel: String get() = "Room JID"
     val bookmarkRoomJidPlaceholder: String get() = "room@conference.server.com"
     val bookmarkMoreOptionsDesc: String get() = "More options"
+    val turnOnAutoJoin: String get() = "Turn on Auto-Join"
+    val turnOffAutoJoin: String get() = "Turn off Auto-Join"
     val privacyPolicyLabel: String get() = "Privacy Policy"
     val privacyPolicyContent: String get() = ""
     val termsOfUseLabel: String get() = "Terms of Use"

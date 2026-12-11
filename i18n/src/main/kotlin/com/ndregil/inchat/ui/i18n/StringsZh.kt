@@ -1086,6 +1086,8 @@ object ChineseStrings : AppStrings {
     override val bookmarkRoomJidLabel = "聊天室 JID"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "更多选项"
+    override val turnOnAutoJoin = "启用自动加入"
+    override val turnOffAutoJoin = "关闭自动加入"
     override val privacyPolicyLabel = "隐私政策"
     override val privacyPolicyContent = "隐私政策\n\n" +
         "InChat 是一个几乎可以连接到任何 XMPP 服务器的 XMPP 客户端。本应用绝不会自动向开发者上传数据。唯一的例外是应用崩溃后收集的数据，但发送这些信息前会征求您的同意。该数据通过您自己的 XMPP 账号发送，绝不会在未经您同意的情况下自动发送。InChat 及其开发者均无法控制您通过应用发送的数据。不过，以下数据可能会上传至您的 XMPP 服务提供商：\n\n" +

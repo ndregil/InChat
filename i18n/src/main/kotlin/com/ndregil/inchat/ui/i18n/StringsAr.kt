@@ -1086,6 +1086,8 @@ object ArabicStrings : AppStrings {
     override val bookmarkRoomJidLabel = "معرف الغرفة (JID)"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "المزيد من الخيارات"
+    override val turnOnAutoJoin = "تفعيل الانضمام التلقائي"
+    override val turnOffAutoJoin = "إيقاف الانضمام التلقائي"
     override val privacyPolicyLabel = "سياسة الخصوصية"
     override val privacyPolicyContent = "سياسة الخصوصية\n\n" +
         "InChat هو عميل XMPP يمكنه الاتصال بأي خادم XMPP تقريباً. لن يقوم هذا التطبيق أبداً برفع البيانات إلى المطور تلقائياً. الاستثناء الوحيد هو البيانات التي يتم جمعها بعد تعطل التطبيق، وسيُطلب منك إرسال تلك المعلومات. يتم إرسال هذه البيانات عبر حساب XMPP الخاص بك، وليس تلقائياً أبداً دون موافقتك. لا يملك InChat ولا مطوروه أي سيطرة على البيانات التي ترسلها عبر التطبيق. ومع ذلك، قد يتم رفع البيانات التالية إلى مزود XMPP الخاص بك:\n\n" +

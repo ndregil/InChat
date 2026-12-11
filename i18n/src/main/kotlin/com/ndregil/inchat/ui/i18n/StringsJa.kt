@@ -1086,6 +1086,8 @@ object JapaneseStrings : AppStrings {
     override val bookmarkRoomJidLabel = "ルーム JID"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "その他のオプション"
+    override val turnOnAutoJoin = "自動参加を有効化"
+    override val turnOffAutoJoin = "自動参加を無効化"
     override val privacyPolicyLabel = "プライバシーポリシー"
     override val privacyPolicyContent = "プライバシーポリシー\n\n" +
         "InChat は、ほぼすべての XMPP サーバーに接続できる XMPP クライアントです。このアプリが自動的に開発者へデータをアップロードすることは一切ありません。唯一の例外はアプリがクラッシュした後に収集されるデータですが、送信する前に確認を求められます。このデータはユーザー自身の XMPP アカウント経由で送信され、同意なしに自動送信されることはありません。InChat およびその開発者は、アプリを通じてユーザーが送信するデータを管理することはありません。ただし、以下のデータはご自身の XMPP プロバイダーにアップロードされる場合があります:\n\n" +

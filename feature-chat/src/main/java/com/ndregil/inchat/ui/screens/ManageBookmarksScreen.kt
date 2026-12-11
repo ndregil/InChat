@@ -473,7 +473,7 @@ fun ManageBookmarksScreen(
                                         leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text(if (room.isAutoJoin) "Matikan Auto-Join" else "Aktifkan Auto-Join") },
+                                        text = { Text(if (room.isAutoJoin) strings.turnOffAutoJoin else strings.turnOnAutoJoin) },
                                         onClick = {
                                             menuExpandedRoomKey = null
                                             if (onToggleAutoJoinForRoom != null) {
