@@ -34,7 +34,8 @@ fun RegistrationCaptchaScreen(
     challenge: CaptchaChallengeData,
     onSolveCaptcha: (captchaAnswer: String, extraFields: Map<String, String>) -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applySystemBarPadding: Boolean = true
 ) {
     BackHandler { onCancel() }
 
@@ -77,11 +78,16 @@ fun RegistrationCaptchaScreen(
         captchaOk && fieldsOk
     }
 
+    val systemPaddingModifier = if (applySystemBarPadding) {
+        Modifier.statusBarsPadding().navigationBarsPadding()
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .then(systemPaddingModifier)
             .padding(16.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,

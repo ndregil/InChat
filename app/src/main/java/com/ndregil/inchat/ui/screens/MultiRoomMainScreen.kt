@@ -607,6 +607,7 @@ fun MultiRoomMainScreen(
     LaunchedEffect(navigateToContactsToken) {
         if (navigateToContactsToken > 0L) {
             activeNavIndex = 2
+            showAddAccountDialog = false
             showAccountSettingsDirectly = false
             showBookmarksScreen = false
             showCustomThemeScreen = false
@@ -722,6 +723,7 @@ fun MultiRoomMainScreen(
                             coroutineScope.launch { drawerState.close() }
                         },
                         onAddAccount = {
+                            viewModel.resetRegistrationState()
                             showAddAccountDialog = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -3041,6 +3043,7 @@ fun MultiRoomMainScreen(
                             savedAccounts = viewModel.savedAccounts.collectAsStateWithLifecycle().value,
                             onSwitchAccount = { jid -> viewModel.switchToSavedAccount(jid) },
                             onAddAccount = {
+                                viewModel.resetRegistrationState()
                                 showAddAccountDialog = true
                             },
                             onRemoveAccount = { jid -> viewModel.removeSavedAccount(jid) },
@@ -3518,11 +3521,32 @@ fun MultiRoomMainScreen(
     }
 
     if (showAddAccountDialog) {
-        com.ndregil.inchat.ui.components.AddAccountDialog(
-            onDismiss = { showAddAccountDialog = false },
+        AddOrRegisterAccountDialog(
+            registrationState = registrationState,
+            onDismiss = {
+                viewModel.resetRegistrationState()
+                showAddAccountDialog = false
+            },
             onAddAccount = { jid, pwd, host, port, useTls ->
                 viewModel.addAndConnectAccount(jid, pwd, host, port, useTls)
                 showAddAccountDialog = false
+            },
+            onRegisterAccount = { user, pass, dom, host, port, nick, email, tls ->
+                viewModel.registerAccount(
+                    username = user,
+                    password = pass,
+                    domain = dom,
+                    host = host,
+                    port = port,
+                    nickname = nick,
+                    email = email,
+                    useTls = tls,
+                    autoLogin = true
+                )
+            },
+            onResetRegistrationState = { viewModel.resetRegistrationState() },
+            onSolveCaptcha = { challenge, answer, extraFields ->
+                viewModel.submitCaptchaAnswer(challenge, answer, extraFields, autoLogin = true)
             }
         )
     }
