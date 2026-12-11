@@ -496,14 +496,15 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_21_22,
                 AppDatabase.MIGRATION_22_23,
                 AppDatabase.MIGRATION_23_24,
-                AppDatabase.MIGRATION_24_25
+                AppDatabase.MIGRATION_24_25,
+                AppDatabase.MIGRATION_25_26
             )
             .build()
 
         kotlinx.coroutines.runBlocking {
             val acc = roomDb.accountDao().getActiveAccountSync()
             assertEquals("u@ex.com", acc?.jid)
-            val msg = roomDb.messageDao().getMessageByIdSync("m1")
+            val msg = roomDb.messageDao().getMessageByIdSyncForAccount("u@ex.com", "m1")
             assertEquals("Pesan lama v14", msg?.body)
             assertEquals(false, msg?.isEncrypted)
             val avatar = roomDb.avatarDao().getAvatarByJid("b@ex.com")
@@ -519,5 +520,42 @@ class AppDatabaseMigrationTest {
         }
         roomDb.close()
         context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun migrate25To26_scopesTablesByAccountJidAndSupportsDuplicateRoomAcrossAccounts() {
+        val db = helper.createDatabase(TEST_DB, 25)
+        db.execSQL("""
+            INSERT INTO accounts (jid, username, domain, nickname, host, port, useTls, statusMessage, password, isActive, lastActiveTime)
+            VALUES ('Alice@Example.com/mob', 'alice', 'example.com', 'Alice', 'example.com', 5222, 1, 'Online', 'pw', 1, 1700000000000)
+        """)
+        db.execSQL("""
+            INSERT INTO rooms (jid, name, topic, myNickname, occupantCount, unreadCount, lastMessageText, lastMessageTime, isJoined, isBookmarked, myRole, myAffiliation, colorHex, password, isAutoJoin, bubbleTheme, wallpaperStyle, isGroupChat)
+            VALUES ('inchat@conference.siacs.eu', 'InChat', 'Public', 'Alice', 5, 1, 'Halo', 1700000100000, 1, 1, 'PARTICIPANT', 'MEMBER', '#0284C7', NULL, 1, 'dregil-theme', 'default', 1)
+        """)
+        db.execSQL("""
+            INSERT INTO messages (id, roomJid, senderJid, senderNickname, body, timestamp, isMine, messageType, status, isEncrypted)
+            VALUES ('msg-1', 'inchat@conference.siacs.eu', 'alice@example.com', 'Alice', 'Hai!', 1700000100000, 1, 'GROUPCHAT', 'SENT', 0)
+        """)
+        db.close()
+
+        val migratedDb = helper.runMigrationsAndValidate(TEST_DB, 26, true, AppDatabase.MIGRATION_25_26)
+
+        val roomCursor = migratedDb.query("SELECT accountJid, jid, unreadCount FROM rooms WHERE jid = 'inchat@conference.siacs.eu'")
+        assertTrue(roomCursor.moveToFirst())
+        assertEquals("alice@example.com", roomCursor.getString(0))
+        assertEquals(1, roomCursor.getInt(2))
+        roomCursor.close()
+
+        migratedDb.execSQL("""
+            INSERT INTO rooms (jid, name, topic, myNickname, occupantCount, unreadCount, lastMessageText, lastMessageTime, isJoined, isBookmarked, myRole, myAffiliation, colorHex, password, isAutoJoin, bubbleTheme, wallpaperStyle, isGroupChat, accountJid)
+            VALUES ('inchat@conference.siacs.eu', 'InChat', 'Public', 'Bob', 5, 0, '', 1700000200000, 1, 1, 'PARTICIPANT', 'MEMBER', '#0284C7', NULL, 1, 'dregil-theme', 'default', 1, 'bob@example.com')
+        """)
+        val allRooms = migratedDb.query("SELECT COUNT(*) FROM rooms WHERE jid = 'inchat@conference.siacs.eu'")
+        assertTrue(allRooms.moveToFirst())
+        assertEquals(2, allRooms.getInt(0))
+        allRooms.close()
+
+        migratedDb.close()
     }
 }

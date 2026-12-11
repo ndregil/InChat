@@ -132,6 +132,39 @@ class XmppConnectionService(
         startWatchdog()
     }
 
+    private fun hasAnyReconnectableAccount(): Boolean {
+        val accounts = repository.savedAccountsListSnapshot()
+        if (accounts.isEmpty()) {
+            return repository.connectionErrorType.value != ConnectionErrorType.AUTH_FAILED
+        }
+        val errorTypes = repository.accountConnectionErrorTypes.value
+        val enabledAccounts = accounts.filter { it.isActive }
+        if (enabledAccounts.isEmpty()) return false
+        return enabledAccounts.any { acct ->
+            val key = acct.jid.trim().substringBefore("/").lowercase()
+            errorTypes[key] != ConnectionErrorType.AUTH_FAILED
+        }
+    }
+
+    private fun hasDisconnectedEnabledAccount(): Boolean {
+        val accounts = repository.savedAccountsListSnapshot()
+        if (accounts.isEmpty()) {
+            val status = repository.connectionStatus.value
+            return (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) &&
+                repository.connectionErrorType.value != ConnectionErrorType.AUTH_FAILED
+        }
+        val statuses = repository.accountConnectionStatuses.value
+        val errorTypes = repository.accountConnectionErrorTypes.value
+        return accounts.any { acct ->
+            if (!acct.isActive) return@any false
+            val key = acct.jid.trim().substringBefore("/").lowercase()
+            val status = statuses[key] ?: ConnectionStatus.DISCONNECTED
+            val errType = errorTypes[key]
+            (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) &&
+                errType != ConnectionErrorType.AUTH_FAILED
+        }
+    }
+
     private fun startWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
@@ -140,10 +173,8 @@ class XmppConnectionService(
                 delay(30000) // Check every 30 seconds
                 tickCount++
                 isNetworkAvailable = checkInternetAvailable()
-                if (isNetworkAvailable &&
-                    (repository.connectionStatus.value == ConnectionStatus.DISCONNECTED ||
-                     repository.connectionStatus.value == ConnectionStatus.ERROR)) {
-                    Log.d(TAG, "Watchdog detected disconnected state, triggering reconnection.")
+                if (isNetworkAvailable && hasDisconnectedEnabledAccount()) {
+                    Log.d(TAG, "Watchdog detected disconnected enabled account(s), triggering reconnection.")
                     triggerReconnection()
                 }
                 if (tickCount % 2 == 0) {
@@ -158,11 +189,17 @@ class XmppConnectionService(
     private fun observeConnectionStatus() {
         statusObserverJob?.cancel()
         statusObserverJob = scope.launch {
-            repository.connectionStatus.collectLatest { status ->
-                if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) {
+            kotlinx.coroutines.flow.combine(
+                repository.connectionStatus,
+                repository.accountConnectionStatuses,
+                repository.savedAccounts
+            ) { _, _, _ ->
+                hasDisconnectedEnabledAccount()
+            }.collectLatest { needsReconnect ->
+                if (needsReconnect) {
                     isNetworkAvailable = checkInternetAvailable()
                     if (isNetworkAvailable) {
-                        Log.d(TAG, "Connection lost but network is available, scheduled retry.")
+                        Log.d(TAG, "Enabled account connection lost while network is available, scheduling retry.")
                         triggerReconnection()
                     }
                 }
@@ -180,27 +217,23 @@ class XmppConnectionService(
                 return@launch
             }
 
-            // Do not probe or reconnect if authentication permanently failed or no account configured
-            val lastErrType = repository.connectionErrorType.value
-            if (lastErrType == ConnectionErrorType.AUTH_FAILED) {
-                Log.w(TAG, "Skipping network change probe because last error was AUTH_FAILED.")
+            if (!hasAnyReconnectableAccount()) {
+                Log.w(TAG, "Skipping network change probe: no enabled reconnectable accounts (or all AUTH_FAILED).")
                 return@launch
             }
 
-            Log.i(TAG, "Executing network change probe for network $network (isNew=$isNew)")
-            val isAlive = repository.probeConnection(timeoutMs = 2500L)
-            if (!isAlive) {
-                Log.w(TAG, "Network change probe failed; triggering forced reconnection check.")
+            Log.i(TAG, "Executing network change probe across enabled accounts for network $network (isNew=$isNew)")
+            val results = repository.probeAllConnections(timeoutMs = 2500L)
+            if (results.isEmpty() || results.values.any { !it }) {
+                Log.w(TAG, "Network change probe found unreachable session(s); triggering reconnection check.")
                 repository.performReconnectCheckIfNeeded(ignoreCooldown = true)
             }
         }
     }
 
     private fun triggerReconnection(ignoreCooldown: Boolean = false) {
-        // Do not reconnect if AUTH_FAILED
-        val lastErrType = repository.connectionErrorType.value
-        if (lastErrType == ConnectionErrorType.AUTH_FAILED) {
-            Log.w(TAG, "Skipping triggerReconnection because last error was AUTH_FAILED.")
+        if (!hasAnyReconnectableAccount()) {
+            Log.w(TAG, "Skipping triggerReconnection because no enabled reconnectable account is available.")
             return
         }
 
@@ -225,8 +258,8 @@ class XmppConnectionService(
                     isDelayingReconnect = false
                 }
                 isNetworkAvailable = checkInternetAvailable()
-                if (isNetworkAvailable && repository.connectionErrorType.value != ConnectionErrorType.AUTH_FAILED) {
-                    Log.i(TAG, "Attempting to reconnect XMPP...")
+                if (isNetworkAvailable && hasAnyReconnectableAccount()) {
+                    Log.i(TAG, "Attempting to reconnect enabled XMPP account(s)...")
                     repository.performReconnectCheckIfNeeded(ignoreCooldown = ignoreCooldown)
                 }
             }

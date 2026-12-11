@@ -41,7 +41,8 @@ data class PushMessagePayload(
     val timestamp: Long = System.currentTimeMillis(),
     val isMention: Boolean = false,
     val serverMsgId: String? = null,
-    val stanzaId: String? = null
+    val stanzaId: String? = null,
+    val accountJid: String = ""
 )
 
 data class RegisteredPushState(
@@ -64,6 +65,7 @@ object FcmPushManager {
     const val CHANNEL_DIRECT = "xmpp_direct_channel"
     const val CHANNEL_FEED = "xmpp_feed_channel"
     const val EXTRA_ROOM_JID = "target_room_jid"
+    const val EXTRA_ACCOUNT_JID = "extra_account_jid"
     const val EXTRA_NOTIFICATION_ID = "notification_id"
     const val EXTRA_IS_DIRECT = "extra_is_direct"
     const val EXTRA_IS_WHISPER = "extra_is_whisper"
@@ -117,6 +119,7 @@ object FcmPushManager {
 
     private data class RoomNotificationState(
         val roomJid: String,
+        var accountJid: String = "",
         var channelId: String,
         var roomTitle: String?,
         var isDirect: Boolean,
@@ -127,6 +130,7 @@ object FcmPushManager {
 
     private data class RoomNotificationSnapshot(
         val roomJid: String,
+        val accountJid: String,
         val channelId: String,
         val roomTitle: String?,
         val isDirect: Boolean,
@@ -175,9 +179,15 @@ object FcmPushManager {
     private val _lastReceivedPayload = MutableStateFlow<PushMessagePayload?>(null)
     val lastReceivedPayload: StateFlow<PushMessagePayload?> = _lastReceivedPayload.asStateFlow()
 
-    // Tracks currently active/foreground room JID to avoid spamming alerts if user is in that room
+    // Tracks currently active/foreground room JID and owning account JID to avoid spamming alerts while viewing
     @Volatile
     var activeRoomJid: String? = null
+
+    @Volatile
+    var activeAccountJid: String? = null
+
+    @Volatile
+    var hasMultipleAccounts: Boolean = false
 
     private val initLock = Any()
     @Volatile
@@ -319,8 +329,23 @@ object FcmPushManager {
         prefs.edit().putBoolean(KEY_NOTIF_PERM_REQUESTED, true).apply()
     }
 
-    fun getRegisteredPushState(context: Context): RegisteredPushState? {
+    private fun normalizeAccountKey(accountJid: String): String =
+        accountJid.trim().substringBefore("/").lowercase(Locale.ROOT)
+
+    fun getRegisteredPushState(context: Context, accountJid: String = ""): RegisteredPushState? {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cleanAcct = normalizeAccountKey(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            val suffix = "_$cleanAcct"
+            val acctPushJid = prefs.getString("$KEY_REG_PUSH_JID$suffix", null)?.takeIf { it.isNotBlank() }
+            val acctNode = prefs.getString("$KEY_REG_PUSH_NODE$suffix", null)?.takeIf { it.isNotBlank() }
+            val acctToken = prefs.getString("$KEY_REG_FCM_TOKEN$suffix", null)?.takeIf { it.isNotBlank() }
+            if (acctPushJid != null && acctNode != null && acctToken != null) {
+                return RegisteredPushState(cleanAcct, acctPushJid, acctNode, acctToken)
+            }
+            val legacyAcct = prefs.getString(KEY_REG_ACCOUNT_JID, null)?.let(::normalizeAccountKey).orEmpty()
+            if (legacyAcct != cleanAcct) return null
+        }
         val acct = prefs.getString(KEY_REG_ACCOUNT_JID, null)?.takeIf { it.isNotBlank() } ?: return null
         val pushJid = prefs.getString(KEY_REG_PUSH_JID, null)?.takeIf { it.isNotBlank() } ?: return null
         val node = prefs.getString(KEY_REG_PUSH_NODE, null)?.takeIf { it.isNotBlank() } ?: return null
@@ -335,7 +360,7 @@ object FcmPushManager {
         node: String,
         token: String
     ): Boolean {
-        val existing = getRegisteredPushState(context) ?: return false
+        val existing = getRegisteredPushState(context, accountJid) ?: return false
         return existing.accountJid.equals(accountJid, ignoreCase = true) &&
             existing.pushServiceJid.equals(pushServiceJid, ignoreCase = true) &&
             existing.node == node &&
@@ -350,22 +375,47 @@ object FcmPushManager {
         token: String
     ) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_REG_ACCOUNT_JID, accountJid)
-            .putString(KEY_REG_PUSH_JID, pushServiceJid)
-            .putString(KEY_REG_PUSH_NODE, node)
-            .putString(KEY_REG_FCM_TOKEN, token)
-            .apply()
+        val cleanAcct = normalizeAccountKey(accountJid)
+        prefs.edit().apply {
+            if (cleanAcct.isNotBlank()) {
+                val suffix = "_$cleanAcct"
+                putString("$KEY_REG_ACCOUNT_JID$suffix", cleanAcct)
+                putString("$KEY_REG_PUSH_JID$suffix", pushServiceJid)
+                putString("$KEY_REG_PUSH_NODE$suffix", node)
+                putString("$KEY_REG_FCM_TOKEN$suffix", token)
+            }
+            putString(KEY_REG_ACCOUNT_JID, cleanAcct.ifBlank { accountJid })
+            putString(KEY_REG_PUSH_JID, pushServiceJid)
+            putString(KEY_REG_PUSH_NODE, node)
+            putString(KEY_REG_FCM_TOKEN, token)
+            apply()
+        }
     }
 
-    fun clearRegisteredPushState(context: Context) {
+    fun clearRegisteredPushState(context: Context, accountJid: String = "") {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .remove(KEY_REG_ACCOUNT_JID)
-            .remove(KEY_REG_PUSH_JID)
-            .remove(KEY_REG_PUSH_NODE)
-            .remove(KEY_REG_FCM_TOKEN)
-            .apply()
+        val cleanAcct = normalizeAccountKey(accountJid)
+        prefs.edit().apply {
+            if (cleanAcct.isNotBlank()) {
+                val suffix = "_$cleanAcct"
+                remove("$KEY_REG_ACCOUNT_JID$suffix")
+                remove("$KEY_REG_PUSH_JID$suffix")
+                remove("$KEY_REG_PUSH_NODE$suffix")
+                remove("$KEY_REG_FCM_TOKEN$suffix")
+                val legacyAcct = prefs.getString(KEY_REG_ACCOUNT_JID, null)?.let(::normalizeAccountKey).orEmpty()
+                if (legacyAcct == cleanAcct) {
+                    remove(KEY_REG_ACCOUNT_JID)
+                    remove(KEY_REG_PUSH_JID)
+                    remove(KEY_REG_PUSH_NODE)
+                    remove(KEY_REG_FCM_TOKEN)
+                }
+            } else {
+                prefs.all.keys
+                    .filter { it.startsWith("xep0357_") }
+                    .forEach { remove(it) }
+            }
+            apply()
+        }
     }
 
     /**
@@ -377,12 +427,17 @@ object FcmPushManager {
         isMention: Boolean,
         isWhisper: Boolean,
         isDirect: Boolean,
-        isOmemo: Boolean = false
+        isOmemo: Boolean = false,
+        accountJid: String = ""
     ): Boolean {
         if (!_isPushEnabled.value) return false
-        if (isAppInForeground && !activeRoomJid.isNullOrBlank() &&
+        val matchesActiveRoom = !activeRoomJid.isNullOrBlank() &&
             activeRoomJid.equals(roomJid, ignoreCase = true)
-        ) {
+        val cleanAcct = normalizeAccountKey(accountJid)
+        val matchesActiveAccount = activeAccountJid.isNullOrBlank() ||
+            cleanAcct.isBlank() ||
+            activeAccountJid.equals(cleanAcct, ignoreCase = true)
+        if (isAppInForeground && matchesActiveRoom && matchesActiveAccount) {
             return false
         }
         return when (notificationMode) {
@@ -475,8 +530,13 @@ object FcmPushManager {
         ensureInitialized(context)
         if (!_isPushEnabled.value) return
 
-        // If the user is currently viewing this room in foreground, suppress notification
-        if (isAppInForeground && activeRoomJid != null && activeRoomJid.equals(payload.roomJid, ignoreCase = true)) {
+        // If the user is currently viewing this room for this account in foreground, suppress notification
+        val cleanPayloadAcct = normalizeAccountKey(payload.accountJid)
+        val matchesActiveRoom = activeRoomJid != null && activeRoomJid.equals(payload.roomJid, ignoreCase = true)
+        val matchesActiveAccount = activeAccountJid.isNullOrBlank() ||
+            cleanPayloadAcct.isBlank() ||
+            activeAccountJid.equals(cleanPayloadAcct, ignoreCase = true)
+        if (isAppInForeground && matchesActiveRoom && matchesActiveAccount) {
             return
         }
 
@@ -487,8 +547,8 @@ object FcmPushManager {
             else -> CHANNEL_MUC
         }
 
-        val notificationId = getNotificationId(payload.roomJid)
-        val normalizedKey = normalizeRoomKey(payload.roomJid)
+        val notificationId = getNotificationId(payload.roomJid, cleanPayloadAcct)
+        val normalizedKey = normalizeRoomKey(payload.roomJid, cleanPayloadAcct)
         val senderDisplay = resolveSenderDisplayName(appContext, payload)
 
         val explicitServerOrStanzaId = payload.serverMsgId?.trim()?.takeIf { it.isNotBlank() }
@@ -513,12 +573,16 @@ object FcmPushManager {
             val state = roomHistories.getOrPut(normalizedKey) {
                 RoomNotificationState(
                     roomJid = payload.roomJid,
+                    accountJid = cleanPayloadAcct,
                     channelId = channelId,
                     roomTitle = payload.roomTitle,
                     isDirect = payload.isDirect,
                     isWhisper = payload.isWhisper,
                     lastSenderNickname = senderDisplay
                 )
+            }
+            if (cleanPayloadAcct.isNotBlank()) {
+                state.accountJid = cleanPayloadAcct
             }
 
             val alreadyInRoomHistory = state.messages.any { item ->
@@ -682,19 +746,35 @@ object FcmPushManager {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    fun clearRoomNotificationHistory(context: Context, roomJid: String) {
+    fun clearRoomNotificationHistory(context: Context, roomJid: String, accountJid: String = "") {
         val appContext = context.applicationContext
-        val normalizedKey = normalizeRoomKey(roomJid)
-        val notificationId = getNotificationId(roomJid)
+        val cleanRoom = roomJid.trim().lowercase(Locale.ROOT)
+        val cleanAcct = normalizeAccountKey(accountJid)
+        val idsToCancel = mutableListOf<Int>()
         val activeSnapshots: List<RoomNotificationSnapshot>
         synchronized(historyLock) {
-            roomHistories.remove(normalizedKey)
+            if (cleanAcct.isNotBlank()) {
+                val normalizedKey = normalizeRoomKey(roomJid, cleanAcct)
+                roomHistories.remove(normalizedKey)
+                idsToCancel += getNotificationId(roomJid, cleanAcct)
+            } else {
+                val matchingKeys = roomHistories.keys.filter { key ->
+                    key == cleanRoom || key.endsWith("|$cleanRoom")
+                }
+                matchingKeys.forEach { key ->
+                    val removed = roomHistories.remove(key)
+                    idsToCancel += getNotificationId(roomJid, removed?.accountJid.orEmpty())
+                }
+                idsToCancel += getNotificationId(roomJid, "")
+            }
             activeSnapshots = roomHistories.values.map { it.toSnapshot() }
         }
         val notificationManager = NotificationManagerCompat.from(appContext)
-        try {
-            notificationManager.cancel(notificationId)
-        } catch (_: Exception) {
+        idsToCancel.distinct().forEach { id ->
+            try {
+                notificationManager.cancel(id)
+            } catch (_: Exception) {
+            }
         }
         updateOrCancelSummary(appContext, notificationManager, activeSnapshots)
     }
@@ -703,14 +783,17 @@ object FcmPushManager {
         context: Context,
         roomJid: String,
         replyText: String,
-        notificationId: Int
+        notificationId: Int,
+        accountJid: String = ""
     ) {
         val appContext = context.applicationContext
-        val normalizedKey = normalizeRoomKey(roomJid)
+        val cleanAcct = normalizeAccountKey(accountJid)
+        val normalizedKey = normalizeRoomKey(roomJid, cleanAcct)
         val snapshot = synchronized(historyLock) {
             val state = roomHistories.getOrPut(normalizedKey) {
                 RoomNotificationState(
                     roomJid = roomJid,
+                    accountJid = cleanAcct,
                     channelId = CHANNEL_MUC,
                     roomTitle = null,
                     isDirect = false,
@@ -741,11 +824,13 @@ object FcmPushManager {
         notificationId: Int,
         isDirect: Boolean = false,
         isWhisper: Boolean = false,
-        senderNickname: String = ""
+        senderNickname: String = "",
+        accountJid: String = ""
     ) {
         if (notificationId == -1) return
         val appContext = context.applicationContext
-        val normalizedKey = normalizeRoomKey(roomJid)
+        val cleanAcct = normalizeAccountKey(accountJid)
+        val normalizedKey = normalizeRoomKey(roomJid, cleanAcct)
         val snapshot = synchronized(historyLock) {
             roomHistories[normalizedKey]?.toSnapshot()
         }
@@ -754,6 +839,7 @@ object FcmPushManager {
         } else {
             val fallbackSnapshot = buildFallbackSnapshot(
                 roomJid = roomJid,
+                accountJid = cleanAcct,
                 isDirect = isDirect,
                 isWhisper = isWhisper,
                 senderNickname = senderNickname,
@@ -770,11 +856,13 @@ object FcmPushManager {
         errorMessage: String,
         isDirect: Boolean = false,
         isWhisper: Boolean = false,
-        senderNickname: String = ""
+        senderNickname: String = "",
+        accountJid: String = ""
     ) {
         if (notificationId == -1) return
         val appContext = context.applicationContext
-        val normalizedKey = normalizeRoomKey(roomJid)
+        val cleanAcct = normalizeAccountKey(accountJid)
+        val normalizedKey = normalizeRoomKey(roomJid, cleanAcct)
         val shortError = errorMessage.trim()
             .ifBlank { AppRes.str(appContext, "notif_reply_failed_default") }
             .take(80)
@@ -782,6 +870,7 @@ object FcmPushManager {
             roomHistories[normalizedKey]?.toSnapshot()
         } ?: buildFallbackSnapshot(
             roomJid = roomJid,
+            accountJid = cleanAcct,
             isDirect = isDirect,
             isWhisper = isWhisper,
             senderNickname = senderNickname,
@@ -807,6 +896,7 @@ object FcmPushManager {
 
     private fun buildFallbackSnapshot(
         roomJid: String,
+        accountJid: String = "",
         isDirect: Boolean,
         isWhisper: Boolean,
         senderNickname: String,
@@ -820,6 +910,7 @@ object FcmPushManager {
         val sender = senderNickname.takeIf { it.isNotBlank() } ?: roomJid.substringBefore("@")
         return RoomNotificationSnapshot(
             roomJid = roomJid,
+            accountJid = normalizeAccountKey(accountJid),
             channelId = channelId,
             roomTitle = if (isDirect) sender else roomJid.substringBefore("@"),
             isDirect = isDirect,
@@ -887,6 +978,9 @@ object FcmPushManager {
             action = if (snapshot.isWhisper) ACTION_OPEN_WHISPER else ACTION_OPEN_ROOM
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_ROOM_JID, snapshot.roomJid)
+            if (snapshot.accountJid.isNotBlank()) {
+                putExtra(EXTRA_ACCOUNT_JID, snapshot.accountJid)
+            }
             putExtra(EXTRA_IS_WHISPER, snapshot.isWhisper)
             putExtra(EXTRA_IS_DIRECT, snapshot.isDirect)
             putExtra(EXTRA_SENDER_NICKNAME, snapshot.lastSenderNickname)
@@ -909,6 +1003,9 @@ object FcmPushManager {
         val replyIntent = Intent(appContext, NotificationActionReceiver::class.java).apply {
             action = ACTION_REPLY
             putExtra(EXTRA_ROOM_JID, snapshot.roomJid)
+            if (snapshot.accountJid.isNotBlank()) {
+                putExtra(EXTRA_ACCOUNT_JID, snapshot.accountJid)
+            }
             putExtra(EXTRA_NOTIFICATION_ID, notificationId)
             putExtra(EXTRA_IS_DIRECT, snapshot.isDirect)
             putExtra(EXTRA_IS_WHISPER, snapshot.isWhisper)
@@ -938,6 +1035,9 @@ object FcmPushManager {
         val markReadIntent = Intent(appContext, NotificationActionReceiver::class.java).apply {
             action = ACTION_MARK_AS_READ
             putExtra(EXTRA_ROOM_JID, snapshot.roomJid)
+            if (snapshot.accountJid.isNotBlank()) {
+                putExtra(EXTRA_ACCOUNT_JID, snapshot.accountJid)
+            }
             putExtra(EXTRA_NOTIFICATION_ID, notificationId)
         }
         val markReadPendingIntent = PendingIntent.getBroadcast(
@@ -1013,14 +1113,16 @@ object FcmPushManager {
 
         val largeIconBitmap = getLargeIconBitmap(appContext)
 
+        val effectiveSubText = subTextOverride?.takeIf { it.isNotBlank() }
+            ?: snapshot.accountJid.takeIf { it.isNotBlank() && hasMultipleAccounts }
         return NotificationCompat.Builder(appContext, snapshot.channelId)
             .setSmallIcon(smallIconId)
             .apply {
                 if (largeIconBitmap != null) {
                     setLargeIcon(largeIconBitmap)
                 }
-                if (!subTextOverride.isNullOrBlank()) {
-                    setSubText(subTextOverride)
+                if (!effectiveSubText.isNullOrBlank()) {
+                    setSubText(effectiveSubText)
                 }
             }
             .setColor(NOTIFICATION_COLOR)
@@ -1168,11 +1270,14 @@ object FcmPushManager {
         }
     }
 
-    private fun normalizeRoomKey(roomJid: String): String =
-        roomJid.trim().lowercase(Locale.ROOT)
+    private fun normalizeRoomKey(roomJid: String, accountJid: String = ""): String {
+        val cleanRoom = roomJid.trim().lowercase(Locale.ROOT)
+        val cleanAcct = normalizeAccountKey(accountJid)
+        return if (cleanAcct.isNotBlank()) "$cleanAcct|$cleanRoom" else cleanRoom
+    }
 
-    private fun getNotificationId(roomJid: String): Int {
-        val key = normalizeRoomKey(roomJid)
+    private fun getNotificationId(roomJid: String, accountJid: String = ""): Int {
+        val key = normalizeRoomKey(roomJid, accountJid)
         roomNotificationIds[key]?.let { return it }
         return synchronized(idLock) {
             roomNotificationIds[key]?.let { return it }
@@ -1200,6 +1305,7 @@ object FcmPushManager {
     private fun RoomNotificationState.toSnapshot(): RoomNotificationSnapshot =
         RoomNotificationSnapshot(
             roomJid = roomJid,
+            accountJid = accountJid,
             channelId = channelId,
             roomTitle = roomTitle,
             isDirect = isDirect,

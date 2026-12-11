@@ -63,6 +63,7 @@ fun RoomItemCard(
     onClick: () -> Unit,
     roomAvatar: ByteArray? = null,
     themePrefs: ThemePreferences = LocalThemePreferences.current,
+    showAccountBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -265,6 +266,19 @@ fun RoomItemCard(
                             )
                         }
                     }
+                }
+
+                if (showAccountBadge && room.accountJid.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = String.format(strings.viaAccountPrefix, room.accountJid),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

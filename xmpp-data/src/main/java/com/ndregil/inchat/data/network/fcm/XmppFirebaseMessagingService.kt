@@ -80,12 +80,20 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
             ?.trim()
             ?.takeIf { it.isNotBlank() }
 
+        val hintAccountJid = (data["account_jid"] ?: data["accountJid"] ?: data["to"] ?: data["recipient"])
+            ?.trim()
+            ?.substringBefore("/")
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { it.isNotBlank() }
+
         val blockedTarget = senderJidExtra ?: roomJid
-        if (BlockedContactsManager.isJidBlocked(applicationContext, blockedTarget) ||
-            BlockedContactsManager.isJidBlocked(applicationContext, roomJid)
-        ) {
-            Log.i(TAG, "Ignoring FCM push from blocked contact: $blockedTarget")
-            return
+        if (hintAccountJid != null) {
+            if (BlockedContactsManager.isJidBlocked(applicationContext, hintAccountJid, blockedTarget) ||
+                BlockedContactsManager.isJidBlocked(applicationContext, hintAccountJid, roomJid)
+            ) {
+                Log.i(TAG, "[$hintAccountJid] Ignoring FCM push from blocked contact: $blockedTarget")
+                return
+            }
         }
 
         val isOmemoPush = detectOmemoPush(data, rawBody)
@@ -102,7 +110,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                 senderJid = senderJidExtra ?: roomJid,
                 senderNick = senderNick,
                 fallbackMessageId = fallbackId,
-                fallbackTimestamp = pushTimestamp
+                fallbackTimestamp = pushTimestamp,
+                hintAccountJid = hintAccountJid
             )
             return
         }
@@ -136,18 +145,54 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
             var resolvedRoomJid = roomJid
             var resolvedIsDirect: Boolean? = explicitIsDirect
             var resolvedNotificationMode = 0
+            var resolvedAccountJid = hintAccountJid.orEmpty()
 
             try {
                 withTimeout(PROCESSING_TIMEOUT_MS) {
                     val db = AppDatabase.getDatabase(applicationContext)
-                    val activeAccount = db.accountDao().getActiveAccountSync()
-                    if (activeAccount == null) {
-                        Log.w(TAG, "Ignoring FCM push for $roomJid: no active account found in database")
+                    val allAccounts = db.accountDao().getAllAccountsList()
+                    FcmPushManager.hasMultipleAccounts = allAccounts.size > 1
+                    val enabledAccounts = allAccounts.filter { it.isActive }
+                    val targetAccount: AccountEntity? = when {
+                        hintAccountJid != null -> {
+                            allAccounts.firstOrNull {
+                                it.jid.trim().substringBefore("/").equals(hintAccountJid, ignoreCase = true)
+                            } ?: db.accountDao().getActiveAccountSync()
+                        }
+                        enabledAccounts.size == 1 -> enabledAccounts.first()
+                        else -> {
+                            val matchingRoom = db.roomDao().getRoomByJid(roomJid)
+                            val matchedByRoom = matchingRoom?.accountJid?.takeIf { it.isNotBlank() }?.let { acctKey ->
+                                allAccounts.firstOrNull {
+                                    it.jid.trim().substringBefore("/").equals(acctKey, ignoreCase = true)
+                                }
+                            }
+                            matchedByRoom ?: run {
+                                val matchingContact = db.contactDao().getContactByJidIgnoreCase(roomJid)
+                                matchingContact?.accountJid?.takeIf { it.isNotBlank() }?.let { acctKey ->
+                                    allAccounts.firstOrNull {
+                                        it.jid.trim().substringBefore("/").equals(acctKey, ignoreCase = true)
+                                    }
+                                }
+                            } ?: db.accountDao().getActiveAccountSync()
+                        }
+                    }
+                    if (targetAccount == null) {
+                        Log.w(TAG, "Ignoring FCM push for $roomJid: no matching account found in database")
+                        return@withTimeout null
+                    }
+                    val acctKey = targetAccount.jid.trim().substringBefore("/").lowercase(Locale.ROOT)
+                    resolvedAccountJid = acctKey
+
+                    if (BlockedContactsManager.isJidBlocked(applicationContext, acctKey, blockedTarget) ||
+                        BlockedContactsManager.isJidBlocked(applicationContext, acctKey, roomJid)
+                    ) {
+                        Log.i(TAG, "[$acctKey] Ignoring FCM push from blocked contact: $blockedTarget")
                         return@withTimeout null
                     }
 
-                    val existingRoom = db.roomDao().getRoomByJid(roomJid)
-                    val roomConfig = db.roomConfigDao().getRoomConfigSync(roomJid)
+                    val existingRoom = db.roomDao().getRoomByJidForAccount(acctKey, roomJid)
+                    val roomConfig = db.roomConfigDao().getRoomConfigSyncForAccount(acctKey, roomJid)
                     resolvedNotificationMode = roomConfig?.notificationMode ?: 0
 
                     if (existingRoom != null) {
@@ -163,7 +208,7 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                         ?: if (isWhisper) {
                             false
                         } else {
-                            !XmppRepository.getInstance(applicationContext).isMucJid(resolvedRoomJid)
+                            !XmppRepository.getInstance(applicationContext).isMucJid(resolvedRoomJid, acctKey)
                         }
                     resolvedIsDirect = isDirect
 
@@ -173,7 +218,7 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                         resolvedMention = MentionDetector.detect(
                             body = body,
                             roomNickname = roomNickname,
-                            account = activeAccount
+                            account = targetAccount
                         )
                     }
 
@@ -181,13 +226,13 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                         true
                     } else {
                         val duplicateById = explicitMessageId != null &&
-                            db.messageDao().getMessageByIdSync(explicitMessageId) != null
+                            db.messageDao().getMessageByIdSyncForAccount(acctKey, explicitMessageId) != null
                         val duplicateByServerId = !duplicateById && serverMsgId != null && (
-                            db.messageDao().getMessageByServerIdSync(resolvedRoomJid, serverMsgId) != null ||
-                                db.messageDao().getMessageByIdSync(serverMsgId) != null
+                            db.messageDao().getMessageByServerIdSyncForAccount(acctKey, resolvedRoomJid, serverMsgId) != null ||
+                                db.messageDao().getMessageByIdSyncForAccount(acctKey, serverMsgId) != null
                             )
                         val recentSameBody = if (!duplicateById && !duplicateByServerId) {
-                            db.messageDao().findRecentMessage(resolvedRoomJid, body, isMine = false)
+                            db.messageDao().findRecentMessageForAccount(acctKey, resolvedRoomJid, body, isMine = false)
                         } else {
                             null
                         }
@@ -197,7 +242,7 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                         if (duplicateById || duplicateByServerId || duplicateByContent) {
                             Log.d(
                                 TAG,
-                                "Deduplicated FCM push message for $resolvedRoomJid " +
+                                "[$acctKey] Deduplicated FCM push message for $resolvedRoomJid " +
                                     "(byId=$duplicateById, byServerId=$duplicateByServerId, byContent=$duplicateByContent)"
                             )
                             false
@@ -211,10 +256,11 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                     resolvedRoomTitle = newRoomName
                                 }
                                 val myNickname = roomConfig?.nickname?.takeIf { it.isNotBlank() }
-                                    ?: activeAccount.nickname.takeIf { it.isNotBlank() }
-                                    ?: activeAccount.username.takeIf { it.isNotBlank() }
+                                    ?: targetAccount.nickname.takeIf { it.isNotBlank() }
+                                    ?: targetAccount.username.takeIf { it.isNotBlank() }
                                     ?: localpart
                                 val newRoom = RoomEntity(
+                                    accountJid = acctKey,
                                     jid = resolvedRoomJid,
                                     name = newRoomName,
                                     topic = roomConfig?.subject?.takeIf { it.isNotBlank() }
@@ -251,6 +297,7 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                             }
 
                             val entity = MessageEntity(
+                                accountJid = acctKey,
                                 id = resolvedMessageId,
                                 roomJid = resolvedRoomJid,
                                 senderJid = senderJid,
@@ -264,11 +311,14 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                             )
                             val insertedRowId = db.messageDao().insertMessageIfAbsent(entity)
 
-                            // Only increment unread when message is truly new and user is not actively viewing this room
+                            // Only increment unread when message is truly new and user is not actively viewing this room for this account
                             if (insertedRowId != -1L) {
+                                val matchesViewedAccount = FcmPushManager.activeAccountJid.isNullOrBlank() ||
+                                    FcmPushManager.activeAccountJid.equals(acctKey, ignoreCase = true)
                                 val isViewingActiveRoom = FcmPushManager.isAppInForeground &&
                                     !FcmPushManager.activeRoomJid.isNullOrBlank() &&
-                                    FcmPushManager.activeRoomJid.equals(resolvedRoomJid, ignoreCase = true)
+                                    FcmPushManager.activeRoomJid.equals(resolvedRoomJid, ignoreCase = true) &&
+                                    matchesViewedAccount
                                 val unreadIncrement = if (isViewingActiveRoom) 0 else 1
                                 val lastMessageText = if (isWhisper) {
                                     AppRes.str(this@XmppFirebaseMessagingService, "notif_whisper_preview", body)
@@ -276,18 +326,19 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                                     body
                                 }
 
-                                val updatedRows = db.roomDao().updateLastMessage(
+                                val updatedRows = db.roomDao().updateLastMessageForAccount(
+                                    accountJid = acctKey,
                                     roomJid = resolvedRoomJid,
                                     text = lastMessageText,
                                     time = timestamp,
                                     unreadIncrement = unreadIncrement
                                 )
                                 if (updatedRows == 0 && unreadIncrement > 0) {
-                                    db.roomDao().incrementUnreadCount(resolvedRoomJid, unreadIncrement)
+                                    db.roomDao().incrementUnreadCountForAccount(acctKey, resolvedRoomJid, unreadIncrement)
                                 }
                                 true
                             } else {
-                                Log.d(TAG, "FCM push message insert ignored by primary key conflict ($resolvedMessageId)")
+                                Log.d(TAG, "[$acctKey] FCM push message insert ignored by primary key conflict ($resolvedMessageId)")
                                 false
                             }
                         }
@@ -299,7 +350,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                         isMention = resolvedMention,
                         isWhisper = isWhisper,
                         isDirect = isDirect,
-                        isOmemo = isOmemoPush
+                        isOmemo = isOmemoPush,
+                        accountJid = acctKey
                     )
 
                     ProcessedPushResult(
@@ -314,7 +366,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                             timestamp = timestamp,
                             isMention = resolvedMention,
                             serverMsgId = serverMsgId,
-                            stanzaId = explicitMessageId
+                            stanzaId = explicitMessageId,
+                            accountJid = acctKey
                         ),
                         shouldShowNotification = shouldNotify
                     )
@@ -331,7 +384,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                     isMention = resolvedMention,
                     isWhisper = isWhisper,
                     isDirect = fallbackIsDirect,
-                    isOmemo = isOmemoPush
+                    isOmemo = isOmemoPush,
+                    accountJid = resolvedAccountJid
                 )
                 ProcessedPushResult(
                     payload = PushMessagePayload(
@@ -345,7 +399,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                         timestamp = timestamp,
                         isMention = resolvedMention,
                         serverMsgId = serverMsgId,
-                        stanzaId = explicitMessageId
+                        stanzaId = explicitMessageId,
+                        accountJid = resolvedAccountJid
                     ),
                     shouldShowNotification = shouldNotify
                 )
@@ -368,7 +423,8 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
         senderJid: String,
         senderNick: String,
         fallbackMessageId: String?,
-        fallbackTimestamp: Long
+        fallbackTimestamp: Long,
+        hintAccountJid: String? = null
     ) {
         val trimmed = rawBody.trim()
         val isStoryControl = subject.equals("INCHAT_STORY", ignoreCase = true) ||
@@ -395,14 +451,21 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
             try {
                 withTimeout(PROCESSING_TIMEOUT_MS) {
                     val db = AppDatabase.getDatabase(applicationContext)
-                    val activeAccount = db.accountDao().getActiveAccountSync() ?: return@withTimeout
-                    val myBare = activeAccount.jid.trim().substringBefore("/").lowercase(Locale.ROOT)
-                    if (myBare.isNotBlank() && senderBare == myBare) {
+                    val allAccounts = db.accountDao().getAllAccountsList()
+                    val isOwnSender = allAccounts.any {
+                        it.jid.trim().substringBefore("/").lowercase(Locale.ROOT) == senderBare
+                    }
+                    if (isOwnSender) {
                         return@withTimeout
                     }
+                    val targetAccount = hintAccountJid?.let { hint ->
+                        allAccounts.firstOrNull { it.jid.trim().substringBefore("/").equals(hint, ignoreCase = true) }
+                    } ?: db.accountDao().getActiveAccountSync() ?: return@withTimeout
+                    val acctKey = targetAccount.jid.trim().substringBefore("/").lowercase(Locale.ROOT)
 
                     val contact = if (senderBare.isNotBlank()) {
-                        db.contactDao().getContactByJidIgnoreCase(senderBare)
+                        db.contactDao().getContactByJidIgnoreCaseForAccount(acctKey, senderBare)
+                            ?: db.contactDao().getContactByJidIgnoreCase(senderBare)
                     } else null
                     val savedContactName = contact?.nickname?.takeIf { it.isNotBlank() }
                         ?: contact?.name?.takeIf { it.isNotBlank() }

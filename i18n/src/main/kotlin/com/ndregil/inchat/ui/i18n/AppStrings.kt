@@ -1175,6 +1175,33 @@ interface AppStrings {
     val testNotifFeedBlockedToast: String get() = "Feed notifications are currently turned off."
     val notifChannelActiveLabel: String get() = "Active"
     val notifChannelPausedLabel: String get() = "Off"
+
+    // Multi-Account
+    val savedAccountsHeader: String get() = "Saved Accounts"
+    val addAccountBtn: String get() = "Add Account"
+    val activeAccountBadge: String get() = "Active"
+    val switchToAccountAction: String get() = "Switch Account"
+    val switchingAccountStatus: String get() = "Switching to %1\$s..."
+    val removeAccountAction: String get() = "Remove Account"
+    val removeAccountConfirmTitle: String get() = "Remove Account from Device?"
+    val removeAccountConfirmDesc: String get() = "Account %1\$s and its local chat history, contacts, and settings will be removed from this device."
+    val noSavedPasswordHint: String get() = "Password not saved — enter manually to connect"
+    val manageAccountsLabel: String get() = "Manage Accounts"
+    val accountCountFormat: String get() = "%1\$d saved accounts"
+    val addNewAccountTitle: String get() = "Add New Account"
+    val addNewAccountDesc: String get() = "Sign in or register another XMPP account without removing existing ones."
+    val accountRemovedToast: String get() = "Account %1\$s removed."
+    val multiAccountSubtitle: String get() = "Connect & manage multiple XMPP accounts simultaneously"
+    val accountsOnlineSummaryFormat: String get() = "%1\$d/%2\$d accounts online"
+    val viaAccountPrefix: String get() = "via %1\$s"
+    val selectAccountLabel: String get() = "Use Account"
+    val accountEnabledDesc: String get() = "Simultaneous connection enabled"
+    val accountDisabledDesc: String get() = "Account paused (offline)"
+    val reconnectAccountAction: String get() = "Reconnect"
+    val editAccountAction: String get() = "Edit"
+    val emptyAccountSectionLabel: String get() = "No items for this account"
+    val expandSectionDesc: String get() = "Expand account section"
+    val collapseSectionDesc: String get() = "Collapse account section"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

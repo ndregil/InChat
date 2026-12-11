@@ -52,10 +52,14 @@ class JingleCallManager(
     private val connectionManager: XmppConnectionManager,
     private val scope: CoroutineScope
 ) {
+    @Volatile
+    var accountJid: String = ""
     var isBlockedChecker: ((String) -> Boolean)? = null
 
     companion object {
         private const val TAG = "JingleCallManager"
+        @Volatile
+        private var iqProviderRegistered = false
         private const val NS_JINGLE = "urn:xmpp:jingle:1"
         private const val NS_JINGLE_RTP = "urn:xmpp:jingle:apps:rtp:1"
         private const val NS_JINGLE_MESSAGE = "urn:xmpp:jingle-message:0"
@@ -192,11 +196,7 @@ class JingleCallManager(
     private val pendingRemoteCandidates = CopyOnWriteArrayList<ParsedJingleCandidate>()
 
     init {
-        try {
-            ProviderManager.addIQProvider("jingle", NS_JINGLE, RawJingleIQProvider)
-        } catch (e: Exception) {
-            Log.w(TAG, "Register RawJingleIQProvider note: ${e.message}")
-        }
+        registerProviderOnce()
 
         scope.launch {
             connectionManager.connectionStatus.collect { status ->
@@ -214,12 +214,23 @@ class JingleCallManager(
         }
     }
 
+    private fun registerProviderOnce() {
+        if (iqProviderRegistered) return
+        synchronized(Companion) {
+            if (!iqProviderRegistered) {
+                try {
+                    ProviderManager.addIQProvider("jingle", NS_JINGLE, RawJingleIQProvider)
+                    iqProviderRegistered = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Register RawJingleIQProvider note: ${e.message}")
+                }
+            }
+        }
+    }
+
     @Synchronized
     private fun setupListeners() {
-        try {
-            ProviderManager.addIQProvider("jingle", NS_JINGLE, RawJingleIQProvider)
-        } catch (_: Exception) {
-        }
+        registerProviderOnce()
 
         val connection = connectionManager.getRawConnection() ?: return
         if (registeredConnection === connection && jingleIqHandler != null && jingleMessageListener != null) {
@@ -306,7 +317,8 @@ class JingleCallManager(
                     state = CallState.INCOMING_RINGING,
                     isVideoEnabled = isVideo,
                     isSpeakerOn = isVideo,
-                    statusDetail = "Panggilan masuk..."
+                    statusDetail = "Panggilan masuk...",
+                    accountJid = accountJid
                 )
                 startRingTimeout(sid)
             }
@@ -445,7 +457,8 @@ class JingleCallManager(
                     state = CallState.INCOMING_RINGING,
                     isVideoEnabled = isVideo,
                     isSpeakerOn = isVideo,
-                    statusDetail = "Panggilan masuk..."
+                    statusDetail = "Panggilan masuk...",
+                    accountJid = accountJid
                 )
                 startRingTimeout(sid)
             }
@@ -581,7 +594,8 @@ class JingleCallManager(
             state = CallState.OUTGOING_RINGING,
             isVideoEnabled = isVideo,
             isSpeakerOn = isVideo,
-            statusDetail = if (fullTargetJid != null) "Menyiapkan media & menghubungi..." else "Memanggil perangkat kontak..."
+            statusDetail = if (fullTargetJid != null) "Menyiapkan media & menghubungi..." else "Memanggil perangkat kontak...",
+            accountJid = accountJid
         )
 
         startRingTimeout(callId)

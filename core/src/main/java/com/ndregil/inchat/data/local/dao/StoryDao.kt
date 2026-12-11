@@ -21,6 +21,18 @@ interface StoryDao {
     @Query("SELECT * FROM stories WHERE id = :storyId AND isMine = 1 LIMIT 1")
     suspend fun getMyStoryById(storyId: String): StoryEntity?
 
+    @Query("SELECT * FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid) ORDER BY timestamp DESC")
+    fun getAllStoriesForAccount(accountJid: String): Flow<List<StoryEntity>>
+
+    @Query("SELECT * FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid) AND timestamp >= :expiryThreshold ORDER BY timestamp DESC")
+    fun getActiveStoriesForAccount(accountJid: String, expiryThreshold: Long): Flow<List<StoryEntity>>
+
+    @Query("SELECT * FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid) AND isMine = 1 ORDER BY timestamp DESC")
+    fun getMyStoriesForAccount(accountJid: String): Flow<List<StoryEntity>>
+
+    @Query("SELECT * FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid) AND id = :storyId AND isMine = 1 LIMIT 1")
+    suspend fun getMyStoryByIdForAccount(accountJid: String, storyId: String): StoryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateStory(story: StoryEntity)
 
@@ -30,14 +42,26 @@ interface StoryDao {
     @Query("UPDATE stories SET isViewed = 1 WHERE id = :storyId")
     suspend fun markStoryViewed(storyId: String)
 
+    @Query("UPDATE stories SET isViewed = 1 WHERE LOWER(accountJid) = LOWER(:accountJid) AND id = :storyId")
+    suspend fun markStoryViewedForAccount(accountJid: String, storyId: String)
+
     @Query("DELETE FROM stories WHERE id = :storyId")
     suspend fun deleteStory(storyId: String)
+
+    @Query("DELETE FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid) AND id = :storyId")
+    suspend fun deleteStoryForAccount(accountJid: String, storyId: String)
 
     @Query("DELETE FROM stories WHERE timestamp < :expiryThreshold")
     suspend fun deleteExpiredStories(expiryThreshold: Long)
 
+    @Query("DELETE FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid) AND timestamp < :expiryThreshold")
+    suspend fun deleteExpiredStoriesForAccount(accountJid: String, expiryThreshold: Long)
+
     @Query("DELETE FROM stories")
     suspend fun clearAllStories()
+
+    @Query("DELETE FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid)")
+    suspend fun clearStoriesForAccount(accountJid: String)
 
     // --- Story Viewers ---
     @Query("SELECT * FROM story_viewers WHERE storyId = :storyId ORDER BY viewedAt DESC")
@@ -54,4 +78,7 @@ interface StoryDao {
 
     @Query("DELETE FROM story_viewers WHERE storyId = :storyId")
     suspend fun deleteViewersForStory(storyId: String)
+
+    @Query("DELETE FROM story_viewers WHERE storyId IN (SELECT id FROM stories WHERE LOWER(accountJid) = LOWER(:accountJid))")
+    suspend fun deleteViewersForAccountStories(accountJid: String)
 }

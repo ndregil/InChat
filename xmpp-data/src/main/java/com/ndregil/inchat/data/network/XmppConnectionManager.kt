@@ -522,6 +522,24 @@ class XmppConnectionManager(
                 }
             }
 
+            val smackSaslEx = findCauseInChain(throwable, SmackException.SmackSaslException::class.java)
+            val errText = collectErrorMessages(throwable).lowercase(Locale.ROOT)
+            if (smackSaslEx != null || errText.contains("no supported and enabled sasl mechanism") || errText.contains("password is required")) {
+                val requiresPassword = errText.contains("password is required") ||
+                    errText.contains("none was provided") ||
+                    errText.contains("password tidak boleh kosong")
+                val message = if (requiresPassword) {
+                    "Autentikasi gagal: Password diperlukan untuk akun ini."
+                } else {
+                    "Autentikasi gagal: Mekanisme SASL server tidak didukung."
+                }
+                return ClassifiedConnectionError(
+                    errorType = ConnectionErrorType.AUTH_FAILED,
+                    friendlyMessage = message,
+                    shouldDeleteSavedPassword = false
+                )
+            }
+
             val streamEx = findCauseInChain(throwable, XMPPException.StreamErrorException::class.java)
             if (streamEx != null) {
                 val cond = streamEx.streamError?.condition
@@ -920,6 +938,11 @@ class XmppConnectionManager(
         _lastErrorType.value = null
     }
 
+    fun setLastError(error: String, errorType: ConnectionErrorType) {
+        _lastError.value = error
+        _lastErrorType.value = errorType
+    }
+
     private val _stanzaLogs = MutableStateFlow<List<StanzaLog>>(emptyList())
     val stanzaLogs: StateFlow<List<StanzaLog>> = _stanzaLogs.asStateFlow()
 
@@ -1189,6 +1212,15 @@ class XmppConnectionManager(
             _lastErrorType.value = ConnectionErrorType.TLS_REQUIRED
             return@withContext Result.failure(err)
         }
+        if (creds.password.isBlank()) {
+            val msg = "Autentikasi gagal: Password diperlukan untuk akun ini."
+            val err = SmackException.SmackSaslException(msg)
+            Log.w(TAG, "[$username@$cleanDomain] connectAndLogin aborted: password is required but none provided.")
+            _connectionStatus.value = ConnectionStatus.ERROR
+            _lastError.value = msg
+            _lastErrorType.value = ConnectionErrorType.AUTH_FAILED
+            return@withContext Result.failure(err)
+        }
 
         val now = System.currentTimeMillis()
         val smackReconnectTimedOut = isSmackReconnecting &&
@@ -1414,7 +1446,7 @@ class XmppConnectionManager(
             if (creds.password.isNotBlank()) {
                 connection.login(username, creds.password, resourcePart)
             } else {
-                connection.login()
+                throw SmackException.SmackSaslException("Password diperlukan untuk autentikasi.")
             }
 
             if (!connection.isAuthenticated) {

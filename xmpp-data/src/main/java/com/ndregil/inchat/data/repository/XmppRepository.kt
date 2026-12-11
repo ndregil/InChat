@@ -67,6 +67,7 @@ import org.jxmpp.jid.impl.JidCreate
 import org.jivesoftware.smackx.delay.DelayInformationManager
 import org.jivesoftware.smackx.push_notifications.PushNotificationsManager
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,11 +92,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -119,20 +125,7 @@ class XmppRepository(
     private val database: AppDatabase,
     private val scope: CoroutineScope
 ) {
-    private val connectionMutex = Mutex()
-    private val incomingMessageMutex = Mutex()
-    private val autoJoinMutex = Mutex()
-    private val verifyMembershipMutex = Mutex()
-    private val reconnectCheckMutex = Mutex()
-    private val pushRegistrationMutex = Mutex()
-    private val jelajahJoinMutex = Mutex()
-    @Volatile
-    private var lastAutoJoinCompletedAtMs: Long = 0L
-    @Volatile
-    private var lastConnectCompletedAtMs: Long = 0L
-    @Volatile
-    private var lastConnectSucceeded: Boolean = false
-    private val listenerAttachLock = Any()
+    private val sessions = ConcurrentHashMap<String, XmppAccountSession>()
     private val translationInFlight = ConcurrentHashMap.newKeySet<String>()
     private val translationAttempted = ConcurrentHashMap<String, String>()
     private val autoTranslateSemaphore = Semaphore(4)
@@ -188,13 +181,13 @@ class XmppRepository(
                                 getInstance(context).getRoomAvatar(key)
 
                             override fun getCachedAvatarOnly(context: android.content.Context, key: String): ByteArray? =
-                                getInstance(context).smackAvatarManager.getCachedAvatarOnly(key)
+                                getInstance(context).getCachedAvatarOnlyAnySession(key)
 
                             override fun isMucDomain(context: android.content.Context, jidBare: String): Boolean =
-                                getInstance(context).smackAvatarManager.mucDomainResolver?.invoke(jidBare) == true
+                                getInstance(context).isMucJid(jidBare)
 
                             override fun avatarUpdates(context: android.content.Context): SharedFlow<String> =
-                                getInstance(context).smackAvatarManager.avatarUpdates
+                                getInstance(context).allAvatarUpdates
                         }
                     }
                 }
@@ -215,41 +208,157 @@ class XmppRepository(
         }
     }
 
-    val smackConnectionManager = XmppConnectionManager()
-    val smackAvatarManager = XmppAvatarManager(smackConnectionManager, database.avatarDao(), scope)
-    val smackMucManager = MultiUserChatManager(smackConnectionManager, smackAvatarManager, scope)
-    val smackDiscoManager = ServiceDiscoveryManager(smackConnectionManager)
-    val smackRosterManager = RosterManager(smackConnectionManager, smackAvatarManager, scope)
+    private fun normalizeBareJid(jid: String?): String =
+        jid.orEmpty().trim().substringBefore("/").lowercase(java.util.Locale.ROOT)
+
+    private fun compositeRoomKey(accountJid: String, roomJid: String): String =
+        "${normalizeBareJid(accountJid)}|${normalizeBareJid(roomJid)}"
+
+    private val _currentAccount = MutableStateFlow(XmppAccount())
+    val currentAccount: StateFlow<XmppAccount> = _currentAccount.asStateFlow()
+
+    private val fallbackSession: XmppAccountSession by lazy {
+        XmppAccountSession("", context, database, scope, XmppAccount())
+    }
+    private val registrationConnectionManager = XmppConnectionManager()
+
+    private fun focusedSessionOrNull(): XmppAccountSession? {
+        val focusedJid = normalizeBareJid(_currentAccount.value.jid)
+        return (if (focusedJid.isNotBlank()) sessions[focusedJid] else null)
+            ?: sessions.values.firstOrNull()
+    }
+
+    private fun focusedSession(): XmppAccountSession = focusedSessionOrNull() ?: fallbackSession
+
+    fun getSession(accountJid: String?): XmppAccountSession? {
+        val clean = normalizeBareJid(accountJid)
+        if (clean.isBlank()) return focusedSessionOrNull()
+        return sessions[clean]
+    }
+
+    private fun activeCallSession(): XmppAccountSession? =
+        sessions.values.firstOrNull { it.smackCallManager.currentCall.value != null }
+
+    private fun resolveSession(accountJid: String? = null, roomJid: String? = null): XmppAccountSession {
+        val cleanExplicit = normalizeBareJid(accountJid)
+        if (cleanExplicit.isNotBlank()) {
+            return sessions[cleanExplicit] ?: focusedSession()
+        }
+        val cleanRoom = normalizeBareJid(roomJid)
+        if (cleanRoom.isNotBlank()) {
+            activeSelectedRoomPair?.let { (acct, room) ->
+                if (room.equals(cleanRoom, ignoreCase = true) && acct.isNotBlank()) {
+                    sessions[acct]?.let { return it }
+                }
+            }
+            val focused = focusedSessionOrNull()
+            if (focused != null && (focused.smackMucManager.isRoomJoined(cleanRoom) ||
+                    focused.smackMucManager.isRoomInActiveMucs(cleanRoom) ||
+                    focused.smackRosterManager.contacts.value.any { normalizeBareJid(it.jid) == cleanRoom })
+            ) {
+                return focused
+            }
+            sessions.values.firstOrNull { session ->
+                session.smackMucManager.isRoomJoined(cleanRoom) ||
+                    session.smackMucManager.isRoomInActiveMucs(cleanRoom) ||
+                    session.smackRosterManager.contacts.value.any { normalizeBareJid(it.jid) == cleanRoom }
+            }?.let { return it }
+        }
+        return focusedSession()
+    }
+
+    private suspend fun resolveAccountForRoom(roomJid: String, explicitAccountJid: String? = null): String {
+        val cleanExplicit = normalizeBareJid(explicitAccountJid)
+        if (cleanExplicit.isNotBlank()) return cleanExplicit
+        val cleanRoom = normalizeBareJid(roomJid)
+        if (cleanRoom.isNotBlank()) {
+            activeSelectedRoomPair?.let { (acct, room) ->
+                if (room.equals(cleanRoom, ignoreCase = true) && acct.isNotBlank()) {
+                    return acct
+                }
+            }
+            val focused = focusedSessionOrNull()
+            if (focused != null) {
+                if (focused.smackMucManager.isRoomJoined(cleanRoom) ||
+                    focused.smackMucManager.isRoomInActiveMucs(cleanRoom) ||
+                    database.roomDao().getRoomByJidForAccount(focused.accountJid, cleanRoom) != null ||
+                    focused.smackRosterManager.contacts.value.any { normalizeBareJid(it.jid) == cleanRoom }
+                ) {
+                    return focused.accountJid
+                }
+            }
+            sessions.values.firstOrNull { session ->
+                session.smackMucManager.isRoomJoined(cleanRoom) ||
+                    session.smackMucManager.isRoomInActiveMucs(cleanRoom) ||
+                    session.smackRosterManager.contacts.value.any { normalizeBareJid(it.jid) == cleanRoom }
+            }?.let { return it.accountJid }
+
+            database.roomDao().getRoomByJid(cleanRoom)?.accountJid
+                ?.let(::normalizeBareJid)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+        }
+        return normalizeBareJid(_currentAccount.value.jid)
+            .ifBlank { sessions.keys.firstOrNull().orEmpty() }
+    }
+
+    val smackConnectionManager: XmppConnectionManager get() = focusedSession().smackConnectionManager
+    val smackAvatarManager: XmppAvatarManager get() = focusedSession().smackAvatarManager
+    val smackMucManager: MultiUserChatManager get() = focusedSession().smackMucManager
+    val smackDiscoManager: ServiceDiscoveryManager get() = focusedSession().smackDiscoManager
+    val smackRosterManager: RosterManager get() = focusedSession().smackRosterManager
+    val smackCallManager: JingleCallManager get() = (activeCallSession() ?: focusedSession()).smackCallManager
+    val blockedContactsManager: com.ndregil.inchat.data.network.BlockedContactsManager
+        get() = focusedSession().blockedContactsManager
+
     val smackFileUploadManager = com.ndregil.inchat.data.network.FileTransferManager(context)
-    val smackCallManager = JingleCallManager(context, smackConnectionManager, scope)
-    val blockedContactsManager = com.ndregil.inchat.data.network.BlockedContactsManager(context, smackConnectionManager)
-    val blockedJids: StateFlow<Set<String>> = blockedContactsManager.blockedJids
     val jabberSearchManager = com.ndregil.inchat.data.network.JabberNetworkSearchManager()
     val backupManager = com.ndregil.inchat.data.local.backup.ChatBackupManager(context, database)
-
-    init {
-        smackCallManager.isBlockedChecker = { blockedContactsManager.isBlocked(it) }
-    }
-
-    private fun buildOwnClientCaps(): com.ndregil.inchat.data.model.ClientCaps {
-        val myCapsVer = try {
-            smackConnectionManager.getRawConnection()?.let {
-                org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(it)?.capsVersionAndHash?.version
-            }
-        } catch (_: Exception) {
-            null
-        }
-        return ClientRegistryManager.buildOwnInChatCaps(
-            jid = currentAccount.value.jid,
-            ver = myCapsVer
-        )
-    }
     val themePreferencesManager = com.ndregil.inchat.data.local.ThemePreferencesManager(context)
     val translationService = com.ndregil.inchat.data.network.TranslationService()
     val translationPreferencesManager = com.ndregil.inchat.data.local.TranslationPreferencesManager(context)
     val omemoEncryptionManager = com.ndregil.inchat.data.network.OmemoEncryptionManager(context)
     val pubSubFeedManager = com.ndregil.inchat.data.network.PubSubFeedManager(context)
     val xep0055SearchManager = com.ndregil.inchat.data.network.Xep0055UserSearchManager()
+
+    private val _allAvatarUpdates = MutableSharedFlow<String>(extraBufferCapacity = 128)
+    val allAvatarUpdates: SharedFlow<String> = _allAvatarUpdates.asSharedFlow()
+
+    private val _accountConnectionStatuses = MutableStateFlow<Map<String, ConnectionStatus>>(emptyMap())
+    val accountConnectionStatuses: StateFlow<Map<String, ConnectionStatus>> = _accountConnectionStatuses.asStateFlow()
+
+    private val _accountConnectionErrors = MutableStateFlow<Map<String, String?>>(emptyMap())
+    val accountConnectionErrors: StateFlow<Map<String, String?>> = _accountConnectionErrors.asStateFlow()
+
+    private val _accountConnectionErrorTypes = MutableStateFlow<Map<String, ConnectionErrorType?>>(emptyMap())
+    val accountConnectionErrorTypes: StateFlow<Map<String, ConnectionErrorType?>> = _accountConnectionErrorTypes.asStateFlow()
+
+    private val _accountPresences = MutableStateFlow<Map<String, UserPresence>>(emptyMap())
+    val accountPresences: StateFlow<Map<String, UserPresence>> = _accountPresences.asStateFlow()
+
+    private val _accountStatusMessages = MutableStateFlow<Map<String, String>>(emptyMap())
+    val accountStatusMessages: StateFlow<Map<String, String>> = _accountStatusMessages.asStateFlow()
+
+    private val _blockedJidsByAccount = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val blockedJidsByAccount: StateFlow<Map<String, Set<String>>> = _blockedJidsByAccount.asStateFlow()
+
+    private val _blockedJids = MutableStateFlow<Set<String>>(emptySet())
+    val blockedJids: StateFlow<Set<String>> = _blockedJids.asStateFlow()
+
+    private fun buildOwnClientCaps(accountJid: String? = null): com.ndregil.inchat.data.model.ClientCaps {
+        val session = resolveSession(accountJid)
+        val myCapsVer = try {
+            session.smackConnectionManager.getRawConnection()?.let {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(it)?.capsVersionAndHash?.version
+            }
+        } catch (_: Exception) {
+            null
+        }
+        return ClientRegistryManager.buildOwnInChatCaps(
+            jid = session.accountModel.jid.ifBlank { session.accountJid }.ifBlank { currentAccount.value.jid },
+            ver = myCapsVer
+        )
+    }
 
     private val _xep0055State = MutableStateFlow(com.ndregil.inchat.data.network.Xep0055SearchState())
     val xep0055State: StateFlow<com.ndregil.inchat.data.network.Xep0055SearchState> = _xep0055State.asStateFlow()
@@ -285,66 +394,73 @@ class XmppRepository(
         _feedCommentError.value = null
     }
 
-    private val mamSyncJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-    private val mamSyncMutexes = ConcurrentHashMap<String, Mutex>()
-    private val activeMamSyncRooms = ConcurrentHashMap.newKeySet<String>()
-    private val pendingPostOmemoMamSync = ConcurrentHashMap.newKeySet<String>()
-    private val postOmemoSyncedRoomsForSession = ConcurrentHashMap.newKeySet<String>()
-    private val postOmemoSyncAttemptsForSession = ConcurrentHashMap<String, Int>()
-    private val omemoDecryptFailureCounts = ConcurrentHashMap<String, Int>()
     private val roomGroupChatCache = ConcurrentHashMap<String, Boolean>()
     private val roomConfigGroupChatCache = ConcurrentHashMap<String, Boolean>()
     private val mucDomainDiscoCache = ConcurrentHashMap<String, Boolean>()
     private val mucDomainDiscoInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val _sessionAttachMutex = Mutex()
     @Volatile
-    private var activeSelectedRoomJid: String? = null
-    @Volatile
-    private var omemoReadyForSession: Boolean = false
+    private var activeSelectedRoomPair: Pair<String, String>? = null
     @Volatile
     private var showRoomPresenceMessages: Boolean = false
     private var currentAppLanguage = "system"
 
-    fun setActiveSelectedRoom(roomJid: String?) {
+    fun setActiveSelectedRoom(roomJid: String?, accountJid: String? = null) {
         val cleanRoom = roomJid?.trim()?.takeIf { it.isNotBlank() }
-        activeSelectedRoomJid = cleanRoom
-        if (cleanRoom != null && omemoReadyForSession) {
-            triggerPostOmemoMamSyncIfEligible(cleanRoom)
+        if (cleanRoom == null) {
+            if (accountJid.isNullOrBlank()) {
+                activeSelectedRoomPair = null
+            } else {
+                val cleanAcct = normalizeBareJid(accountJid)
+                if (activeSelectedRoomPair?.first.equals(cleanAcct, ignoreCase = true)) {
+                    activeSelectedRoomPair = null
+                }
+            }
+            return
+        }
+        val resolvedAcct = normalizeBareJid(accountJid).ifBlank {
+            resolveSession(null, cleanRoom).accountJid
+        }
+        activeSelectedRoomPair = resolvedAcct to cleanRoom
+        val session = sessions[resolvedAcct]
+        if (session != null && session.omemoReadyForSession) {
+            triggerPostOmemoMamSyncIfEligible(session, cleanRoom)
         }
     }
 
-    private fun triggerPostOmemoMamSyncIfEligible(roomJid: String) {
+    private fun triggerPostOmemoMamSyncIfEligible(session: XmppAccountSession, roomJid: String) {
         val cleanRoom = roomJid.trim()
         if (cleanRoom.isBlank() ||
-            isMucJid(cleanRoom) ||
-            !omemoReadyForSession ||
-            !smackConnectionManager.isConnected() ||
-            !smackConnectionManager.isAuthenticated()
+            isMucJid(cleanRoom, session.accountJid) ||
+            !session.omemoReadyForSession ||
+            !session.smackConnectionManager.isConnected() ||
+            !session.smackConnectionManager.isAuthenticated()
         ) {
             return
         }
         val sessionKey = cleanRoom.lowercase()
-        val attempts = postOmemoSyncAttemptsForSession.getOrDefault(sessionKey, 0)
+        val attempts = session.postOmemoSyncAttemptsForSession.getOrDefault(sessionKey, 0)
         if (attempts >= 2) {
-            Log.d("XmppRepository", "Post-OMEMO MAM sync reached max attempts (2) for $cleanRoom in this session.")
+            Log.d("XmppRepository", "[${session.accountJid}] Post-OMEMO MAM sync reached max attempts (2) for $cleanRoom in this session.")
             return
         }
-        if (!postOmemoSyncedRoomsForSession.add(sessionKey)) {
+        if (!session.postOmemoSyncedRoomsForSession.add(sessionKey)) {
             return
         }
-        postOmemoSyncAttemptsForSession[sessionKey] = attempts + 1
-        Log.i("XmppRepository", "OMEMO ready for session; triggering post-OMEMO MAM sync for active 1-on-1 room $cleanRoom (attempt ${attempts + 1}/2)")
+        session.postOmemoSyncAttemptsForSession[sessionKey] = attempts + 1
+        Log.i("XmppRepository", "[${session.accountJid}] OMEMO ready; triggering post-OMEMO MAM sync for 1-on-1 room $cleanRoom (attempt ${attempts + 1}/2)")
         scope.launch(Dispatchers.IO) {
             try {
-                val success = syncMamHistory(cleanRoom, recheckAfterOmemo = true)
+                val success = syncMamHistory(cleanRoom, recheckAfterOmemo = true, accountJid = session.accountJid)
                 if (!success) {
-                    postOmemoSyncedRoomsForSession.remove(sessionKey)
+                    session.postOmemoSyncedRoomsForSession.remove(sessionKey)
                 }
             } catch (e: CancellationException) {
-                postOmemoSyncedRoomsForSession.remove(sessionKey)
+                session.postOmemoSyncedRoomsForSession.remove(sessionKey)
                 throw e
             } catch (e: Exception) {
-                Log.w("XmppRepository", "Post-OMEMO MAM sync failed for $cleanRoom: ${e.message}")
-                postOmemoSyncedRoomsForSession.remove(sessionKey)
+                Log.w("XmppRepository", "[${session.accountJid}] Post-OMEMO MAM sync failed for $cleanRoom: ${e.message}")
+                session.postOmemoSyncedRoomsForSession.remove(sessionKey)
             }
         }
     }
@@ -359,8 +475,13 @@ class XmppRepository(
         translationPreferencesManager.updatePreferences(prefs)
     }
 
-    suspend fun translateMessage(messageId: String, targetLanguage: String = "id"): String? {
-        val message = database.messageDao().getMessageByIdSync(messageId) ?: return null
+    suspend fun translateMessage(messageId: String, targetLanguage: String = "id", accountJid: String? = null): String? {
+        val cleanAcct = normalizeBareJid(accountJid)
+        val message = if (cleanAcct.isNotBlank()) {
+            database.messageDao().getMessageByIdSyncForAccount(cleanAcct, messageId)
+        } else {
+            database.messageDao().getMessageByIdSync(messageId)
+        } ?: return null
         if (message.body.isBlank() ||
             OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body)
         ) return null
@@ -370,45 +491,83 @@ class XmppRepository(
             skipHeuristics = true
         )
         if (!translated.isNullOrBlank()) {
-            database.messageDao().updateMessageTranslation(messageId, translated, targetLanguage)
-            translationAttempted[messageId] = targetLanguage
+            database.messageDao().updateMessageTranslationForAccount(message.accountJid, messageId, translated, targetLanguage)
+            translationAttempted["${message.accountJid}|$messageId"] = targetLanguage
         }
         return translated
     }
 
-    val connectionStatus: StateFlow<ConnectionStatus> = smackConnectionManager.connectionStatus
-    val connectionError: StateFlow<String?> = smackConnectionManager.lastError
-    val connectionErrorType: StateFlow<ConnectionErrorType?> = smackConnectionManager.lastErrorType
-    private val _currentAccount = MutableStateFlow(XmppAccount())
-    val currentAccount: StateFlow<XmppAccount> = _currentAccount.asStateFlow()
-    val stanzaLogs: StateFlow<List<StanzaLog>> = smackConnectionManager.stanzaLogs
-    val roomOccupants: StateFlow<Map<String, List<RoomOccupant>>> = smackMucManager.roomOccupants
-    val currentCall: StateFlow<CallInfo?> = smackCallManager.currentCall
-    val callLocalVideoTrack: StateFlow<org.webrtc.VideoTrack?> = smackCallManager.localVideoTrack
-    val callRemoteVideoTrack: StateFlow<org.webrtc.VideoTrack?> = smackCallManager.remoteVideoTrack
+    private val _connectionStatus = MutableStateFlow(ConnectionStatus.DISCONNECTED)
+    val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
+
+    private val _connectionError = MutableStateFlow<String?>(null)
+    val connectionError: StateFlow<String?> = _connectionError.asStateFlow()
+
+    private val _connectionErrorType = MutableStateFlow<ConnectionErrorType?>(null)
+    val connectionErrorType: StateFlow<ConnectionErrorType?> = _connectionErrorType.asStateFlow()
+
+    private val _stanzaLogs = MutableStateFlow<List<StanzaLog>>(emptyList())
+    val stanzaLogs: StateFlow<List<StanzaLog>> = _stanzaLogs.asStateFlow()
+
+    private val _roomOccupants = MutableStateFlow<Map<String, List<RoomOccupant>>>(emptyMap())
+    val roomOccupants: StateFlow<Map<String, List<RoomOccupant>>> = _roomOccupants.asStateFlow()
+
+    private val _currentCall = MutableStateFlow<CallInfo?>(null)
+    val currentCall: StateFlow<CallInfo?> = _currentCall.asStateFlow()
+
+    private val _callLocalVideoTrack = MutableStateFlow<org.webrtc.VideoTrack?>(null)
+    val callLocalVideoTrack: StateFlow<org.webrtc.VideoTrack?> = _callLocalVideoTrack.asStateFlow()
+
+    private val _callRemoteVideoTrack = MutableStateFlow<org.webrtc.VideoTrack?>(null)
+    val callRemoteVideoTrack: StateFlow<org.webrtc.VideoTrack?> = _callRemoteVideoTrack.asStateFlow()
+
     val callEglBaseContext: org.webrtc.EglBase.Context
-        get() = smackCallManager.eglBaseContext
-    val discoveredRooms: StateFlow<List<DiscoveredRoom>> = smackDiscoManager.discoveredRooms
-    val isDiscovering: StateFlow<Boolean> = smackDiscoManager.isDiscovering
-    val mucServiceDomains: StateFlow<List<String>> = smackDiscoManager.mucServiceDomains
-    val serverDiscoResult: StateFlow<ServerDiscoResult> = smackDiscoManager.serverDiscoResult
-    val isDiscoServerLoading: StateFlow<Boolean> = smackDiscoManager.isDiscoServerLoading
-    val rosterContacts: StateFlow<List<RosterContact>> = smackRosterManager.contacts
-    val rosterPresenceMap: StateFlow<Map<String, UserPresence>> = smackRosterManager.presenceMap
-    val isRosterLoading: StateFlow<Boolean> = smackRosterManager.isLoading
-    val autoApproveSubscription: StateFlow<Boolean> = smackRosterManager.autoApproveSubscription
-    fun setAutoApproveSubscription(enabled: Boolean) {
-        smackRosterManager.setAutoApproveSubscription(enabled)
+        get() = (activeCallSession() ?: focusedSession()).smackCallManager.eglBaseContext
+
+    val discoveredRooms: StateFlow<List<DiscoveredRoom>>
+        get() = focusedSession().smackDiscoManager.discoveredRooms
+    val isDiscovering: StateFlow<Boolean>
+        get() = focusedSession().smackDiscoManager.isDiscovering
+    val mucServiceDomains: StateFlow<List<String>>
+        get() = focusedSession().smackDiscoManager.mucServiceDomains
+    val serverDiscoResult: StateFlow<ServerDiscoResult>
+        get() = focusedSession().smackDiscoManager.serverDiscoResult
+    val isDiscoServerLoading: StateFlow<Boolean>
+        get() = focusedSession().smackDiscoManager.isDiscoServerLoading
+
+    private val _rosterContacts = MutableStateFlow<List<RosterContact>>(emptyList())
+    val rosterContacts: StateFlow<List<RosterContact>> = _rosterContacts.asStateFlow()
+
+    private val _rosterPresenceMap = MutableStateFlow<Map<String, UserPresence>>(emptyMap())
+    val rosterPresenceMap: StateFlow<Map<String, UserPresence>> = _rosterPresenceMap.asStateFlow()
+
+    val isRosterLoading: StateFlow<Boolean>
+        get() = focusedSession().smackRosterManager.isLoading
+    val autoApproveSubscription: StateFlow<Boolean>
+        get() = focusedSession().smackRosterManager.autoApproveSubscription
+
+    fun setAutoApproveSubscription(enabled: Boolean, accountJid: String? = null) {
+        val target = normalizeBareJid(accountJid)
+        if (target.isNotBlank()) {
+            sessions[target]?.smackRosterManager?.setAutoApproveSubscription(enabled)
+        } else {
+            sessions.values.forEach { it.smackRosterManager.setAutoApproveSubscription(enabled) }
+        }
     }
 
-    fun setStanzaLoggingEnabled(enabled: Boolean) {
-        smackConnectionManager.setStanzaLoggingEnabled(enabled)
+    fun setStanzaLoggingEnabled(enabled: Boolean, accountJid: String? = null) {
+        val target = normalizeBareJid(accountJid)
+        if (target.isNotBlank()) {
+            sessions[target]?.smackConnectionManager?.setStanzaLoggingEnabled(enabled)
+        } else {
+            sessions.values.forEach { it.smackConnectionManager.setStanzaLoggingEnabled(enabled) }
+        }
     }
 
-    private val _userPresence = kotlinx.coroutines.flow.MutableStateFlow(UserPresence.ONLINE)
+    private val _userPresence = MutableStateFlow(UserPresence.ONLINE)
     val userPresence: StateFlow<UserPresence> = _userPresence.asStateFlow()
 
-    private val _userStatusMessage = kotlinx.coroutines.flow.MutableStateFlow("Active on InChat")
+    private val _userStatusMessage = MutableStateFlow("Active on InChat")
     val userStatusMessage: StateFlow<String> = _userStatusMessage.asStateFlow()
 
     private val _autoJoinEvents = MutableSharedFlow<String>(extraBufferCapacity = 5)
@@ -422,11 +581,34 @@ class XmppRepository(
     val chatMessageDao = database.chatMessageDao()
     val roomConfigDao = database.roomConfigDao()
 
+    private fun currentAccountJid(): String = normalizeBareJid(currentAccount.value.jid)
+
+    private val _savedAccountsSnapshot = MutableStateFlow<List<XmppAccount>>(emptyList())
+    val savedAccounts: Flow<List<XmppAccount>> = database.accountDao().getAllAccounts()
+        .map { list -> list.map { it.toModel() } }
+        .onEach { list ->
+            _savedAccountsSnapshot.value = list
+            com.ndregil.inchat.data.network.fcm.FcmPushManager.hasMultipleAccounts = list.size > 1
+        }
+
+    fun savedAccountsListSnapshot(): List<XmppAccount> = _savedAccountsSnapshot.value
+
+    // Unified Multi-Account Inbox: aggregates all accounts' rooms sorted by lastMessageTime DESC
     val rooms: Flow<List<XmppRoom>> = database.roomDao().getAllRooms().map { entities ->
         entities.map { it.toModel() }
     }
 
-    val jelajahRoom: Flow<XmppRoom?> = database.roomDao().observeRoomByJid(JELAJAH_MUC_JID).map { it?.toModel() }
+    val jelajahRoom: Flow<XmppRoom?> = combine(
+        currentAccount,
+        database.roomDao().getAllRooms()
+    ) { account, allRooms ->
+        val acctJid = normalizeBareJid(account.jid)
+        val match = allRooms.firstOrNull {
+            it.jid.equals(JELAJAH_MUC_JID, ignoreCase = true) &&
+                (acctJid.isBlank() || it.accountJid.equals(acctJid, ignoreCase = true))
+        } ?: allRooms.firstOrNull { it.jid.equals(JELAJAH_MUC_JID, ignoreCase = true) }
+        match?.toModel()
+    }
 
     val roomConfigs: Flow<List<RoomConfigEntity>> = database.roomConfigDao().getAllRoomConfigs()
 
@@ -467,330 +649,362 @@ class XmppRepository(
 
     val connectionService = XmppConnectionService(context, this, scope)
 
-    init {
-        initFirestoreJelajahListener()
-        initGoogleAdminAuthObserver()
-        initCurrentUserBanObserver()
-        ClientRegistryManager.attachCapabilityDao(database.clientCapabilityDao(), scope)
-        smackAvatarManager.mucDomainResolver = { bare ->
-            val clean = bare.trim().lowercase()
-            roomGroupChatCache[clean] == true || smackMucManager.isRoomInActiveMucs(clean)
+    private fun refreshAggregateConnectionStates() {
+        val statusMap = LinkedHashMap<String, ConnectionStatus>()
+        val errorMap = LinkedHashMap<String, String?>()
+        val errorTypeMap = LinkedHashMap<String, ConnectionErrorType?>()
+        val presenceMap = LinkedHashMap<String, UserPresence>()
+        val statusMsgMap = LinkedHashMap<String, String>()
+        sessions.entries.toList().forEach { (jid, session) ->
+            statusMap[jid] = session.smackConnectionManager.connectionStatus.value
+            errorMap[jid] = session.smackConnectionManager.lastError.value
+            errorTypeMap[jid] = session.smackConnectionManager.lastErrorType.value
+            presenceMap[jid] = session.userPresence.value
+            statusMsgMap[jid] = session.userStatusMessage.value
         }
-        smackConnectionManager.onOwnAvatarHashUpdated = {
+        _accountConnectionStatuses.value = statusMap
+        _accountConnectionErrors.value = errorMap
+        _accountConnectionErrorTypes.value = errorTypeMap
+        _accountPresences.value = presenceMap
+        _accountStatusMessages.value = statusMsgMap
+
+        val focused = focusedSessionOrNull()
+        val anyConnected = statusMap.values.any { it == ConnectionStatus.CONNECTED }
+        val focusedStatus = focused?.smackConnectionManager?.connectionStatus?.value
+        _connectionStatus.value = when {
+            anyConnected -> ConnectionStatus.CONNECTED
+            focusedStatus != null -> focusedStatus
+            statusMap.values.any { it == ConnectionStatus.AUTHENTICATING } -> ConnectionStatus.AUTHENTICATING
+            statusMap.values.any { it == ConnectionStatus.CONNECTING } -> ConnectionStatus.CONNECTING
+            statusMap.values.any { it == ConnectionStatus.ERROR } -> ConnectionStatus.ERROR
+            else -> ConnectionStatus.DISCONNECTED
+        }
+
+        val errSession = focused?.takeIf { !it.smackConnectionManager.lastError.value.isNullOrBlank() }
+            ?: sessions.values.firstOrNull { !it.smackConnectionManager.lastError.value.isNullOrBlank() }
+        _connectionError.value = errSession?.smackConnectionManager?.lastError?.value
+        _connectionErrorType.value = errSession?.smackConnectionManager?.lastErrorType?.value
+
+        focused?.let {
+            _userPresence.value = it.userPresence.value
+            _userStatusMessage.value = it.userStatusMessage.value
+        }
+    }
+
+    private fun refreshAggregateRosters() {
+        val mergedContacts = mutableListOf<RosterContact>()
+        val seenKeys = HashSet<String>()
+        val mergedPresence = LinkedHashMap<String, UserPresence>()
+        val focusedJid = normalizeBareJid(_currentAccount.value.jid)
+
+        val orderedSessions = sessions.values.sortedByDescending { it.accountJid.equals(focusedJid, ignoreCase = true) }
+        for (session in orderedSessions) {
+            val acct = session.accountJid
+            session.smackRosterManager.contacts.value.forEach { contact ->
+                val bare = normalizeBareJid(contact.jid)
+                val composite = "$acct|$bare"
+                if (seenKeys.add(composite)) {
+                    mergedContacts.add(contact.copy(accountJid = acct))
+                }
+            }
+            session.smackRosterManager.presenceMap.value.forEach { (jid, pres) ->
+                val bare = normalizeBareJid(jid)
+                mergedPresence["$acct|$bare"] = pres
+                if (!mergedPresence.containsKey(bare) || acct.equals(focusedJid, ignoreCase = true)) {
+                    mergedPresence[bare] = pres
+                }
+            }
+        }
+        _rosterContacts.value = mergedContacts.sortedBy { it.displayName.lowercase() }
+        _rosterPresenceMap.value = mergedPresence
+    }
+
+    private fun refreshAggregateOccupants() {
+        val merged = LinkedHashMap<String, List<RoomOccupant>>()
+        val focusedJid = normalizeBareJid(_currentAccount.value.jid)
+        val orderedSessions = sessions.values.sortedByDescending { it.accountJid.equals(focusedJid, ignoreCase = true) }
+        for (session in orderedSessions) {
+            val acct = session.accountJid
+            session.smackMucManager.roomOccupants.value.forEach { (roomJid, occupants) ->
+                val cleanRoom = normalizeBareJid(roomJid)
+                merged["$acct|$cleanRoom"] = occupants
+                if (!merged.containsKey(cleanRoom) || acct.equals(focusedJid, ignoreCase = true)) {
+                    merged[cleanRoom] = occupants
+                }
+            }
+        }
+        _roomOccupants.value = merged
+    }
+
+    private fun refreshAggregateStanzaLogs() {
+        val allLogs = mutableListOf<StanzaLog>()
+        sessions.values.forEach { session ->
+            val acct = session.accountJid
+            session.smackConnectionManager.stanzaLogs.value.forEach { log ->
+                allLogs.add(log.copy(accountJid = acct))
+            }
+        }
+        _stanzaLogs.value = allLogs.takeLast(300)
+    }
+
+    private fun refreshAggregateCalls() {
+        val activeSession = activeCallSession() ?: focusedSessionOrNull()
+        _currentCall.value = activeSession?.smackCallManager?.currentCall?.value
+        _callLocalVideoTrack.value = activeSession?.smackCallManager?.localVideoTrack?.value
+        _callRemoteVideoTrack.value = activeSession?.smackCallManager?.remoteVideoTrack?.value
+    }
+
+    private fun refreshAggregateBlockedJids() {
+        val byAcct = LinkedHashMap<String, Set<String>>()
+        sessions.entries.toList().forEach { (jid, session) ->
+            byAcct[jid] = session.blockedContactsManager.blockedJids.value
+        }
+        _blockedJidsByAccount.value = byAcct
+        val focused = focusedSessionOrNull()
+        _blockedJids.value = focused?.blockedContactsManager?.blockedJids?.value
+            ?: byAcct.values.flatten().toSet()
+    }
+
+    private fun getOrCreateSession(accountJid: String, accountModel: XmppAccount? = null): XmppAccountSession {
+        val key = normalizeBareJid(accountJid)
+        if (key.isBlank()) return fallbackSession
+        val session = synchronized(sessions) {
+            sessions[key] ?: XmppAccountSession(
+                accountJid = key,
+                context = context,
+                database = database,
+                scope = scope,
+                initialAccount = accountModel ?: XmppAccount(jid = key)
+            ).also { sessions[key] = it }
+        }
+        session.isReleased = false
+        if (accountModel != null && accountModel.jid.isNotBlank()) {
+            session.accountModel = accountModel
+        }
+        attachSessionIfNeeded(session)
+        return session
+    }
+
+    private fun attachSessionIfNeeded(session: XmppAccountSession) {
+        synchronized(session) {
+            if (session.isAttached) return
+            session.isAttached = true
+        }
+        val acctKey = session.accountJid
+        session.smackAvatarManager.mucDomainResolver = { bare ->
+            val clean = normalizeBareJid(bare)
+            roomGroupChatCache[compositeRoomKey(acctKey, clean)] == true ||
+                session.smackMucManager.isRoomInActiveMucs(clean)
+        }
+        session.smackConnectionManager.onOwnAvatarHashUpdated = {
             scope.launch(Dispatchers.IO) {
                 try {
-                    smackMucManager.updatePresenceInRooms(_userPresence.value, _userStatusMessage.value)
+                    session.smackMucManager.updatePresenceInRooms(
+                        session.userPresence.value,
+                        session.userStatusMessage.value
+                    )
                 } catch (_: Exception) {}
             }
         }
-        connectionService.start()
-        scope.launch(Dispatchers.IO) {
-            try {
-                if (!smackConnectionManager.isConnected()) {
-                    database.roomDao().resetGroupJoined()
-                }
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Failed resetting stale group joined on init: ${e.message}")
-            }
+        session.smackConnectionManager.onBeforeConnectPrepared = { conn ->
+            omemoEncryptionManager.prepareForConnection(conn, acctKey)
         }
-        smackConnectionManager.onBeforeConnectPrepared = { conn ->
-            omemoEncryptionManager.prepareForConnection(conn)
-        }
-        smackConnectionManager.onSessionStarted = { _ ->
-            Log.i("XmppRepository", "Session started (resumed=false): resetting MUC session and group join status.")
-            smackMucManager.resetMucSession()
+        session.smackConnectionManager.onSessionStarted = { _ ->
+            Log.i("XmppRepository", "[$acctKey] Session started (resumed=false): resetting MUC session and group join status.")
+            session.smackMucManager.resetMucSession()
             scope.launch(Dispatchers.IO) {
                 try {
-                    database.roomDao().resetGroupJoined()
+                    database.roomDao().resetGroupJoinedForAccount(acctKey)
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "Failed resetting group joined on session start: ${e.message}")
+                    Log.w("XmppRepository", "[$acctKey] Failed resetting group joined on session start: ${e.message}")
                 }
             }
         }
-        smackConnectionManager.onSessionReset = {
-            Log.i("XmppRepository", "Connection torn down: resetting MUC session and group join status.")
-            omemoReadyForSession = false
-            postOmemoSyncedRoomsForSession.clear()
-            postOmemoSyncAttemptsForSession.clear()
-            setActiveSelectedRoom(null)
-            smackMucManager.resetMucSession()
+        session.smackConnectionManager.onSessionReset = {
+            Log.i("XmppRepository", "[$acctKey] Connection torn down: resetting MUC session and group join status.")
+            session.resetSessionTracking()
+            setActiveSelectedRoom(null, acctKey)
+            session.smackMucManager.resetMucSession()
             scope.launch(Dispatchers.IO) {
                 try {
-                    database.roomDao().resetGroupJoined()
+                    database.roomDao().resetGroupJoinedForAccount(acctKey)
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "Failed resetting group joined on session reset: ${e.message}")
+                    Log.w("XmppRepository", "[$acctKey] Failed resetting group joined on session reset: ${e.message}")
                 }
             }
         }
-        smackConnectionManager.onConnectionLostOrClosed = {
-            omemoReadyForSession = false
-            postOmemoSyncedRoomsForSession.clear()
-            postOmemoSyncAttemptsForSession.clear()
-            smackRosterManager.clearPresenceMap()
-            smackMucManager.clearAllOccupantsAndCache()
-            if (!smackConnectionManager.isStreamResumptionPossible()) {
+        session.smackConnectionManager.onConnectionLostOrClosed = {
+            session.omemoReadyForSession = false
+            session.postOmemoSyncedRoomsForSession.clear()
+            session.postOmemoSyncAttemptsForSession.clear()
+            session.smackRosterManager.clearPresenceMap()
+            session.smackMucManager.clearAllOccupantsAndCache()
+            if (!session.smackConnectionManager.isStreamResumptionPossible()) {
                 scope.launch(Dispatchers.IO) {
                     try {
-                        database.roomDao().resetGroupJoined()
+                        database.roomDao().resetGroupJoinedForAccount(acctKey)
                     } catch (e: Exception) {
-                        Log.w("XmppRepository", "Failed resetting group joined on connection lost: ${e.message}")
+                        Log.w("XmppRepository", "[$acctKey] Failed resetting group joined on connection lost: ${e.message}")
                     }
                 }
             } else {
-                Log.d("XmppRepository", "Preserving group joined status on connection loss: SM resumption is possible.")
+                Log.d("XmppRepository", "[$acctKey] Preserving group joined status on connection loss: SM resumption possible.")
             }
         }
-        smackConnectionManager.onReconnectedAuthenticated = { conn, resumed ->
+        session.smackConnectionManager.onReconnectedAuthenticated = { conn, resumed ->
             scope.launch(Dispatchers.IO) {
                 try {
-                    Log.i("XmppRepository", "onReconnectedAuthenticated (resumed=$resumed): running ordered post-auth setup...")
-                    // (a) Update presence first
+                    Log.i("XmppRepository", "[$acctKey] onReconnectedAuthenticated (resumed=$resumed): running post-auth setup...")
                     try {
-                        smackConnectionManager.updatePresence(_userPresence.value, _userStatusMessage.value)
+                        session.smackConnectionManager.updatePresence(
+                            session.userPresence.value,
+                            session.userStatusMessage.value
+                        )
                     } catch (e: Exception) {
-                        Log.w("XmppRepository", "Reconnect presence warning: ${e.message}")
+                        Log.w("XmppRepository", "[$acctKey] Reconnect presence warning: ${e.message}")
                     }
 
-                    // (b) Avatar, delivery receipts, and incoming stanza listeners
-                    smackAvatarManager.onConnectionReady(conn)
-                    setupReceiptListener(conn)
-                    setupIncomingStanzaListener()
+                    session.smackAvatarManager.onConnectionReady(conn)
+                    setupReceiptListener(session, conn)
+                    setupIncomingStanzaListener(session)
 
-                    // (c) Non-resumed vs resumed handling
                     if (!resumed) {
-                        Log.i("XmppRepository", "Fresh connection established (not resumed). Reloading roster, waiting 1500ms, then auto-joining rooms.")
-                        smackRosterManager.loadContacts(forceReload = true)
+                        Log.i("XmppRepository", "[$acctKey] Fresh connection established. Reloading roster and auto-joining rooms.")
+                        session.smackRosterManager.loadContacts(forceReload = true)
                         kotlinx.coroutines.delay(1500)
-                        autoJoinConfiguredRooms()
-                        refreshAllRoomOccupantCounts()
+                        autoJoinConfiguredRooms(acctKey)
+                        refreshAllRoomOccupantCounts(acctKey)
                         scope.launch(Dispatchers.IO) {
                             kotlinx.coroutines.delay(8_000L)
-                            verifyRoomMemberships(reason = "post_autojoin_8s")
+                            verifyRoomMemberships(reason = "post_autojoin_8s", accountJid = acctKey)
                         }
                     } else {
-                        Log.i("XmppRepository", "Connection resumed (resumed=true). Refreshing roster presence and room occupant counts without rejoining.")
-                        smackRosterManager.loadContacts(forceReload = false)
-                        val groupRooms = database.roomDao().getAllRoomsList().filter { it.isGroupChat }
+                        Log.i("XmppRepository", "[$acctKey] Connection resumed. Refreshing roster presence and occupant counts.")
+                        session.smackRosterManager.loadContacts(forceReload = false)
+                        val groupRooms = database.roomDao().getAllRoomsListForAccount(acctKey).filter { it.isGroupChat }
                         groupRooms.forEach { room ->
-                            if (smackMucManager.isRoomJoined(room.jid)) {
-                                smackMucManager.refreshOccupants(room.jid)
+                            if (session.smackMucManager.isRoomJoined(room.jid)) {
+                                session.smackMucManager.refreshOccupants(room.jid)
                             }
                         }
-                        refreshAllRoomOccupantCounts()
+                        refreshAllRoomOccupantCounts(acctKey)
                     }
 
-                    // (d) OMEMO & XEP-0357 in separate coroutines so they never delay presence or MUC join
-                    val acctJid = currentAccount.value.jid.ifBlank { conn.user?.asBareJid()?.toString().orEmpty() }
                     scope.launch(Dispatchers.IO) {
                         try {
-                            omemoEncryptionManager.onConnectionReady(conn, acctJid)
+                            omemoEncryptionManager.onConnectionReady(conn, acctKey)
                         } catch (e: Exception) {
-                            Log.w("XmppRepository", "OMEMO reconnect async init warning: ${e.message}")
+                            Log.w("XmppRepository", "[$acctKey] OMEMO reconnect async init warning: ${e.message}")
                         }
                     }
                     scope.launch(Dispatchers.IO) {
-                        syncPushRegistrationIfConnected(forceUpdate = false)
+                        syncPushRegistrationIfConnected(forceUpdate = false, accountJid = acctKey)
                     }
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "Reconnect post-auth setup warning: ${e.message}")
+                    Log.w("XmppRepository", "[$acctKey] Reconnect post-auth setup warning: ${e.message}")
                 }
-            }
-        }
-        scope.launch(Dispatchers.IO) {
-            FcmPushManager.ensureInitialized(context)
-            combine(
-                FcmPushManager.isPushEnabled,
-                FcmPushManager.pushServiceJid,
-                FcmPushManager.fcmToken
-            ) { enabled, serviceJid, token ->
-                Triple(enabled, serviceJid, token)
-            }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect {
-                    if (smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-                        syncPushRegistrationIfConnected(forceUpdate = false)
-                    }
-                }
-        }
-        omemoEncryptionManager.onDecryptedMessageReceived = { xmppMsg, _ ->
-            scope.launch(Dispatchers.IO) {
-                val bareRoom = omemoEncryptionManager.toBareJid(xmppMsg.roomJid)
-                val contactMatch = findContactByBareJid(bareRoom)
-                val resolvedNick = if (xmppMsg.isMine) {
-                    currentAccount.value.nickname.ifBlank { currentAccount.value.username }
-                } else {
-                    resolveDirectContactName(bareRoom, xmppMsg.senderNickname)
-                }
-                val resolvedCaps = if (xmppMsg.isMine) {
-                    buildOwnClientCaps()
-                } else {
-                    contactMatch?.clientCaps ?: xmppMsg.senderClientCaps
-                }
-                processIncomingMessage(
-                    xmppMsg.copy(
-                        senderNickname = resolvedNick,
-                        senderClientCaps = resolvedCaps
-                    )
-                )
-            }
-        }
-        omemoEncryptionManager.onOmemoInitializationFinished = {
-            omemoReadyForSession = true
-            val activeRoom = activeSelectedRoomJid
-            if (!activeRoom.isNullOrBlank()) {
-                triggerPostOmemoMamSyncIfEligible(activeRoom)
-            }
-        }
-        // Collect theme preferences to sync current language and room presence preview behavior
-        scope.launch(Dispatchers.IO) {
-            try {
-                cleanupLeakedInternalMessages()
-                migratePresenceUnreadCountsIfNeeded()
-                themePreferencesManager.themePreferences.collect { prefs ->
-                    currentAppLanguage = prefs.appLanguage
-                    smackMucManager.activeLanguageCode = prefs.appLanguage
-                    showRoomPresenceMessages = prefs.showRoomPresenceMessages
-                    if (!prefs.showRoomPresenceMessages) {
-                        sanitizeRoomPreviewsForDisabledPresence()
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Handled safely
-            }
-        }
-        // Keep in-memory MUC group-chat caches synchronized with Room database
-        scope.launch(Dispatchers.IO) {
-            try {
-                database.roomDao().getAllRooms().collect { roomEntities ->
-                    val updated = HashMap<String, Boolean>(roomEntities.size)
-                    for (r in roomEntities) {
-                        val norm = r.jid.trim().substringBefore("/").lowercase()
-                        if (norm.isNotBlank()) updated[norm] = r.isGroupChat
-                    }
-                    roomGroupChatCache.clear()
-                    roomGroupChatCache.putAll(updated)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Error syncing roomGroupChatCache: ${e.message}")
-            }
-        }
-        scope.launch(Dispatchers.IO) {
-            try {
-                database.roomConfigDao().getAllRoomConfigs().collect { configs ->
-                    val updated = HashMap<String, Boolean>(configs.size)
-                    for (c in configs) {
-                        val norm = c.roomJid.trim().substringBefore("/").lowercase()
-                        if (norm.isNotBlank()) updated[norm] = c.isGroupChat
-                    }
-                    roomConfigGroupChatCache.clear()
-                    roomConfigGroupChatCache.putAll(updated)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Error syncing roomConfigGroupChatCache: ${e.message}")
-            }
-        }
-        // Collect incoming messages from Smack MultiUserChatManager MessageListener
-        scope.launch {
-            try {
-                smackMucManager.incomingMessages.collect { msg ->
-                    processIncomingMessage(msg)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("XmppRepository", "Error collecting incoming MUC messages: ${e.message}", e)
             }
         }
 
-        // Collect MUC room topic updates
         scope.launch {
-            try {
-                smackMucManager.topicUpdates.collect { (roomJid, newTopic) ->
-                    database.roomDao().updateTopic(roomJid, newTopic)
-                    database.roomConfigDao().updateSubject(roomJid, newTopic)
+            session.smackConnectionManager.connectionStatus.collect { status ->
+                refreshAggregateConnectionStates()
+                if (status == ConnectionStatus.CONNECTED) {
+                    Log.i("XmppRepository", "[$acctKey] Connected: attaching stanza listener & syncing blocking list.")
+                    setupIncomingStanzaListener(session)
+                    session.blockedContactsManager.syncWithServer(session.smackConnectionManager.getRawConnection())
+
+                    scope.launch {
+                        kotlinx.coroutines.delay(2000)
+                        val elapsedSinceLastJoin = System.currentTimeMillis() - session.lastAutoJoinCompletedAtMs
+                        if (session.autoJoinMutex.isLocked || elapsedSinceLastJoin < 5_000L) {
+                            return@launch
+                        }
+                        autoJoinConfiguredRooms(acctKey)
+                        refreshAllRoomOccupantCounts(acctKey)
+                    }
                 }
-            } catch (e: Exception) {
-                // Handled safely
             }
         }
-
-        // Collect MUC occupant changes to update user's role/affiliation and occupantCount
+        scope.launch {
+            session.smackConnectionManager.lastError.collect { refreshAggregateConnectionStates() }
+        }
+        scope.launch {
+            session.smackConnectionManager.lastErrorType.collect { refreshAggregateConnectionStates() }
+        }
+        scope.launch {
+            session.smackConnectionManager.stanzaLogs.collect { refreshAggregateStanzaLogs() }
+        }
+        scope.launch {
+            session.userPresence.collect { refreshAggregateConnectionStates() }
+        }
+        scope.launch {
+            session.userStatusMessage.collect { refreshAggregateConnectionStates() }
+        }
+        scope.launch {
+            session.smackAvatarManager.avatarUpdates.collect { key ->
+                _allAvatarUpdates.tryEmit(key)
+            }
+        }
+        scope.launch {
+            session.blockedContactsManager.blockedJids.collect { refreshAggregateBlockedJids() }
+        }
+        scope.launch {
+            session.smackCallManager.currentCall.collect { refreshAggregateCalls() }
+        }
+        scope.launch {
+            session.smackCallManager.localVideoTrack.collect { refreshAggregateCalls() }
+        }
+        scope.launch {
+            session.smackCallManager.remoteVideoTrack.collect { refreshAggregateCalls() }
+        }
         scope.launch {
             try {
-                smackMucManager.roomOccupants.collect { occupantsMap ->
+                session.smackMucManager.incomingMessages.collect { msg ->
+                    processIncomingMessage(msg.copy(accountJid = acctKey), acctKey)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("XmppRepository", "[$acctKey] Error collecting incoming MUC messages: ${e.message}", e)
+            }
+        }
+        scope.launch {
+            try {
+                session.smackMucManager.topicUpdates.collect { (roomJid, newTopic) ->
+                    database.roomDao().updateTopicForAccount(acctKey, roomJid, newTopic)
+                    database.roomConfigDao().updateSubjectForAccount(acctKey, roomJid, newTopic)
+                }
+            } catch (_: Exception) {}
+        }
+        scope.launch {
+            try {
+                session.smackMucManager.roomOccupants.collect { occupantsMap ->
+                    refreshAggregateOccupants()
                     occupantsMap.forEach { (roomJid, occupants) ->
                         if (occupants.isNotEmpty()) {
-                            database.roomDao().updateOccupantCount(roomJid, occupants.size)
+                            database.roomDao().updateOccupantCountForAccount(acctKey, roomJid, occupants.size)
                         }
                         val me = occupants.find { it.isMe }
                         if (me != null) {
-                            database.roomDao().updateOccupantRoleAndAffiliation(roomJid, me.role, me.affiliation)
+                            database.roomDao().updateOccupantRoleAndAffiliationForAccount(acctKey, roomJid, me.role, me.affiliation)
                         }
                     }
                 }
             } catch (e: Exception) {
-                Log.w("XmppRepository", "Error syncing occupant role/affiliation: ${e.message}")
+                Log.w("XmppRepository", "[$acctKey] Error syncing occupant role/affiliation: ${e.message}")
             }
         }
-
-        // Collect connection status to register direct 1-on-1 chat & whisper stanza listener
         scope.launch {
-            try {
-                smackConnectionManager.connectionStatus.collect { status ->
-                    if (status == ConnectionStatus.CONNECTED) {
-                        Log.i("XmppRepository", "Connection established, setting up listeners and verifying auto-join.")
-                        setupIncomingStanzaListener()
-                        blockedContactsManager.syncWithServer(smackConnectionManager.getRawConnection())
-
-                        // REJOIN logic: Join rooms that were previously joined or are marked for auto-join
-                        scope.launch {
-                            kotlinx.coroutines.delay(2000) // Give the connection a moment to stabilize
-                            val elapsedSinceLastJoin = System.currentTimeMillis() - lastAutoJoinCompletedAtMs
-                            if (autoJoinMutex.isLocked || elapsedSinceLastJoin < 5_000L) {
-                                Log.d(
-                                    "XmppRepository",
-                                    "Skipping status-collector auto-join (locked=${autoJoinMutex.isLocked}, elapsed=${elapsedSinceLastJoin}ms)."
-                                )
-                                return@launch
-                            }
-                            autoJoinConfiguredRooms()
-                            refreshAllRoomOccupantCounts()
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Error in connection status observer: ${e.message}")
-            }
+            session.smackRosterManager.contacts.collect { refreshAggregateRosters() }
         }
-
-        // Restore contacts from Room Database on launch for offline availability across restarts
         scope.launch {
-            try {
-                val storedContacts = database.contactDao().getAllContactsList()
-                if (storedContacts.isNotEmpty()) {
-                    Log.i("XmppRepository", "Restored ${storedContacts.size} contacts from local database (presence reset to OFFLINE).")
-                    val offlineContacts = storedContacts.map {
-                        it.toModel().copy(presence = UserPresence.OFFLINE, statusMessage = "")
-                    }
-                    smackRosterManager.setInitialContacts(offlineContacts)
-                }
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Error restoring contacts from database: ${e.message}")
-            }
+            session.smackRosterManager.presenceMap.collect { refreshAggregateRosters() }
         }
-
-        // Persist roster contact updates to local Room Database and sync 1-on-1 room names
         @OptIn(FlowPreview::class)
         scope.launch {
             try {
-                smackRosterManager.contacts
+                session.smackRosterManager.contacts
                     .debounce(1500L)
                     .distinctUntilChanged { oldList, newList ->
                         if (oldList.size != newList.size) return@distinctUntilChanged false
@@ -814,55 +1028,220 @@ class XmppRepository(
                         if (contactsList.isNotEmpty()) {
                             val entities = contactsList.map {
                                 ContactEntity.fromModel(
-                                    it.copy(presence = UserPresence.OFFLINE, statusMessage = "")
+                                    it.copy(presence = UserPresence.OFFLINE, statusMessage = ""),
+                                    accountJid = acctKey
                                 )
                             }
                             database.contactDao().insertOrUpdateContacts(entities)
-                            if (smackRosterManager.isLoaded.value && smackConnectionManager.isAuthenticated()) {
+                            if (session.smackRosterManager.isLoaded.value && session.smackConnectionManager.isAuthenticated()) {
                                 val activeJids = contactsList.map { it.jid }
                                 if (activeJids.isNotEmpty()) {
-                                    database.contactDao().deleteContactsNotIn(activeJids)
+                                    database.contactDao().deleteContactsNotInForAccount(acctKey, activeJids)
                                 }
                             }
-                            val contactByBareJid = contactsList.associateBy {
-                                it.jid.trim().substringBefore("/").lowercase()
-                            }
-                            database.roomDao().getAllRoomsList()
+                            val contactByBareJid = contactsList.associateBy { normalizeBareJid(it.jid) }
+                            database.roomDao().getAllRoomsListForAccount(acctKey)
                                 .filter { !it.isGroupChat }
                                 .forEach { directRoom ->
-                                    val bare = directRoom.jid.trim().substringBefore("/").lowercase()
+                                    val bare = normalizeBareJid(directRoom.jid)
                                     val contact = contactByBareJid[bare]
                                     val resolvedName = contact?.displayName?.takeIf { it.isNotBlank() }
                                     if (resolvedName != null && directRoom.name != resolvedName) {
-                                        database.roomDao().updateRoomName(directRoom.jid, resolvedName)
+                                        database.roomDao().updateRoomNameForAccount(acctKey, directRoom.jid, resolvedName)
                                     }
                                 }
-                        } else if (smackRosterManager.isLoaded.value && smackConnectionManager.isAuthenticated()) {
-                            database.contactDao().clearAllContacts()
+                        } else if (session.smackRosterManager.isLoaded.value && session.smackConnectionManager.isAuthenticated()) {
+                            database.contactDao().clearContactsForAccount(acctKey)
                         }
                     }
             } catch (e: Exception) {
-                Log.w("XmppRepository", "Error syncing contacts to database: ${e.message}")
+                Log.w("XmppRepository", "[$acctKey] Error syncing contacts to database: ${e.message}")
+            }
+        }
+        refreshAggregateConnectionStates()
+        refreshAggregateBlockedJids()
+    }
+
+    init {
+        initFirestoreJelajahListener()
+        initGoogleAdminAuthObserver()
+        initCurrentUserBanObserver()
+        ClientRegistryManager.attachCapabilityDao(database.clientCapabilityDao(), scope)
+        connectionService.start()
+
+        scope.launch(Dispatchers.IO) {
+            FcmPushManager.ensureInitialized(context)
+            combine(
+                FcmPushManager.isPushEnabled,
+                FcmPushManager.pushServiceJid,
+                FcmPushManager.fcmToken
+            ) { enabled, serviceJid, token ->
+                Triple(enabled, serviceJid, token)
+            }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    syncPushRegistrationIfConnected(forceUpdate = false)
+                }
+        }
+
+        omemoEncryptionManager.onDecryptedMessageReceived = { xmppMsg, _ ->
+            scope.launch(Dispatchers.IO) {
+                val acctJid = normalizeBareJid(xmppMsg.accountJid.ifBlank { _currentAccount.value.jid })
+                val session = getOrCreateSession(acctJid)
+                val bareRoom = omemoEncryptionManager.toBareJid(xmppMsg.roomJid)
+                val contactMatch = findContactByBareJid(bareRoom, acctJid)
+                val resolvedNick = if (xmppMsg.isMine) {
+                    session.accountModel.nickname.ifBlank { session.accountModel.username }
+                } else {
+                    resolveDirectContactName(bareRoom, xmppMsg.senderNickname, acctJid)
+                }
+                val resolvedCaps = if (xmppMsg.isMine) {
+                    buildOwnClientCaps(acctJid)
+                } else {
+                    contactMatch?.clientCaps ?: xmppMsg.senderClientCaps
+                }
+                processIncomingMessage(
+                    xmppMsg.copy(
+                        senderNickname = resolvedNick,
+                        senderClientCaps = resolvedCaps,
+                        accountJid = acctJid
+                    ),
+                    acctJid
+                )
             }
         }
 
-        // Auto-login on app launch if active account exists in database
-        scope.launch {
+        omemoEncryptionManager.onOmemoInitializationFinished = { ownerAccountJid ->
+            val cleanAcct = normalizeBareJid(ownerAccountJid)
+            val session = sessions[cleanAcct]
+            if (session != null) {
+                session.omemoReadyForSession = true
+                val activePair = activeSelectedRoomPair
+                if (activePair != null && activePair.first.equals(cleanAcct, ignoreCase = true) && activePair.second.isNotBlank()) {
+                    triggerPostOmemoMamSyncIfEligible(session, activePair.second)
+                }
+            }
+        }
+
+        scope.launch(Dispatchers.IO) {
             try {
-                database.roomDao().resetGroupJoined()
-                val savedAccountEntity = database.accountDao().getActiveAccountSync()
-                if (savedAccountEntity != null && savedAccountEntity.jid.isNotBlank()) {
-                    val accountModel = savedAccountEntity.toModel()
-                    _currentAccount.value = accountModel
-                    val savedPassword = savedAccountEntity.password
-                    if (hasNetworkConnection()) {
-                        connect(accountModel, savedPassword)
-                    } else {
-                        Log.i("XmppRepository", "Deferring startup auto-login: no active internet network yet.")
+                cleanupLeakedInternalMessages()
+                migratePresenceUnreadCountsIfNeeded()
+                themePreferencesManager.themePreferences.collect { prefs ->
+                    currentAppLanguage = prefs.appLanguage
+                    sessions.values.toList().forEach { it.smackMucManager.activeLanguageCode = prefs.appLanguage }
+                    showRoomPresenceMessages = prefs.showRoomPresenceMessages
+                    if (!prefs.showRoomPresenceMessages) {
+                        sanitizeRoomPreviewsForDisabledPresence()
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                database.roomDao().getAllRooms().collect { roomEntities ->
+                    val updated = HashMap<String, Boolean>(roomEntities.size)
+                    for (r in roomEntities) {
+                        val key = compositeRoomKey(r.accountJid, r.jid)
+                        updated[key] = r.isGroupChat
+                    }
+                    roomGroupChatCache.clear()
+                    roomGroupChatCache.putAll(updated)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // Handled gracefully
+                Log.w("XmppRepository", "Error syncing roomGroupChatCache: ${e.message}")
+            }
+        }
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                database.roomConfigDao().getAllRoomConfigs().collect { configs ->
+                    val updated = HashMap<String, Boolean>(configs.size)
+                    for (c in configs) {
+                        val key = compositeRoomKey(c.accountJid, c.roomJid)
+                        updated[key] = c.isGroupChat
+                    }
+                    roomConfigGroupChatCache.clear()
+                    roomConfigGroupChatCache.putAll(updated)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Error syncing roomConfigGroupChatCache: ${e.message}")
+            }
+        }
+
+        // Restore contacts per account and launch ALL enabled accounts simultaneously (Conversations-style)
+        scope.launch(Dispatchers.IO) {
+            try {
+                database.roomDao().resetGroupJoined()
+                val allAccounts = database.accountDao().getAllAccountsList()
+                val allModels = allAccounts.map { it.toModel() }
+                _savedAccountsSnapshot.value = allModels
+                com.ndregil.inchat.data.network.fcm.FcmPushManager.hasMultipleAccounts = allModels.size > 1
+                val enabledAccounts = allAccounts.filter { it.isActive && it.jid.isNotBlank() }
+                val primaryFocus = enabledAccounts.firstOrNull() ?: allAccounts.firstOrNull()
+                if (primaryFocus != null) {
+                    val primaryModel = primaryFocus.toModel()
+                    _currentAccount.value = primaryModel
+                    omemoEncryptionManager.setActiveAccount(primaryModel.jid)
+                    loadFeedStateForAccount(primaryModel.jid)
+                }
+
+                // Restore offline contacts for each saved account into its session
+                val storedContacts = database.contactDao().getAllContactsList()
+                val contactsByAccount = storedContacts.groupBy { normalizeBareJid(it.accountJid) }
+                allAccounts.forEach { acctEntity ->
+                    val cleanAcct = normalizeBareJid(acctEntity.jid)
+                    if (cleanAcct.isNotBlank()) {
+                        val session = getOrCreateSession(cleanAcct, acctEntity.toModel())
+                        session.smackMucManager.activeLanguageCode = currentAppLanguage
+                        val acctContacts = contactsByAccount[cleanAcct].orEmpty()
+                        if (acctContacts.isNotEmpty()) {
+                            session.smackRosterManager.setInitialContacts(
+                                acctContacts.map {
+                                    it.toModel().copy(presence = UserPresence.OFFLINE, statusMessage = "", accountJid = cleanAcct)
+                                }
+                            )
+                        }
+                    }
+                }
+                refreshAggregateRosters()
+                refreshAggregateConnectionStates()
+
+                if (enabledAccounts.isNotEmpty() && hasNetworkConnection()) {
+                    enabledAccounts.forEach { acctEntity ->
+                        val cleanAcct = normalizeBareJid(acctEntity.jid)
+                        if (acctEntity.password.isBlank()) {
+                            Log.w("XmppRepository", "[$cleanAcct] Skipping startup auto-login: account has no saved password.")
+                            val session = getOrCreateSession(cleanAcct, acctEntity.toModel())
+                            session.smackConnectionManager.setLastError(
+                                "Autentikasi gagal: Password diperlukan untuk akun ini.",
+                                ConnectionErrorType.AUTH_FAILED
+                            )
+                            return@forEach
+                        }
+                        scope.launch(Dispatchers.IO) {
+                            connectAccountInternal(
+                                account = acctEntity.toModel(),
+                                password = acctEntity.password,
+                                focusIfUnset = true,
+                                setExplicitFocus = false
+                            )
+                        }
+                    }
+                } else if (enabledAccounts.isNotEmpty()) {
+                    Log.i("XmppRepository", "Deferring startup auto-login for ${enabledAccounts.size} enabled account(s): no internet yet.")
+                }
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Startup multi-account initialization warning: ${e.message}")
             }
         }
     }
@@ -880,17 +1259,34 @@ class XmppRepository(
     }
 
     /**
-     * Quickly probes the active XMPP connection with a server ping on foreground resume.
-     * Forces instantShutdown + ERROR + reconnect check if the socket is silently dead.
+     * Probes every connected account session concurrently on foreground resume.
      */
-    suspend fun probeConnection(timeoutMs: Long = 3000L): Boolean = withContext(Dispatchers.IO) {
-        if (!smackConnectionManager.isAuthenticated()) {
-            Log.i("XmppRepository", "probeConnection: not authenticated, probe result=false.")
+    suspend fun probeAllConnections(timeoutMs: Long = 3000L): Map<String, Boolean> = withContext(Dispatchers.IO) {
+        val targetKeys = sessions.keys.toList()
+        if (targetKeys.isEmpty()) return@withContext emptyMap()
+        coroutineScope {
+            targetKeys.map { acctKey ->
+                async(Dispatchers.IO) {
+                    acctKey to probeConnection(timeoutMs = timeoutMs, accountJid = acctKey)
+                }
+            }.awaitAll().toMap(LinkedHashMap())
+        }
+    }
+
+    /**
+     * Quickly probes the XMPP connection for [accountJid] (or focused session) with a server ping on foreground resume.
+     * Forces instantShutdown + ERROR + reconnect check for that session only if its socket is silently dead.
+     */
+    suspend fun probeConnection(timeoutMs: Long = 3000L, accountJid: String? = null): Boolean = withContext(Dispatchers.IO) {
+        val session = resolveSession(accountJid)
+        val acct = session.accountJid
+        if (!session.smackConnectionManager.isAuthenticated()) {
+            Log.i("XmppRepository", "[$acct] probeConnection: not authenticated, probe result=false.")
             return@withContext false
         }
-        val conn = smackConnectionManager.getRawConnection()
+        val conn = session.smackConnectionManager.getRawConnection()
         if (conn == null || !conn.isConnected || !conn.isAuthenticated) {
-            Log.i("XmppRepository", "probeConnection: active connection unavailable, probe result=false.")
+            Log.i("XmppRepository", "[$acct] probeConnection: active connection unavailable, probe result=false.")
             return@withContext false
         }
 
@@ -902,124 +1298,162 @@ class XmppRepository(
             throw e
         } catch (e: Exception) {
             val elapsedMs = System.currentTimeMillis() - startMs
-            Log.w("XmppRepository", "probeConnection: server ping failed after ${elapsedMs}ms: ${e.message}", e)
+            Log.w("XmppRepository", "[$acct] probeConnection: server ping failed after ${elapsedMs}ms: ${e.message}", e)
             false
         }
 
         val elapsedMs = System.currentTimeMillis() - startMs
         if (pingSucceeded) {
-            Log.i("XmppRepository", "probeConnection: server ping succeeded in ${elapsedMs}ms (result=true).")
+            Log.i("XmppRepository", "[$acct] probeConnection: server ping succeeded in ${elapsedMs}ms (result=true).")
             true
         } else {
-            Log.w("XmppRepository", "probeConnection: server ping failed/timed out after ${elapsedMs}ms; forcing instantShutdown and reconnect.")
-            smackConnectionManager.forceConnectionErrorAndShutdown("Koneksi terputus (Probe ping gagal)")
-            performReconnectCheckIfNeeded(ignoreCooldown = true)
-            Log.i("XmppRepository", "probeConnection: probe result=false after ${elapsedMs}ms.")
+            Log.w("XmppRepository", "[$acct] probeConnection: server ping failed/timed out after ${elapsedMs}ms; forcing instantShutdown and reconnect.")
+            session.smackConnectionManager.forceConnectionErrorAndShutdown("Koneksi terputus (Probe ping gagal)")
+            performReconnectCheckIfNeeded(ignoreCooldown = true, targetAccountJid = acct)
+            Log.i("XmppRepository", "[$acct] probeConnection: probe result=false after ${elapsedMs}ms.")
             false
         }
     }
 
     /**
-     * Unified foreground connection health check:
-     * - If authenticated, probes the live socket via server ping (auto-reconnects if ping fails)
-     *   and verifies MUC memberships when alive.
-     * - If disconnected, triggers performReconnectCheckIfNeeded directly.
+     * Unified foreground connection health check across ALL enabled accounts.
      */
     suspend fun checkAndProbeConnectionOnForeground() = withContext(Dispatchers.IO) {
-        if (smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-            val isAlive = probeConnection()
-            if (isAlive) {
-                verifyRoomMemberships(reason = "foreground_after_probe")
+        val enabledAccounts = database.accountDao().getEnabledAccountsSync()
+        if (enabledAccounts.isEmpty()) {
+            val focused = focusedSessionOrNull() ?: return@withContext
+            if (focused.smackConnectionManager.isConnected() && focused.smackConnectionManager.isAuthenticated()) {
+                if (probeConnection(accountJid = focused.accountJid)) {
+                    verifyRoomMemberships(reason = "foreground_after_probe", accountJid = focused.accountJid)
+                }
+            } else {
+                performReconnectCheckIfNeeded(ignoreCooldown = true)
             }
-        } else {
-            performReconnectCheckIfNeeded(ignoreCooldown = true)
+            return@withContext
+        }
+        coroutineScope {
+            enabledAccounts.map { entity ->
+                async(Dispatchers.IO) {
+                    val cleanAcct = normalizeBareJid(entity.jid)
+                    if (cleanAcct.isBlank()) return@async
+                    val session = sessions[cleanAcct]
+                    if (session != null && session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+                        if (probeConnection(accountJid = cleanAcct)) {
+                            verifyRoomMemberships(reason = "foreground_after_probe", accountJid = cleanAcct)
+                        }
+                    } else {
+                        performReconnectCheckIfNeeded(ignoreCooldown = true, targetAccountJid = cleanAcct)
+                    }
+                }
+            }.awaitAll()
         }
     }
 
     // Note: For XEP-0357 background notifications to wake InChat reliably, the XMPP push app server
     // MUST send FCM data messages (not notification-only payloads) containing keys:
     // room_jid, sender_nick, body, message_id / server_id, is_whisper.
-    suspend fun syncPushRegistrationIfConnected(forceUpdate: Boolean = false) = pushRegistrationMutex.withLock {
-        val conn = smackConnectionManager.getRawConnection() ?: return@withLock
-        if (!conn.isConnected || !conn.isAuthenticated) return@withLock
-
-        FcmPushManager.ensureInitialized(context)
-        if (!FcmPushManager.isPushEnabled.value) {
-            disablePushNotificationsInternal(conn)
-            return@withLock
+    suspend fun syncPushRegistrationIfConnected(
+        forceUpdate: Boolean = false,
+        accountJid: String? = null
+    ) {
+        val targetKey = normalizeBareJid(accountJid)
+        val targetSessions = if (targetKey.isNotBlank()) {
+            listOfNotNull(sessions[targetKey])
+        } else {
+            sessions.values.toList()
         }
+        for (session in targetSessions) {
+            session.pushRegistrationMutex.withLock {
+                val conn = session.smackConnectionManager.getRawConnection() ?: return@withLock
+                if (!conn.isConnected || !conn.isAuthenticated) return@withLock
 
-        val token = FcmPushManager.fcmToken.value?.trim()?.takeIf { it.isNotBlank() } ?: run {
-            Log.d("XmppRepository", "XEP-0357 enable deferred: FCM token not yet available.")
-            return@withLock
-        }
-        val pushServiceJidStr = FcmPushManager.pushServiceJid.value.trim()
-        if (pushServiceJidStr.isBlank()) return@withLock
+                FcmPushManager.ensureInitialized(context)
+                if (!FcmPushManager.isPushEnabled.value) {
+                    disablePushNotificationsInternal(conn, session.accountJid)
+                    return@withLock
+                }
 
-        val accountJid = currentAccount.value.jid.ifBlank { conn.user?.asBareJid()?.toString().orEmpty() }
-            .trim().substringBefore("/").lowercase()
-        val node = token
+                val token = FcmPushManager.fcmToken.value?.trim()?.takeIf { it.isNotBlank() } ?: run {
+                    Log.d("XmppRepository", "[${session.accountJid}] XEP-0357 enable deferred: FCM token not yet available.")
+                    return@withLock
+                }
+                val pushServiceJidStr = FcmPushManager.pushServiceJid.value.trim()
+                if (pushServiceJidStr.isBlank()) return@withLock
 
-        if (!forceUpdate && FcmPushManager.isPushRegisteredFor(context, accountJid, pushServiceJidStr, node, token)) {
-            Log.d("XmppRepository", "XEP-0357 already registered for $accountJid -> $pushServiceJidStr; skipping redundant enable.")
-            return@withLock
-        }
+                val acctBare = session.accountJid.ifBlank {
+                    conn.user?.asBareJid()?.toString().orEmpty()
+                }.trim().substringBefore("/").lowercase()
+                if (acctBare.isBlank()) return@withLock
+                val node = token
 
-        try {
-            val pushManager = PushNotificationsManager.getInstanceFor(conn)
-            val isSupported = try {
-                pushManager.isSupported()
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "XEP-0357 disco check ('urn:xmpp:push:0') failed safely: ${e.message}")
-                false
-            }
-            if (!isSupported) {
-                Log.w("XmppRepository", "XMPP server does not support XEP-0357 ('urn:xmpp:push:0'); skipping push enable.")
-                return@withLock
-            }
+                if (!forceUpdate && FcmPushManager.isPushRegisteredFor(context, acctBare, pushServiceJidStr, node, token)) {
+                    Log.d("XmppRepository", "[$acctBare] XEP-0357 already registered -> $pushServiceJidStr; skipping redundant enable.")
+                    return@withLock
+                }
 
-            val prev = FcmPushManager.getRegisteredPushState(context)
-            if (prev != null && prev.accountJid.equals(accountJid, ignoreCase = true) &&
-                (!prev.pushServiceJid.equals(pushServiceJidStr, ignoreCase = true) || prev.node != node)
-            ) {
                 try {
-                    pushManager.disable(JidCreate.from(prev.pushServiceJid), prev.node)
+                    val pushManager = PushNotificationsManager.getInstanceFor(conn)
+                    val isSupported = try {
+                        pushManager.isSupported()
+                    } catch (e: Exception) {
+                        Log.w("XmppRepository", "[$acctBare] XEP-0357 disco check ('urn:xmpp:push:0') failed safely: ${e.message}")
+                        false
+                    }
+                    if (!isSupported) {
+                        Log.w("XmppRepository", "[$acctBare] XMPP server does not support XEP-0357 ('urn:xmpp:push:0'); skipping push enable.")
+                        return@withLock
+                    }
+
+                    val prev = FcmPushManager.getRegisteredPushState(context, acctBare)
+                    if (prev != null && prev.accountJid.equals(acctBare, ignoreCase = true) &&
+                        (!prev.pushServiceJid.equals(pushServiceJidStr, ignoreCase = true) || prev.node != node)
+                    ) {
+                        try {
+                            pushManager.disable(JidCreate.from(prev.pushServiceJid), prev.node)
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "[$acctBare] XEP-0357 previous node disable warning: ${e.message}")
+                        }
+                    }
+
+                    val pushJid = JidCreate.from(pushServiceJidStr)
+                    val publishOptions = hashMapOf(
+                        "token" to token,
+                        "service" to "fcm"
+                    )
+                    val enabled = pushManager.enable(pushJid, node, publishOptions)
+                    if (enabled) {
+                        FcmPushManager.saveRegisteredPushState(context, acctBare, pushServiceJidStr, node, token)
+                        Log.i("XmppRepository", "[$acctBare] XEP-0357 push notifications enabled (pushJid=$pushServiceJidStr)")
+                    } else {
+                        Log.w("XmppRepository", "[$acctBare] XEP-0357 enable returned false (pushJid=$pushServiceJidStr)")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "XEP-0357 previous node disable warning: ${e.message}")
+                    Log.w("XmppRepository", "[$acctBare] XEP-0357 push enable warning: ${e.message}")
                 }
             }
-
-            val pushJid = JidCreate.from(pushServiceJidStr)
-            val publishOptions = hashMapOf(
-                "token" to token,
-                "service" to "fcm"
-            )
-            val enabled = pushManager.enable(pushJid, node, publishOptions)
-            if (enabled) {
-                FcmPushManager.saveRegisteredPushState(context, accountJid, pushServiceJidStr, node, token)
-                Log.i("XmppRepository", "XEP-0357 push notifications enabled (pushJid=$pushServiceJidStr)")
-            } else {
-                Log.w("XmppRepository", "XEP-0357 enable returned false (pushJid=$pushServiceJidStr)")
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w("XmppRepository", "XEP-0357 push enable warning: ${e.message}")
         }
     }
 
     fun onFcmTokenUpdated() {
         scope.launch(Dispatchers.IO) {
-            if (smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-                syncPushRegistrationIfConnected(forceUpdate = true)
+            sessions.values.toList().forEach { session ->
+                if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+                    syncPushRegistrationIfConnected(forceUpdate = true, accountJid = session.accountJid)
+                }
             }
         }
     }
 
     private suspend fun disablePushNotificationsInternal(
-        conn: org.jivesoftware.smack.XMPPConnection? = smackConnectionManager.getRawConnection()
+        conn: org.jivesoftware.smack.XMPPConnection? = smackConnectionManager.getRawConnection(),
+        accountJid: String? = null
     ) {
-        val regState = FcmPushManager.getRegisteredPushState(context)
+        val acctBare = normalizeBareJid(accountJid).ifBlank {
+            conn?.user?.asBareJid()?.toString()?.let(::normalizeBareJid).orEmpty()
+        }
+        val regState = FcmPushManager.getRegisteredPushState(context, acctBare)
         val pushServiceJidStr = regState?.pushServiceJid ?: FcmPushManager.pushServiceJid.value.trim()
         val node = regState?.node ?: FcmPushManager.fcmToken.value?.trim()
         try {
@@ -1037,67 +1471,95 @@ class XmppRepository(
                     } else {
                         pushManager.disableAll(pushJid)
                     }
-                    Log.i("XmppRepository", "XEP-0357 push notifications disabled (pushJid=$pushServiceJidStr)")
+                    Log.i("XmppRepository", "[$acctBare] XEP-0357 push notifications disabled (pushJid=$pushServiceJidStr)")
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("XmppRepository", "XEP-0357 push disable warning: ${e.message}")
+            Log.w("XmppRepository", "[$acctBare] XEP-0357 push disable warning: ${e.message}")
         } finally {
-            FcmPushManager.clearRegisteredPushState(context)
+            if (acctBare.isNotBlank()) {
+                FcmPushManager.clearRegisteredPushState(context, acctBare)
+            } else {
+                FcmPushManager.clearRegisteredPushState(context)
+            }
         }
     }
 
     /**
-     * Checks if the connection dropped while running in the background and reconnects using saved credentials.
+     * Checks if any enabled account's connection dropped and reconnects each independently.
      */
-    fun checkAndReconnectIfNeeded(ignoreCooldown: Boolean = false) {
+    fun checkAndReconnectIfNeeded(ignoreCooldown: Boolean = false, targetAccountJid: String? = null) {
         scope.launch {
-            performReconnectCheckIfNeeded(ignoreCooldown = ignoreCooldown)
+            performReconnectCheckIfNeeded(ignoreCooldown = ignoreCooldown, targetAccountJid = targetAccountJid)
         }
     }
 
-    suspend fun performReconnectCheckIfNeeded(ignoreCooldown: Boolean = false) = reconnectCheckMutex.withLock {
+    suspend fun performReconnectCheckIfNeeded(
+        ignoreCooldown: Boolean = false,
+        targetAccountJid: String? = null
+    ) {
         try {
-            if (connectionMutex.isLocked) {
-                Log.d("XmppRepository", "Skipping performReconnectCheckIfNeeded: connect is already in progress.")
-                return@withLock
-            }
-
-            val status = smackConnectionManager.connectionStatus.value
-            if (status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING) {
-                Log.d("XmppRepository", "Skipping checkAndReconnectIfNeeded: connection is currently $status.")
-                return@withLock
-            }
-
             if (!hasNetworkConnection()) {
                 Log.d("XmppRepository", "Skipping performReconnectCheckIfNeeded: no active internet network.")
-                return@withLock
+                return
             }
 
-            // Do not auto-reconnect if last failure was a definitive authentication failure
-            val currentErrorType = smackConnectionManager.lastErrorType.value
-            if (currentErrorType == ConnectionErrorType.AUTH_FAILED) {
-                Log.w("XmppRepository", "Skipping background reconnect because authentication failed (type=$currentErrorType): ${smackConnectionManager.lastError.value}")
-                return@withLock
+            val cleanTarget = normalizeBareJid(targetAccountJid)
+            val accountsToCheck = if (cleanTarget.isNotBlank()) {
+                listOfNotNull(database.accountDao().getAccountByJidSync(cleanTarget)?.takeIf { it.isActive })
+            } else {
+                database.accountDao().getEnabledAccountsSync()
             }
 
-            val elapsedSinceLastConnect = System.currentTimeMillis() - lastConnectCompletedAtMs
-            if (!ignoreCooldown && !lastConnectSucceeded && lastConnectCompletedAtMs > 0L && elapsedSinceLastConnect < 15_000L) {
-                Log.d("XmppRepository", "Skipping performReconnectCheckIfNeeded: in failure cooldown (${elapsedSinceLastConnect}ms).")
-                return@withLock
+            coroutineScope {
+                accountsToCheck.map { savedAccountEntity ->
+                    async(Dispatchers.IO) {
+                        val acctKey = normalizeBareJid(savedAccountEntity.jid)
+                        if (acctKey.isBlank()) return@async
+                        val session = getOrCreateSession(acctKey, savedAccountEntity.toModel())
+                        if (savedAccountEntity.password.isBlank()) {
+                            session.smackConnectionManager.setLastError(
+                                "Autentikasi gagal: Password diperlukan untuk akun ini.",
+                                ConnectionErrorType.AUTH_FAILED
+                            )
+                            return@async
+                        }
+                        session.reconnectCheckMutex.withLock {
+                            if (session.connectionMutex.isLocked) {
+                                Log.d("XmppRepository", "[$acctKey] Skipping reconnect check: connect already in progress.")
+                                return@withLock
+                            }
+                            val status = session.smackConnectionManager.connectionStatus.value
+                            if (status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING) {
+                                Log.d("XmppRepository", "[$acctKey] Skipping reconnect check: currently $status.")
+                                return@withLock
+                            }
+                            val currentErrorType = session.smackConnectionManager.lastErrorType.value
+                            if (currentErrorType == ConnectionErrorType.AUTH_FAILED) {
+                                Log.w("XmppRepository", "[$acctKey] Skipping auto-reconnect: AUTH_FAILED (${session.smackConnectionManager.lastError.value})")
+                                return@withLock
+                            }
+                            val elapsed = System.currentTimeMillis() - session.lastConnectCompletedAtMs
+                            if (!ignoreCooldown && !session.lastConnectSucceeded && session.lastConnectCompletedAtMs > 0L && elapsed < 15_000L) {
+                                Log.d("XmppRepository", "[$acctKey] Skipping reconnect check: failure cooldown (${elapsed}ms).")
+                                return@withLock
+                            }
+                            if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
+                                connectAccountInternal(
+                                    account = savedAccountEntity.toModel(),
+                                    password = savedAccountEntity.password,
+                                    focusIfUnset = true,
+                                    setExplicitFocus = false
+                                )
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
-
-            if (!smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
-                val savedAccountEntity = database.accountDao().getActiveAccountSync()
-                if (savedAccountEntity != null && savedAccountEntity.jid.isNotBlank()) {
-                    val accountModel = savedAccountEntity.toModel()
-                    _currentAccount.value = accountModel
-                    val savedPassword = savedAccountEntity.password
-                    connect(accountModel, savedPassword)
-                }
-            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("XmppRepository", "performReconnectCheckIfNeeded error: ${e.message}")
         }
@@ -1107,14 +1569,21 @@ class XmppRepository(
         // Function removed to avoid simulated rooms
     }
 
-    fun getMessagesForRoom(roomJid: String, maxCount: Int = 30): Flow<List<XmppMessage>> {
+    fun getMessagesForRoom(roomJid: String, maxCount: Int = 30, accountJid: String? = null): Flow<List<XmppMessage>> {
         if (roomJid.isBlank()) return flowOf(emptyList())
+        val resolvedAcct = normalizeBareJid(accountJid).ifBlank {
+            resolveSession(null, roomJid).accountJid
+        }
         val roomFlow = try {
-            database.messageDao().getRecentMessagesForRoom(roomJid, maxCount)
+            if (resolvedAcct.isNotBlank()) {
+                database.messageDao().getRecentMessagesForRoomForAccount(resolvedAcct, roomJid, maxCount)
+            } else {
+                database.messageDao().getRecentMessagesForRoom(roomJid, maxCount)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            Log.e("XmppRepository", "Error accessing messageDao for $roomJid", e)
+            Log.e("XmppRepository", "Error accessing messageDao for $roomJid ($resolvedAcct)", e)
             flowOf(emptyList())
         }
         return combine(
@@ -1123,10 +1592,13 @@ class XmppRepository(
             ClientRegistryManager.capsRevision
         ) { entities, prefs, _ ->
             val list = entities ?: emptyList()
+            val acctOwner = normalizeBareJid(list.firstOrNull()?.accountJid).ifBlank { resolvedAcct }
+            val ownerSession = resolveSession(acctOwner, roomJid)
+            val effectiveAcct = acctOwner.ifBlank { ownerSession.accountJid }
             if (list.isNotEmpty()) {
-                val isGroup = isMucJid(roomJid)
+                val isGroup = isMucJid(roomJid, effectiveAcct)
                 val shouldTranslate = prefs.isAutoTranslateEnabled &&
-                        if (isGroup) prefs.translateRooms else prefs.translateContacts
+                    if (isGroup) prefs.translateRooms else prefs.translateContacts
 
                 if (shouldTranslate) {
                     val targetLang = prefs.targetLanguageCode
@@ -1135,7 +1607,8 @@ class XmppRepository(
                         val needsTranslationForTarget = entity.translatedBody.isNullOrBlank() ||
                             !entity.translationLanguage.equals(targetLang, ignoreCase = true)
                         val alreadyAttemptedForTarget =
-                            translationAttempted[entity.id]?.equals(targetLang, ignoreCase = true) == true
+                            translationAttempted["${entity.accountJid}|${entity.id}"]?.equals(targetLang, ignoreCase = true) == true ||
+                                translationAttempted[entity.id]?.equals(targetLang, ignoreCase = true) == true
                         translateThis &&
                             needsTranslationForTarget &&
                             !alreadyAttemptedForTarget &&
@@ -1149,15 +1622,15 @@ class XmppRepository(
                     }
 
                     for (entity in untranslated) {
-                        val flightKey = "${entity.id}:$targetLang"
+                        val flightKey = "${entity.accountJid}|${entity.id}:$targetLang"
                         if (!translationInFlight.add(flightKey)) continue
                         scope.launch(Dispatchers.IO) {
                             try {
                                 autoTranslateSemaphore.withPermit {
                                     val translated = translationService.translateText(entity.body, targetLang)
-                                    translationAttempted[entity.id] = targetLang
+                                    translationAttempted["${entity.accountJid}|${entity.id}"] = targetLang
                                     if (!translated.isNullOrBlank()) {
-                                        database.messageDao().updateMessageTranslation(entity.id, translated, targetLang)
+                                        database.messageDao().updateMessageTranslationForAccount(entity.accountJid, entity.id, translated, targetLang)
                                     }
                                 }
                             } catch (e: Exception) {
@@ -1170,9 +1643,9 @@ class XmppRepository(
                 }
             }
 
-            val myJid = currentAccount.value.jid
-            val ownCaps = buildOwnClientCaps()
-            val isGroup = isMucJid(roomJid)
+            val myJid = effectiveAcct.ifBlank { currentAccount.value.jid }
+            val ownCaps = buildOwnClientCaps(effectiveAcct)
+            val isGroup = isMucJid(roomJid, effectiveAcct)
             list.map { entity ->
                 val model = entity.toModel()
                 val avatarJid = if (model.isMine && myJid.isNotBlank()) myJid else model.senderJid
@@ -1181,7 +1654,7 @@ class XmppRepository(
                     model.senderClientCaps.hasClientInfo() -> model.senderClientCaps
                     else -> {
                         val mucNickCaps = if (isGroup && model.senderNickname.isNotBlank()) {
-                            smackMucManager.getOccupantCaps(roomJid, model.senderNickname)
+                            ownerSession.smackMucManager.getOccupantCaps(roomJid, model.senderNickname)
                                 ?: ClientRegistryManager.getCachedCaps("$roomJid/${model.senderNickname}")
                         } else null
                         mucNickCaps?.takeIf { it.hasClientInfo() }
@@ -1190,31 +1663,47 @@ class XmppRepository(
                             ?: model.senderClientCaps
                     }
                 }
-                model.copy(avatarKey = avatarJid, senderClientCaps = enrichedCaps)
+                model.copy(avatarKey = avatarJid, senderClientCaps = enrichedCaps, accountJid = entity.accountJid)
             }
         }.flowOn(Dispatchers.IO)
     }
 
-    suspend fun markRoomAsRead(roomJid: String) {
-        database.roomDao().markRoomAsRead(roomJid)
-        database.messageDao().updateMineMessagesStatusForRoom(roomJid, DeliveryStatus.READ)
+    suspend fun markRoomAsRead(roomJid: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        if (acct.isNotBlank()) {
+            database.roomDao().markRoomAsReadForAccount(acct, roomJid)
+            database.messageDao().updateMineMessagesStatusForRoomForAccount(acct, roomJid, DeliveryStatus.READ)
+        } else {
+            database.roomDao().markRoomAsRead(roomJid)
+            database.messageDao().updateMineMessagesStatusForRoom(roomJid, DeliveryStatus.READ)
+        }
     }
 
-    suspend fun sendDisplayedMarker(roomJid: String) = withContext(Dispatchers.IO) {
+    suspend fun sendDisplayedMarker(roomJid: String, accountJid: String? = null) = withContext(Dispatchers.IO) {
         val rawRoomJid = roomJid.trim()
         if (rawRoomJid.isBlank()) return@withContext
-        val canonicalJid = database.roomDao().getRoomByJid(rawRoomJid)?.jid ?: rawRoomJid
+        val acct = resolveAccountForRoom(rawRoomJid, accountJid)
+        val session = resolveSession(acct, rawRoomJid)
+        val canonicalJid = (if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, rawRoomJid)
+        } else {
+            database.roomDao().getRoomByJid(rawRoomJid)
+        })?.jid ?: rawRoomJid
 
-        val conn = smackConnectionManager.getRawConnection()
+        val conn = session.smackConnectionManager.getRawConnection()
         if (conn == null || !conn.isConnected || !conn.isAuthenticated) {
-            Log.d("XmppRepository", "Skipping XEP-0333 displayed marker for $canonicalJid: XMPP not authenticated.")
+            Log.d("XmppRepository", "[$acct] Skipping XEP-0333 displayed marker for $canonicalJid: XMPP not authenticated.")
             return@withContext
         }
 
         try {
-            val latestIncoming = database.messageDao().getLatestIncomingMessageSync(canonicalJid)
+            val latestIncoming = if (acct.isNotBlank()) {
+                database.messageDao().getLatestIncomingMessageSyncForAccount(acct, canonicalJid)
+            } else {
+                database.messageDao().getLatestIncomingMessageSync(canonicalJid)
+            }
             if (latestIncoming == null) {
-                Log.d("XmppRepository", "Skipping XEP-0333 displayed marker for $canonicalJid: no incoming message found.")
+                Log.d("XmppRepository", "[$acct] Skipping XEP-0333 displayed marker for $canonicalJid: no incoming message found.")
                 return@withContext
             }
 
@@ -1224,7 +1713,7 @@ class XmppRepository(
                 latestIncoming.id.takeIf { it.isNotBlank() } ?: latestIncoming.serverMsgId
             }?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext
 
-            val isGroup = isMucJid(canonicalJid) || smackMucManager.isRoomJoined(canonicalJid)
+            val isGroup = isMucJid(canonicalJid, acct) || session.smackMucManager.isRoomJoined(canonicalJid)
             val isWhisper = latestIncoming.messageType == MessageType.WHISPER
 
             val targetPair: Pair<org.jxmpp.jid.Jid, org.jivesoftware.smack.packet.Message.Type>? = when {
@@ -1232,8 +1721,8 @@ class XmppRepository(
                     JidCreate.from(latestIncoming.senderJid.trim()) to org.jivesoftware.smack.packet.Message.Type.chat
                 }
                 isGroup -> {
-                    if (!smackMucManager.isRoomJoined(canonicalJid)) {
-                        Log.d("XmppRepository", "Skipping MUC XEP-0333 displayed marker for $canonicalJid: room not joined.")
+                    if (!session.smackMucManager.isRoomJoined(canonicalJid)) {
+                        Log.d("XmppRepository", "[$acct] Skipping MUC XEP-0333 displayed marker for $canonicalJid: room not joined.")
                         null
                     } else {
                         JidCreate.entityBareFrom(canonicalJid) to org.jivesoftware.smack.packet.Message.Type.groupchat
@@ -1260,11 +1749,11 @@ class XmppRepository(
                 addExtension(noStoreExt)
             }
             conn.sendStanza(markerStanza)
-            Log.i("XmppRepository", "Sent XEP-0333 displayed marker (id=$markerId) to $targetJid (type=$messageType)")
+            Log.i("XmppRepository", "[$acct] Sent XEP-0333 displayed marker (id=$markerId) to $targetJid (type=$messageType)")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("XmppRepository", "Failed to send XEP-0333 displayed marker for $canonicalJid: ${e.message}", e)
+            Log.w("XmppRepository", "[$acct] Failed to send XEP-0333 displayed marker for $canonicalJid: ${e.message}", e)
         }
     }
 
@@ -1281,150 +1770,171 @@ class XmppRepository(
         return generated
     }
 
-    suspend fun connect(account: XmppAccount, password: String = "") = connectionMutex.withLock {
-        // If there is an active AUTH_FAILED error and no NEW password was provided in this call, abort to prevent infinite loop
-        val currentErrorType = smackConnectionManager.lastErrorType.value
-        if (currentErrorType == ConnectionErrorType.AUTH_FAILED && password.isBlank()) {
-            Log.w("XmppRepository", "Aborting connection attempt: authentication previously failed (AUTH_FAILED) and no new password provided.")
-            return@withLock
-        }
-        if (password.isNotBlank()) {
-            smackConnectionManager.clearLastError()
-        }
+    /**
+     * Connects or adds an account WITHOUT disconnecting or erasing other enabled accounts.
+     * Multiple enabled accounts run simultaneously in isolated [XmppAccountSession] instances.
+     */
+    suspend fun connect(account: XmppAccount, password: String = "") {
+        connectAccountInternal(
+            account = account,
+            password = password,
+            focusIfUnset = true,
+            setExplicitFocus = true
+        )
+    }
 
+    private suspend fun connectAccountInternal(
+        account: XmppAccount,
+        password: String = "",
+        focusIfUnset: Boolean = true,
+        setExplicitFocus: Boolean = false
+    ) {
         val cleanDomain = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeDomain(account.domain)
         val cleanHost = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeHost(account.host, cleanDomain)
-        val cleanJid = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeJid(account.jid)
+        val rawJid = account.jid.ifBlank {
+            if (account.username.isNotBlank() && cleanDomain.isNotBlank()) "${account.username}@$cleanDomain" else ""
+        }
+        val cleanJid = normalizeBareJid(com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeJid(rawJid))
+        if (cleanJid.isBlank()) {
+            Log.w("XmppRepository", "connectAccountInternal aborted: blank account JID")
+            return
+        }
+
         val sanitizedAccount = account.copy(
             jid = cleanJid,
             domain = cleanDomain,
-            host = cleanHost
+            host = cleanHost,
+            isActive = true,
+            lastActiveTime = System.currentTimeMillis()
         )
+        val session = getOrCreateSession(cleanJid, sanitizedAccount)
 
-        val existing = database.accountDao().getActiveAccountSync()
-        val isDifferentAccount = existing != null && existing.jid.isNotBlank() &&
-                !existing.jid.equals(sanitizedAccount.jid, ignoreCase = true)
-
-        if (isDifferentAccount) {
-            Log.i("XmppRepository", "Ganti akun terdeteksi dari '${existing.jid}' ke '${sanitizedAccount.jid}'. Membersihkan sesi lama, room, favorit, dan kontak.")
-            try {
-                connectionService.release()
-                smackRosterManager.release()
-                smackMucManager.leaveAllRooms()
-                smackConnectionManager.disconnect()
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Pembersihan sesi lama gagal: ${e.message}")
-            }
-
-            // Bersihkan data lokal yang terkait dengan akun lama (room, favorit, config, kontak, pesan)
-            database.roomDao().clearAllRooms()
-            database.roomConfigDao().clearAllConfigs()
-            database.contactDao().clearAllContacts()
-            database.messageDao().clearAllMessages()
-            database.storyDao().clearAllStories()
-            database.avatarDao().clearAllAvatars()
-            smackAvatarManager.clearCache(clearDatabase = false)
-            ClientRegistryManager.clearAll(clearDatabase = true)
-            database.accountDao().clearAccounts()
-            smackMucManager.clearServerBookmarks()
-        }
-
-        val pwdToSave = if (password.isNotBlank()) password else (if (!isDifferentAccount) (existing?.password ?: "") else "")
-        database.accountDao().saveAccount(sanitizedAccount.toEntity(pwdToSave))
-        _currentAccount.value = sanitizedAccount
-        connectionService.start()
-
-        // Check if Smack is already connected to this account using active connection user bare JID
-        val activeConn = smackConnectionManager.getRawConnection()
-        if (activeConn != null && activeConn.isConnected && activeConn.isAuthenticated) {
-            val activeBareJid = activeConn.user?.asBareJid()?.toString()?.trim().orEmpty()
-            val targetBareJid = sanitizedAccount.jid.trim().substringBefore("/")
-                .ifBlank { "${sanitizedAccount.username.trim()}@${sanitizedAccount.domain.trim()}" }
-            if (activeBareJid.isNotBlank() && activeBareJid.equals(targetBareJid, ignoreCase = true)) {
-                // Already connected to this account! Do not disconnect.
+        session.connectionMutex.withLock {
+            val currentErrorType = session.smackConnectionManager.lastErrorType.value
+            if (currentErrorType == ConnectionErrorType.AUTH_FAILED && password.isBlank()) {
+                Log.w("XmppRepository", "[$cleanJid] Aborting connection attempt: previous AUTH_FAILED and no new password provided.")
                 return@withLock
             }
-        }
-        
-        // 1. Connect via Smack (Real XMPP)
-        val targetResource = getOrCreateAccountResource(
-            sanitizedAccount.jid.ifBlank { "${sanitizedAccount.username}@${sanitizedAccount.domain}" }
-        )
-        val smackResult = smackConnectionManager.connectAndLogin(
-            com.ndregil.inchat.data.network.XmppCredentials.fromAccount(
-                account = sanitizedAccount,
-                password = pwdToSave,
-                resource = targetResource
-            )
-        )
-        lastConnectCompletedAtMs = System.currentTimeMillis()
-        lastConnectSucceeded = smackResult.isSuccess
-
-        if (smackResult.isFailure) {
-            val err = smackResult.exceptionOrNull()
-            if (XmppConnectionManager.shouldDeleteSavedPassword(err)) {
-                // Clear invalid saved password in database ONLY for definitive SASL credential failures
-                Log.w("XmppRepository", "Clearing saved password after definitive SASL credential failure.")
-                database.accountDao().saveAccount(sanitizedAccount.toEntity(""))
+            if (password.isNotBlank()) {
+                session.smackConnectionManager.clearLastError()
             }
-        }
-        
-        if (smackResult.isSuccess) {
+
+            val savedEntity = database.accountDao().getAccountByJidSync(cleanJid)
+            val pwdToSave = if (password.isNotBlank()) password else (savedEntity?.password ?: "")
+            if (pwdToSave.isBlank()) {
+                Log.w("XmppRepository", "[$cleanJid] Aborting connectAccountInternal: password is blank.")
+                session.smackConnectionManager.setLastError(
+                    "Autentikasi gagal: Password diperlukan untuk akun ini.",
+                    ConnectionErrorType.AUTH_FAILED
+                )
+                refreshAggregateConnectionStates()
+                return@withLock
+            }
+            database.accountDao().saveAccount(
+                sanitizedAccount.toEntity(
+                    password = pwdToSave,
+                    isActive = true,
+                    lastActiveTime = System.currentTimeMillis()
+                )
+            )
+            database.accountDao().markAccountActive(cleanJid, System.currentTimeMillis())
+
+            val shouldFocus = setExplicitFocus || (focusIfUnset && _currentAccount.value.jid.isBlank())
+            if (shouldFocus) {
+                _currentAccount.value = sanitizedAccount.copy(hasSavedPassword = pwdToSave.isNotBlank())
+                omemoEncryptionManager.setActiveAccount(cleanJid)
+                loadFeedStateForAccount(cleanJid)
+                refreshAggregateConnectionStates()
+                refreshAggregateBlockedJids()
+                refreshAggregateRosters()
+                refreshAggregateOccupants()
+                refreshAggregateCalls()
+            } else {
+                refreshAggregateConnectionStates()
+            }
+            connectionService.start()
+
+            // Check if this session is already connected with the same bare JID
+            val activeConn = session.smackConnectionManager.getRawConnection()
+            if (activeConn != null && activeConn.isConnected && activeConn.isAuthenticated) {
+                val activeBareJid = normalizeBareJid(activeConn.user?.asBareJid()?.toString())
+                if (activeBareJid.isNotBlank() && activeBareJid.equals(cleanJid, ignoreCase = true)) {
+                    return@withLock
+                }
+            }
+
+            val targetResource = getOrCreateAccountResource(cleanJid)
+            val smackResult = session.smackConnectionManager.connectAndLogin(
+                com.ndregil.inchat.data.network.XmppCredentials.fromAccount(
+                    account = sanitizedAccount,
+                    password = pwdToSave,
+                    resource = targetResource
+                )
+            )
+            session.lastConnectCompletedAtMs = System.currentTimeMillis()
+            session.lastConnectSucceeded = smackResult.isSuccess
+
+            if (smackResult.isFailure) {
+                val err = smackResult.exceptionOrNull()
+                refreshAggregateConnectionStates()
+                return@withLock
+            }
+
             val conn = smackResult.getOrNull()
+            refreshAggregateConnectionStates()
             if (conn != null) {
                 try {
-                    smackConnectionManager.updatePresence(_userPresence.value, _userStatusMessage.value)
+                    session.smackConnectionManager.updatePresence(
+                        session.userPresence.value,
+                        session.userStatusMessage.value
+                    )
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "Initial presence warning: ${e.message}")
+                    Log.w("XmppRepository", "[$cleanJid] Initial presence warning: ${e.message}")
                 }
-                smackAvatarManager.onConnectionReady(conn)
-                setupReceiptListener(conn)
-                setupIncomingStanzaListener()
+                session.smackAvatarManager.onConnectionReady(conn)
+                setupReceiptListener(session, conn)
+                setupIncomingStanzaListener(session)
                 scope.launch(Dispatchers.IO) {
                     try {
-                        omemoEncryptionManager.onConnectionReady(conn, sanitizedAccount.jid)
+                        omemoEncryptionManager.onConnectionReady(conn, cleanJid)
                     } catch (e: Exception) {
-                        Log.w("XmppRepository", "OMEMO async init warning: ${e.message}")
+                        Log.w("XmppRepository", "[$cleanJid] OMEMO async init warning: ${e.message}")
                     }
                 }
                 scope.launch(Dispatchers.IO) {
-                    syncPushRegistrationIfConnected(forceUpdate = false)
+                    syncPushRegistrationIfConnected(forceUpdate = false, accountJid = cleanJid)
                 }
             }
 
-            // Initialize and synchronize XMPP Roster contacts (RFC 6121, XEP-0115, XEP-0172)
-            scope.launch {
+            scope.launch(Dispatchers.IO) {
                 try {
-                    loadFeedStateForAccount(sanitizedAccount.jid)
-                    smackRosterManager.initializeRoster()
-                    smackRosterManager.loadContacts(forceReload = true)
-                    refreshFeed()
+                    session.smackRosterManager.initializeRoster()
+                    session.smackRosterManager.loadContacts(forceReload = true)
+                    if (currentAccount.value.jid.equals(cleanJid, ignoreCase = true)) {
+                        refreshFeed(cleanJid)
+                    }
                 } catch (e: Exception) {
-                    Log.e("XmppRepository", "Error during roster sync: ${e.message}")
+                    Log.e("XmppRepository", "[$cleanJid] Error during roster sync: ${e.message}")
                 }
             }
 
-            // Sync server-side bookmarks and auto-join
-            scope.launch {
-                // 1. Join local rooms immediately for best responsiveness
+            scope.launch(Dispatchers.IO) {
                 launch {
-                    // Give session a moment to stabilize
-                    kotlinx.coroutines.delay(1000) 
-                    autoJoinConfiguredRooms()
+                    kotlinx.coroutines.delay(1000)
+                    autoJoinConfiguredRooms(cleanJid)
+                    refreshAllRoomOccupantCounts(cleanJid)
                 }
-                
-                // 2. Sync bookmarks from server in parallel (may discover new rooms)
                 launch {
                     try {
-                        // Increase delay slightly to allow disco and other startup stanzas to clear
-                        kotlinx.coroutines.delay(2500) 
-                        val newRoomsFound = syncServerBookmarks()
+                        kotlinx.coroutines.delay(2500)
+                        val newRoomsFound = syncServerBookmarks(cleanJid)
                         if (newRoomsFound) {
-                            Log.i("XmppRepository", "New auto-join rooms discovered from server, triggering second join pass...")
-                            autoJoinConfiguredRooms()
+                            Log.i("XmppRepository", "[$cleanJid] New auto-join rooms discovered from server, triggering second join pass...")
+                            autoJoinConfiguredRooms(cleanJid)
+                            refreshAllRoomOccupantCounts(cleanJid)
                         }
                     } catch (e: Exception) {
-                        Log.e("XmppRepository", "Error syncing bookmarks: ${e.message}")
+                        Log.e("XmppRepository", "[$cleanJid] Error syncing bookmarks: ${e.message}")
                     }
                 }
             }
@@ -1432,35 +1942,119 @@ class XmppRepository(
     }
 
     /**
-     * Synchronizes server-side bookmarks (XEP-0048) with the local database.
-     * Returns true if any rooms were newly added or updated to auto-join.
+     * Enables or disables an account in place (Conversations-style Switch).
+     * Enabling connects this account concurrently without disturbing other active accounts;
+     * disabling disconnects only this account's session while preserving all messages and config.
      */
-    suspend fun syncServerBookmarks(): Boolean {
-        if (!smackConnectionManager.isConnected()) {
-            Log.w("XmppRepository", "Cannot sync bookmarks: Not connected")
+    suspend fun setAccountEnabled(jid: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        val cleanJid = normalizeBareJid(jid)
+        if (cleanJid.isBlank()) return@withContext
+        val entity = database.accountDao().getAccountByJidSync(cleanJid) ?: return@withContext
+        val now = System.currentTimeMillis()
+        database.accountDao().setAccountEnabled(cleanJid, enabled, now)
+
+        if (enabled) {
+            connectAccountInternal(
+                account = entity.toModel().copy(isActive = true, lastActiveTime = now),
+                password = entity.password,
+                focusIfUnset = true,
+                setExplicitFocus = _currentAccount.value.jid.isBlank()
+            )
+        } else {
+            val session = sessions[cleanJid]
+            if (session != null) {
+                withTimeoutOrNull(3_000L) {
+                    session.pushRegistrationMutex.withLock {
+                        disablePushNotificationsInternal(
+                            conn = session.smackConnectionManager.getRawConnection(),
+                            accountJid = cleanJid
+                        )
+                    }
+                }
+                session.disconnectAndRelease(leaveRooms = true)
+            }
+            database.roomDao().resetGroupJoinedForAccount(cleanJid)
+            if (_currentAccount.value.jid.equals(cleanJid, ignoreCase = true)) {
+                val nextEnabled = database.accountDao().getEnabledAccountsSync()
+                    .firstOrNull { !it.jid.equals(cleanJid, ignoreCase = true) }
+                if (nextEnabled != null) {
+                    focusAccount(nextEnabled.jid)
+                }
+            }
+            if (sessions.values.none { it.smackConnectionManager.isConnected() }) {
+                runCatching { connectionService.release() }
+            }
+            refreshAggregateConnectionStates()
+            refreshAggregateRosters()
+            refreshAggregateOccupants()
+            refreshAggregateBlockedJids()
+        }
+    }
+
+    suspend fun reconnectAccount(jid: String) = withContext(Dispatchers.IO) {
+        val cleanJid = normalizeBareJid(jid)
+        if (cleanJid.isBlank()) return@withContext
+        val entity = database.accountDao().getAccountByJidSync(cleanJid) ?: return@withContext
+        database.accountDao().setAccountEnabled(cleanJid, true, System.currentTimeMillis())
+        sessions[cleanJid]?.smackConnectionManager?.clearLastError()
+        connectAccountInternal(
+            account = entity.toModel().copy(isActive = true),
+            password = entity.password,
+            focusIfUnset = true,
+            setExplicitFocus = false
+        )
+    }
+
+    suspend fun focusAccount(jid: String) = withContext(Dispatchers.IO) {
+        val cleanJid = normalizeBareJid(jid)
+        if (cleanJid.isBlank()) return@withContext
+        val entity = database.accountDao().getAccountByJidSync(cleanJid) ?: return@withContext
+        val model = entity.toModel()
+        _currentAccount.value = model
+        omemoEncryptionManager.setActiveAccount(cleanJid)
+        loadFeedStateForAccount(cleanJid)
+        getOrCreateSession(cleanJid, model)
+        refreshAggregateConnectionStates()
+        refreshAggregateBlockedJids()
+        refreshAggregateRosters()
+        refreshAggregateOccupants()
+        refreshAggregateCalls()
+    }
+
+    /**
+     * Synchronizes server-side bookmarks (XEP-0048) with the local database for [accountJid].
+     */
+    suspend fun syncServerBookmarks(accountJid: String? = null): Boolean {
+        val session = resolveSession(accountJid)
+        val acct = session.accountJid
+        if (!session.smackConnectionManager.isConnected()) {
+            Log.w("XmppRepository", "[$acct] Cannot sync bookmarks: Not connected")
             return false
         }
-        
+
         var addedNew = false
-        Log.i("XmppRepository", "Syncing server-side bookmarks (XEP-0048)...")
-        val result = smackMucManager.fetchBookmarks()
+        Log.i("XmppRepository", "[$acct] Syncing server-side bookmarks (XEP-0048)...")
+        val result = session.smackMucManager.fetchBookmarks()
         result.onSuccess { bookmarks ->
-            Log.i("XmppRepository", "Fetched ${bookmarks.size} bookmarks from server.")
+            Log.i("XmppRepository", "[$acct] Fetched ${bookmarks.size} bookmarks from server.")
             for (bm in bookmarks) {
                 val roomJid = bm.jid.toString()
-                Log.d("XmppRepository", "Processing bookmark: $roomJid (autoJoin=${bm.isAutoJoin})")
                 val name = bm.name ?: roomJid.substringBefore("@")
-                val nick = bm.nickname?.toString() ?: currentAccount.value.nickname
+                val nick = bm.nickname?.toString()
+                    ?: session.accountModel.nickname.ifBlank { session.accountModel.username }
                 val autoJoin = bm.isAutoJoin
-                
-                // Check if this is a new room or auto-join changed
-                val existing = database.roomDao().getRoomByJid(roomJid)
+
+                val existing = if (acct.isNotBlank()) {
+                    database.roomDao().getRoomByJidForAccount(acct, roomJid)
+                } else {
+                    database.roomDao().getRoomByJid(roomJid)
+                }
                 if (existing == null || (!existing.isAutoJoin && autoJoin)) {
                     addedNew = true
                 }
 
-                // Save to local database if not exists or update
                 saveRoomLocally(
+                    session = session,
                     roomJid = roomJid,
                     roomName = name,
                     nickname = nick,
@@ -1468,13 +2062,14 @@ class XmppRepository(
                     isAutoJoin = autoJoin,
                     password = bm.password
                 )
-                smackAvatarManager.getAvatar(roomJid)
+                session.smackAvatarManager.getAvatar(roomJid)
             }
         }
         return addedNew
     }
 
     private suspend fun saveRoomLocally(
+        session: XmppAccountSession,
         roomJid: String,
         roomName: String,
         nickname: String,
@@ -1482,7 +2077,13 @@ class XmppRepository(
         isAutoJoin: Boolean = true,
         password: String? = null
     ) {
-        val existingRoom = database.roomDao().getRoomByJid(roomJid)
+        val acct = session.accountJid
+        val existingRoom = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, roomJid)
+        } else {
+            database.roomDao().getRoomByJid(roomJid)
+        }
+        val isMuc = isMucJid(roomJid, acct)
         if (existingRoom != null) {
             database.roomDao().insertOrUpdateRoom(
                 existingRoom.copy(
@@ -1495,6 +2096,7 @@ class XmppRepository(
             )
         } else {
             val newRoom = RoomEntity(
+                accountJid = acct,
                 jid = roomJid,
                 name = roomName,
                 topic = "Sinkronisasi Favorit",
@@ -1510,20 +2112,26 @@ class XmppRepository(
                 colorHex = randomColorForRoom(roomJid),
                 password = password,
                 isAutoJoin = isAutoJoin,
-                isGroupChat = isMucJid(roomJid)
+                isGroupChat = isMuc
             )
             database.roomDao().insertOrUpdateRoom(newRoom)
         }
+        roomGroupChatCache[compositeRoomKey(acct, roomJid)] = isMuc
 
-        val existingConfig = database.roomConfigDao().getRoomConfigSync(roomJid)
+        val existingConfig = if (acct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+        } else {
+            database.roomConfigDao().getRoomConfigSync(roomJid)
+        }
         val config = (existingConfig ?: RoomConfigEntity(
+            accountJid = acct,
             roomJid = roomJid,
             roomName = roomName,
             nickname = nickname,
             isBookmarked = isBookmarked,
             isAutoJoin = isAutoJoin,
             password = password,
-            isGroupChat = isMucJid(roomJid)
+            isGroupChat = isMuc
         )).copy(
             roomName = roomName,
             nickname = nickname,
@@ -1532,20 +2140,42 @@ class XmppRepository(
             password = password ?: existingConfig?.password
         )
         database.roomConfigDao().insertOrUpdateConfig(config)
+        roomConfigGroupChatCache[compositeRoomKey(acct, roomJid)] = isMuc
     }
 
-    suspend fun publishProfileAvatar(bytes: ByteArray): Result<Unit> {
-        return smackAvatarManager.publishAvatar(bytes)
+    suspend fun publishProfileAvatar(bytes: ByteArray, accountJid: String? = null): Result<Unit> {
+        return resolveSession(accountJid).smackAvatarManager.publishAvatar(bytes)
     }
 
-    suspend fun updateRoomAvatar(roomJid: String, bytes: ByteArray): Result<Unit> {
-        return smackAvatarManager.updateRoomAvatar(roomJid, bytes)
+    suspend fun updateRoomAvatar(roomJid: String, bytes: ByteArray, accountJid: String? = null): Result<Unit> {
+        return resolveSession(accountJid, roomJid).smackAvatarManager.updateRoomAvatar(roomJid, bytes)
     }
 
-    fun getRoomAvatar(roomJid: String): ByteArray? {
-        return smackAvatarManager.getAvatar(roomJid)
+    fun getRoomAvatar(roomJid: String, accountJid: String? = null): ByteArray? {
+        return getAvatarForAccount(accountJid, roomJid)
     }
 
+    fun getCachedAvatarOnlyAnySession(key: String): ByteArray? {
+        val focused = focusedSessionOrNull()?.smackAvatarManager?.getCachedAvatarOnly(key)
+        if (focused != null) return focused
+        sessions.values.toList().forEach { session ->
+            session.smackAvatarManager.getCachedAvatarOnly(key)?.let { return it }
+        }
+        return null
+    }
+
+    fun getAvatarForAccount(accountJid: String?, targetJid: String): ByteArray? {
+        val cleanAcct = normalizeBareJid(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            sessions[cleanAcct]?.smackAvatarManager?.getAvatar(targetJid)?.let { return it }
+        }
+        val focused = focusedSessionOrNull()?.smackAvatarManager?.getAvatar(targetJid)
+        if (focused != null) return focused
+        sessions.values.toList().forEach { session ->
+            session.smackAvatarManager.getCachedAvatarOnly(targetJid)?.let { return it }
+        }
+        return null
+    }
 
     suspend fun registerAccount(
         username: String,
@@ -1557,7 +2187,7 @@ class XmppRepository(
         email: String = "",
         useTls: Boolean = true
     ): Result<String> {
-        return smackConnectionManager.registerAccount(
+        return registrationConnectionManager.registerAccount(
             username = username,
             password = password,
             domain = domain,
@@ -1574,141 +2204,178 @@ class XmppRepository(
         captchaAnswer: String,
         extraFieldValues: Map<String, String> = emptyMap()
     ): Result<String> {
-        return smackConnectionManager.submitCaptchaAnswer(challenge, captchaAnswer, extraFieldValues)
+        return registrationConnectionManager.submitCaptchaAnswer(challenge, captchaAnswer, extraFieldValues)
+    }
+
+    suspend fun disconnectAccount(accountJid: String, disableAutoReconnect: Boolean = true) {
+        val cleanJid = normalizeBareJid(accountJid)
+        if (cleanJid.isBlank()) return
+        if (disableAutoReconnect) {
+            runCatching {
+                database.accountDao().setAccountEnabled(cleanJid, false, System.currentTimeMillis())
+            }
+        }
+        val session = sessions[cleanJid]
+        if (session != null) {
+            setActiveSelectedRoom(null, cleanJid)
+            omemoEncryptionManager.cleanupAccount(cleanJid)
+            session.disconnectAndRelease(leaveRooms = true)
+        }
+        try {
+            database.roomDao().resetGroupJoinedForAccount(cleanJid)
+        } catch (_: Exception) {}
+        if (sessions.values.none { it.smackConnectionManager.isConnected() }) {
+            runCatching { connectionService.release() }
+        }
+        refreshAggregateConnectionStates()
+        refreshAggregateRosters()
+        refreshAggregateOccupants()
     }
 
     suspend fun disconnect() {
-        omemoReadyForSession = false
-        postOmemoSyncedRoomsForSession.clear()
-        postOmemoSyncAttemptsForSession.clear()
         setActiveSelectedRoom(null)
-        omemoEncryptionManager.cleanup()
+        sessions.keys.toList().forEach { acctKey ->
+            omemoEncryptionManager.cleanupAccount(acctKey)
+            sessions[acctKey]?.disconnectAndRelease(leaveRooms = true)
+        }
         try {
             connectionService.release()
-            smackRosterManager.release()
-            smackMucManager.leaveAllRooms()
         } catch (_: Exception) {}
-        try {
-            smackConnectionManager.disconnect()
-        } catch (e: Exception) {
-            // Handled gracefully
-        }
         try {
             database.roomDao().resetGroupJoined()
         } catch (_: Exception) {}
         _currentAccount.value = XmppAccount()
+        refreshAggregateConnectionStates()
+        refreshAggregateRosters()
+        refreshAggregateOccupants()
     }
 
-    suspend fun signOut() {
-        omemoReadyForSession = false
-        postOmemoSyncedRoomsForSession.clear()
-        postOmemoSyncAttemptsForSession.clear()
-        setActiveSelectedRoom(null)
-        omemoDecryptFailureCounts.clear()
-        omemoEncryptionManager.cleanup()
-        withTimeoutOrNull(3_000L) {
-            pushRegistrationMutex.withLock {
-                disablePushNotificationsInternal()
+    /**
+     * Conversations-style focus + ensure connected WITHOUT disconnecting other accounts.
+     */
+    suspend fun switchToSavedAccount(jid: String) {
+        val cleanJid = normalizeBareJid(jid)
+        if (cleanJid.isBlank()) return
+        val targetEntity = database.accountDao().getAccountByJidSync(cleanJid) ?: return
+
+        Log.i("XmppRepository", "Focusing saved account (preserving other active sessions): $cleanJid")
+        database.accountDao().setAccountEnabled(cleanJid, true, System.currentTimeMillis())
+        focusAccount(cleanJid)
+        connectAccountInternal(
+            account = targetEntity.toModel().copy(isActive = true),
+            password = targetEntity.password,
+            focusIfUnset = true,
+            setExplicitFocus = true
+        )
+    }
+
+    suspend fun signOut(targetJid: String? = null) {
+        val currentAcctJid = normalizeBareJid(currentAccount.value.jid)
+        val cleanTarget = normalizeBareJid(targetJid ?: currentAcctJid)
+        if (cleanTarget.isBlank()) return
+
+        val isFocusedAccount = cleanTarget.equals(currentAcctJid, ignoreCase = true)
+        val session = sessions.remove(cleanTarget)
+        if (session != null) {
+            setActiveSelectedRoom(null, cleanTarget)
+            withTimeoutOrNull(3_000L) {
+                session.pushRegistrationMutex.withLock {
+                    disablePushNotificationsInternal(
+                        conn = session.smackConnectionManager.getRawConnection(),
+                        accountJid = cleanTarget
+                    )
+                }
+            }
+            session.disconnectAndRelease(leaveRooms = true)
+        }
+
+        omemoEncryptionManager.cleanupAccount(cleanTarget)
+        omemoEncryptionManager.clearAccountData(cleanTarget)
+
+        database.accountDao().deleteAccountByJid(cleanTarget)
+        database.roomDao().clearRoomsForAccount(cleanTarget)
+        database.messageDao().clearMessagesForAccount(cleanTarget)
+        database.roomConfigDao().clearConfigsForAccount(cleanTarget)
+        database.contactDao().clearContactsForAccount(cleanTarget)
+        database.storyDao().deleteViewersForAccountStories(cleanTarget)
+        database.storyDao().clearStoriesForAccount(cleanTarget)
+
+        roomGroupChatCache.keys.removeAll { it.startsWith("$cleanTarget|") }
+        roomConfigGroupChatCache.keys.removeAll { it.startsWith("$cleanTarget|") }
+
+        val remaining = database.accountDao().getAllAccountsList()
+        if (isFocusedAccount) {
+            val nextEnabled = remaining.firstOrNull { it.isActive } ?: remaining.firstOrNull()
+            if (nextEnabled != null) {
+                focusAccount(nextEnabled.jid)
+                if (nextEnabled.isActive) {
+                    scope.launch(Dispatchers.IO) {
+                        connectAccountInternal(
+                            account = nextEnabled.toModel(),
+                            password = nextEnabled.password,
+                            focusIfUnset = true,
+                            setExplicitFocus = true
+                        )
+                    }
+                }
+            } else {
+                _currentAccount.value = XmppAccount()
             }
         }
-        try {
-            connectionService.release()
-            smackRosterManager.release()
-            smackMucManager.leaveAllRooms()
-        } catch (_: Exception) {}
-        try {
-            smackConnectionManager.disconnect()
-        } catch (_: Exception) {}
-        database.accountDao().clearAccounts()
-        database.roomDao().clearAllRooms()
-        database.messageDao().clearAllMessages()
-        database.roomConfigDao().clearAllConfigs()
-        database.contactDao().clearAllContacts()
-        database.storyDao().clearAllStories()
-        database.avatarDao().clearAllAvatars()
-        smackAvatarManager.clearCache(clearDatabase = false)
-        ClientRegistryManager.clearAll(clearDatabase = true)
-        smackMucManager.clearServerBookmarks()
-        roomGroupChatCache.clear()
-        roomConfigGroupChatCache.clear()
-        mucDomainDiscoCache.clear()
-        synchronized(processedStanzaIdsLock) { processedStanzaIds.clear() }
-        _currentAccount.value = XmppAccount()
+        if (sessions.isEmpty()) {
+            runCatching { connectionService.release() }
+        }
+        refreshAggregateConnectionStates()
+        refreshAggregateRosters()
+        refreshAggregateOccupants()
+        refreshAggregateBlockedJids()
+        refreshAggregateCalls()
     }
 
+    /**
+     * Non-destructive multi-account helper: previously wiped everything, now simply ensures current sessions
+     * stay alive so users can add another account alongside existing accounts.
+     */
     suspend fun prepareSwitchAccount() {
-        omemoReadyForSession = false
-        postOmemoSyncedRoomsForSession.clear()
-        postOmemoSyncAttemptsForSession.clear()
-        setActiveSelectedRoom(null)
-        omemoDecryptFailureCounts.clear()
-        omemoEncryptionManager.cleanup()
-        withTimeoutOrNull(3_000L) {
-            pushRegistrationMutex.withLock {
-                disablePushNotificationsInternal()
-            }
-        }
-        Log.i("XmppRepository", "Mempersiapkan ganti akun: memutuskan sesi aktif dan membersihkan sesi lama.")
-        try {
-            connectionService.release()
-            smackRosterManager.release()
-            smackMucManager.leaveAllRooms()
-        } catch (_: Exception) {}
-        try {
-            smackConnectionManager.disconnect()
-        } catch (_: Exception) {}
-        database.accountDao().clearAccounts()
-        database.roomDao().clearAllRooms()
-        database.messageDao().clearAllMessages()
-        database.roomConfigDao().clearAllConfigs()
-        database.contactDao().clearAllContacts()
-        database.storyDao().clearAllStories()
-        database.avatarDao().clearAllAvatars()
-        smackAvatarManager.clearCache(clearDatabase = false)
-        ClientRegistryManager.clearAll(clearDatabase = true)
-        smackMucManager.clearServerBookmarks()
-        roomGroupChatCache.clear()
-        roomConfigGroupChatCache.clear()
-        mucDomainDiscoCache.clear()
-        synchronized(processedStanzaIdsLock) { processedStanzaIds.clear() }
-        _currentAccount.value = XmppAccount()
+        Log.i("XmppRepository", "prepareSwitchAccount: preserving active simultaneous sessions for adding another account.")
     }
 
     suspend fun exitApp() {
-        omemoReadyForSession = false
-        postOmemoSyncedRoomsForSession.clear()
-        postOmemoSyncAttemptsForSession.clear()
         setActiveSelectedRoom(null)
+        sessions.values.toList().forEach { session ->
+            session.disconnectAndRelease(leaveRooms = false)
+        }
         try {
             connectionService.release()
-            smackRosterManager.release()
         } catch (_: Exception) {}
-        try {
-            smackConnectionManager.disconnect()
-        } catch (_: Exception) {}
+        refreshAggregateConnectionStates()
     }
 
-    private var lastAttachedConnection: org.jivesoftware.smack.XMPPConnection? = null
-    private var lastAttachedReceiptConnection: org.jivesoftware.smack.XMPPConnection? = null
-    private val processedStanzaIdsLock = Any()
-    private val processedStanzaIds = object : java.util.LinkedHashMap<String, Boolean>(512, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean {
-            return size > 500
-        }
-    }
-
-    private suspend fun findContactByBareJid(bareJid: String): RosterContact? {
+    private suspend fun findContactByBareJid(bareJid: String, accountJid: String? = null): RosterContact? {
         val cleanBare = bareJid.trim().substringBefore("/")
         if (cleanBare.isBlank()) return null
+        val cleanAcct = normalizeBareJid(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            sessions[cleanAcct]?.smackRosterManager?.contacts?.value?.find {
+                it.jid.trim().substringBefore("/").equals(cleanBare, ignoreCase = true)
+            }?.let { return it.copy(accountJid = cleanAcct) }
+            database.contactDao().getContactByJidIgnoreCaseForAccount(cleanAcct, cleanBare)?.let {
+                return it.toModel()
+            }
+        }
         return rosterContacts.value.find {
             it.jid.trim().substringBefore("/").equals(cleanBare, ignoreCase = true)
         } ?: database.contactDao().getContactByJidIgnoreCase(cleanBare)?.toModel()
     }
 
-    private suspend fun resolveDirectContactName(bareJid: String, stanzaNick: String? = null): String {
+    private suspend fun resolveDirectContactName(
+        bareJid: String,
+        stanzaNick: String? = null,
+        accountJid: String? = null
+    ): String {
         val cleanBare = bareJid.trim().substringBefore("/")
         if (cleanBare.isBlank()) return stanzaNick?.trim().orEmpty()
-        val contact = findContactByBareJid(cleanBare)
+        val contact = findContactByBareJid(cleanBare, accountJid)
         val localpart = cleanBare.substringBefore("@").ifBlank { cleanBare }
         val contactDisplay = contact?.displayName?.takeIf { it.isNotBlank() }
         val cleanStanzaNick = stanzaNick?.trim()?.takeIf { it.isNotBlank() }
@@ -1750,18 +2417,18 @@ class XmppRepository(
         return null
     }
 
-    private fun setupIncomingStanzaListener() {
-        val conn = smackConnectionManager.getRawConnection() ?: return
-        synchronized(listenerAttachLock) {
-            if (!conn.isAuthenticated || lastAttachedConnection == conn) return
-            lastAttachedConnection = conn
+    private fun setupIncomingStanzaListener(session: XmppAccountSession) {
+        val conn = session.smackConnectionManager.getRawConnection() ?: return
+        val acctKey = session.accountJid
+        synchronized(session.listenerAttachLock) {
+            if (!conn.isAuthenticated || session.lastAttachedConnection == conn) return
+            session.lastAttachedConnection = conn
         }
 
         val filter = org.jivesoftware.smack.filter.StanzaTypeFilter(org.jivesoftware.smack.packet.Message::class.java)
         conn.addAsyncStanzaListener({ stanza ->
             val message = stanza as? org.jivesoftware.smack.packet.Message ?: return@addAsyncStanzaListener
 
-            // Handle XEP-0184 Delivery Receipts (<received xmlns='urn:xmpp:receipts' id='...'/>)
             val receiptExt = message.getExtension("received", "urn:xmpp:receipts") as? org.jivesoftware.smackx.receipts.DeliveryReceipt
             val displayedExt = message.getExtension("displayed", "urn:xmpp:chat-markers:0") as? org.jivesoftware.smack.packet.StandardExtensionElement
 
@@ -1783,15 +2450,17 @@ class XmppRepository(
             if (!receiptId.isNullOrBlank()) {
                 scope.launch(Dispatchers.IO) {
                     try {
-                        database.messageDao().updateMessageStatus(receiptId, DeliveryStatus.DELIVERED)
-                        Log.d("XmppRepository", "Received delivery receipt for message $receiptId -> DELIVERED")
+                        if (acctKey.isNotBlank()) {
+                            database.messageDao().updateMessageStatusForAccount(acctKey, receiptId, DeliveryStatus.DELIVERED)
+                        } else {
+                            database.messageDao().updateMessageStatus(receiptId, DeliveryStatus.DELIVERED)
+                        }
                     } catch (e: Exception) {
-                        Log.e("XmppRepository", "Failed to update receipt status: ${e.message}")
+                        Log.e("XmppRepository", "[$acctKey] Failed to update receipt status: ${e.message}")
                     }
                 }
             }
 
-            // Handle XEP-0333 Chat Markers (<displayed xmlns='urn:xmpp:chat-markers:0' id='...'/>)
             val displayedId = displayedExt?.getAttributeValue("id")
                 ?: if (message.hasExtension("displayed", "urn:xmpp:chat-markers:0")) {
                     Regex("""<displayed[^>]*id=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(cachedXml ?: "")?.groupValues?.get(1)
@@ -1799,10 +2468,13 @@ class XmppRepository(
             if (!displayedId.isNullOrBlank()) {
                 scope.launch(Dispatchers.IO) {
                     try {
-                        database.messageDao().updateMessageStatus(displayedId, DeliveryStatus.READ)
-                        Log.d("XmppRepository", "Received read chat marker for message $displayedId -> READ")
+                        if (acctKey.isNotBlank()) {
+                            database.messageDao().updateMessageStatusForAccount(acctKey, displayedId, DeliveryStatus.READ)
+                        } else {
+                            database.messageDao().updateMessageStatus(displayedId, DeliveryStatus.READ)
+                        }
                     } catch (e: Exception) {
-                        Log.e("XmppRepository", "Failed to update chat marker status: ${e.message}")
+                        Log.e("XmppRepository", "[$acctKey] Failed to update chat marker status: ${e.message}")
                     }
                 }
             }
@@ -1813,14 +2485,14 @@ class XmppRepository(
             } catch (_: Exception) { null }
             if (pepFeedEvent != null) {
                 val eventFromBare = message.from?.asBareJid()?.toString().orEmpty()
-                if (blockedContactsManager.isBlocked(eventFromBare)) {
-                    Log.i("XmppRepository", "Ignored PEP feed event from blocked contact: $eventFromBare")
+                if (session.blockedContactsManager.isBlocked(eventFromBare)) {
+                    Log.i("XmppRepository", "[$acctKey] Ignored PEP feed event from blocked contact: $eventFromBare")
                     return@addAsyncStanzaListener
                 }
                 val incomingPosts = pubSubFeedManager.parseIncomingPepEvent(pepFeedEvent, eventFromBare)
                 if (incomingPosts.isNotEmpty()) {
                     scope.launch(Dispatchers.IO) {
-                        val myBare = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+                        val myBare = acctKey.ifBlank { normalizeBareJid(session.accountModel.jid) }
                         val cutoff24h = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
                         val merged = (_pepFeedPosts.value + incomingPosts)
                             .distinctBy { it.id }
@@ -1834,6 +2506,7 @@ class XmppRepository(
                                     else -> com.ndregil.inchat.data.model.StoryMediaType.TEXT
                                 }
                                 val entity = com.ndregil.inchat.data.local.entity.StoryEntity(
+                                    accountJid = acctKey,
                                     id = post.id,
                                     senderJid = post.authorJid,
                                     senderName = post.authorName,
@@ -1868,7 +2541,6 @@ class XmppRepository(
                     .find(xml)?.groupValues?.get(1)?.trim()
             } else null
 
-            // Jangan buat gelembung palsu untuk pesan key-transport / ratchet-repair OMEMO tanpa isi
             if (hasOmemo && isOmemoKeyTransport && message.body.isNullOrBlank()) {
                 return@addAsyncStanzaListener
             }
@@ -1891,21 +2563,19 @@ class XmppRepository(
             val fromJid = message.from ?: return@addAsyncStanzaListener
             val fromStr = fromJid.toString()
             val fromBareJid = fromJid.asBareJid().toString()
-            val myJid = currentAccount.value.jid
-            val myBareJid = if (myJid.contains("@")) myJid.substringBefore("@") + "@" + myJid.substringAfter("@").substringBefore("/") else myJid
+            val myJid = session.accountModel.jid.ifBlank { acctKey }
+            val myBareJid = normalizeBareJid(myJid)
 
-            // Ignore messages sent by self on this same resource connection
             if (fromBareJid.equals(myBareJid, ignoreCase = true) && fromStr.equals(conn.user?.toString(), ignoreCase = true)) {
                 return@addAsyncStanzaListener
             }
 
-            // Skip standard MUC groupchat stanzas (handled by MultiUserChat listeners)
             if (message.type == org.jivesoftware.smack.packet.Message.Type.groupchat) {
                 return@addAsyncStanzaListener
             }
 
-            if (blockedContactsManager.isBlocked(fromBareJid)) {
-                Log.i("XmppRepository", "Ignored incoming stanza from blocked contact: $fromBareJid")
+            if (session.blockedContactsManager.isBlocked(fromBareJid)) {
+                Log.i("XmppRepository", "[$acctKey] Ignored incoming stanza from blocked contact: $fromBareJid")
                 return@addAsyncStanzaListener
             }
 
@@ -1918,18 +2588,17 @@ class XmppRepository(
                     return@addAsyncStanzaListener
                 }
                 if (!stanzaId.isNullOrBlank()) {
-                    val alreadySeen = synchronized(processedStanzaIdsLock) {
-                        if (processedStanzaIds.containsKey(stanzaId)) {
+                    val alreadySeen = synchronized(session.processedStanzaIdsLock) {
+                        if (session.processedStanzaIds.containsKey(stanzaId)) {
                             true
                         } else {
-                            processedStanzaIds[stanzaId] = true
+                            session.processedStanzaIds[stanzaId] = true
                             false
                         }
                     }
                     if (alreadySeen) return@addAsyncStanzaListener
                 }
 
-                // Intercept Story updates from contacts
                 if (message.subject.equals("INCHAT_STORY", ignoreCase = true) || trimmedBody.startsWith("[STORY_UPDATE]")) {
                     val jsonStr = trimmedBody.removePrefix("[STORY_UPDATE]").trim()
                     scope.launch(Dispatchers.IO) {
@@ -1944,6 +2613,7 @@ class XmppRepository(
                             val timestamp = json.optLong("timestamp", System.currentTimeMillis())
 
                             val storyEntity = com.ndregil.inchat.data.local.entity.StoryEntity(
+                                accountJid = acctKey,
                                 id = storyId,
                                 senderJid = fromBareJid,
                                 senderName = senderName,
@@ -1956,15 +2626,14 @@ class XmppRepository(
                                 isViewed = false
                             )
                             database.storyDao().insertOrUpdateStory(storyEntity)
-                            Log.i("XmppRepository", "Saved incoming story update from $fromBareJid")
+                            Log.i("XmppRepository", "[$acctKey] Saved incoming story update from $fromBareJid")
                         } catch (e: Exception) {
-                            Log.w("XmppRepository", "Failed to parse incoming story update: ${e.message}")
+                            Log.w("XmppRepository", "[$acctKey] Failed to parse incoming story update: ${e.message}")
                         }
                     }
                     return@addAsyncStanzaListener
                 }
 
-                // Intercept Story view notifications from contacts
                 if (message.subject.equals("INCHAT_STORY_VIEW", ignoreCase = true) || trimmedBody.startsWith("[STORY_VIEWED]")) {
                     val jsonStr = trimmedBody.removePrefix("[STORY_VIEWED]").trim()
                     scope.launch(Dispatchers.IO) {
@@ -1973,9 +2642,13 @@ class XmppRepository(
                             val storyId = json.optString("storyId", "").trim()
                             if (storyId.isBlank()) return@launch
 
-                            val myStory = database.storyDao().getMyStoryById(storyId)
+                            val myStory = if (acctKey.isNotBlank()) {
+                                database.storyDao().getMyStoryByIdForAccount(acctKey, storyId)
+                            } else {
+                                database.storyDao().getMyStoryById(storyId)
+                            }
                             if (myStory == null || !myStory.isMine) {
-                                Log.w("XmppRepository", "Ignored incoming story view notification: story $storyId is unknown or not mine.")
+                                Log.w("XmppRepository", "[$acctKey] Ignored story view notification: story $storyId unknown or not mine.")
                                 return@launch
                             }
 
@@ -1986,9 +2659,7 @@ class XmppRepository(
                             ) {
                                 return@launch
                             }
-                            val contactMatch = rosterContacts.value.find {
-                                it.jid.trim().substringBefore("/").equals(normalizedViewerJid, ignoreCase = true)
-                            }
+                            val contactMatch = findContactByBareJid(normalizedViewerJid, acctKey)
                             val viewerName = contactMatch?.displayName?.takeIf { it.isNotBlank() }
                                 ?: contactMatch?.name?.takeIf { it.isNotBlank() }
                                 ?: json.optString("viewerName", "").takeIf { it.isNotBlank() }
@@ -2003,15 +2674,13 @@ class XmppRepository(
                                 viewedAt = timestamp
                             )
                             database.storyDao().insertOrUpdateViewer(viewerEntity)
-                            Log.i("XmppRepository", "Saved incoming story view notification for story $storyId from $normalizedViewerJid")
                         } catch (e: Exception) {
-                            Log.w("XmppRepository", "Failed to parse incoming story view notification: ${e.message}")
+                            Log.w("XmppRepository", "[$acctKey] Failed to parse incoming story view notification: ${e.message}")
                         }
                     }
                     return@addAsyncStanzaListener
                 }
 
-                // Intercept Feed Comment stanzas from contacts
                 if (message.subject.equals("INCHAT_FEED_COMMENT", ignoreCase = true) || trimmedBody.startsWith("[FEED_COMMENT]")) {
                     val jsonStr = trimmedBody.removePrefix("[FEED_COMMENT]").trim()
                     scope.launch(Dispatchers.IO) {
@@ -2031,7 +2700,7 @@ class XmppRepository(
                             val timestamp = json.optLong("timestamp", System.currentTimeMillis())
                             if (postId.isBlank() || (text.isBlank() && mediaUrl == null)) return@launch
 
-                            val contactMatch = findContactByBareJid(fromBareJid)
+                            val contactMatch = findContactByBareJid(fromBareJid, acctKey)
                             val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() }
                                 ?: json.optString("authorName", "").takeIf { it.isNotBlank() }
                                 ?: fromBareJid.substringBefore("@")
@@ -2059,12 +2728,14 @@ class XmppRepository(
                                 parentCommentId = parentCommentId,
                                 replyToAuthorName = replyToAuthorName
                             )
-                            val currentMap = _feedInteractions.value.toMutableMap()
+                            val currentMap = pubSubFeedManager.loadInteractions(acctKey).toMutableMap()
                             val existing = currentMap[postId] ?: com.ndregil.inchat.data.network.FeedEngagement()
                             if (existing.comments.none { it.id == comment.id }) {
                                 currentMap[postId] = existing.copy(comments = existing.comments + comment)
-                                _feedInteractions.value = currentMap
-                                pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+                                pubSubFeedManager.saveInteractions(acctKey, currentMap)
+                                if (currentAccount.value.jid.equals(acctKey, ignoreCase = true)) {
+                                    _feedInteractions.value = currentMap
+                                }
 
                                 try {
                                     val strings = getAppStrings(currentAppLanguage)
@@ -2097,13 +2768,12 @@ class XmppRepository(
                                 } catch (_: Exception) {}
                             }
                         } catch (e: Exception) {
-                            Log.w("XmppRepository", "Failed to parse incoming feed comment: ${e.message}")
+                            Log.w("XmppRepository", "[$acctKey] Failed to parse incoming feed comment: ${e.message}")
                         }
                     }
                     return@addAsyncStanzaListener
                 }
 
-                // Intercept Feed Comment Like stanzas from contacts
                 if (message.subject.equals("INCHAT_FEED_COMMENT_LIKE", ignoreCase = true) || trimmedBody.startsWith("[FEED_COMMENT_LIKE]")) {
                     val jsonStr = trimmedBody.removePrefix("[FEED_COMMENT_LIKE]").trim()
                     scope.launch(Dispatchers.IO) {
@@ -2114,7 +2784,7 @@ class XmppRepository(
                             val liked = json.optBoolean("liked", true)
                             val timestamp = json.optLong("timestamp", System.currentTimeMillis())
                             if (postId.isBlank() || commentId.isBlank()) return@launch
-                            val currentMap = _feedInteractions.value.toMutableMap()
+                            val currentMap = pubSubFeedManager.loadInteractions(acctKey).toMutableMap()
                             val existing = currentMap[postId]
                             if (existing != null) {
                                 val updatedComments = existing.comments.map { c ->
@@ -2124,14 +2794,16 @@ class XmppRepository(
                                     } else c
                                 }
                                 currentMap[postId] = existing.copy(comments = updatedComments)
-                                _feedInteractions.value = currentMap
-                                pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+                                pubSubFeedManager.saveInteractions(acctKey, currentMap)
+                                if (currentAccount.value.jid.equals(acctKey, ignoreCase = true)) {
+                                    _feedInteractions.value = currentMap
+                                }
                             }
 
                             if (liked) {
                                 try {
                                     val strings = getAppStrings(currentAppLanguage)
-                                    val contactMatch = findContactByBareJid(fromBareJid)
+                                    val contactMatch = findContactByBareJid(fromBareJid, acctKey)
                                     val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
                                     val msgId = stanzaId?.takeIf { it.isNotBlank() }
                                         ?: "feed_clike_${postId}_${commentId}_${fromBareJid}_${timestamp / 5_000L}"
@@ -2151,13 +2823,12 @@ class XmppRepository(
                                 } catch (_: Exception) {}
                             }
                         } catch (e: Exception) {
-                            Log.w("XmppRepository", "Failed to parse incoming feed comment like: ${e.message}")
+                            Log.w("XmppRepository", "[$acctKey] Failed to parse incoming feed comment like: ${e.message}")
                         }
                     }
                     return@addAsyncStanzaListener
                 }
 
-                // Intercept Feed Like stanzas from contacts
                 if (message.subject.equals("INCHAT_FEED_LIKE", ignoreCase = true) || trimmedBody.startsWith("[FEED_LIKE]")) {
                     val jsonStr = trimmedBody.removePrefix("[FEED_LIKE]").trim()
                     scope.launch(Dispatchers.IO) {
@@ -2167,17 +2838,19 @@ class XmppRepository(
                             val liked = json.optBoolean("liked", true)
                             val timestamp = json.optLong("timestamp", System.currentTimeMillis())
                             if (postId.isBlank()) return@launch
-                            val currentMap = _feedInteractions.value.toMutableMap()
+                            val currentMap = pubSubFeedManager.loadInteractions(acctKey).toMutableMap()
                             val existing = currentMap[postId] ?: com.ndregil.inchat.data.network.FeedEngagement()
                             val updatedCount = if (liked) existing.likesCount + 1 else (existing.likesCount - 1).coerceAtLeast(0)
                             currentMap[postId] = existing.copy(likesCount = updatedCount)
-                            _feedInteractions.value = currentMap
-                            pubSubFeedManager.saveInteractions(currentAccount.value.jid, currentMap)
+                            pubSubFeedManager.saveInteractions(acctKey, currentMap)
+                            if (currentAccount.value.jid.equals(acctKey, ignoreCase = true)) {
+                                _feedInteractions.value = currentMap
+                            }
 
                             if (liked) {
                                 try {
                                     val strings = getAppStrings(currentAppLanguage)
-                                    val contactMatch = findContactByBareJid(fromBareJid)
+                                    val contactMatch = findContactByBareJid(fromBareJid, acctKey)
                                     val authorName = contactMatch?.displayName?.takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
                                     val msgId = stanzaId?.takeIf { it.isNotBlank() }
                                         ?: "feed_like_${postId}_${fromBareJid}_${timestamp / 5_000L}"
@@ -2196,7 +2869,7 @@ class XmppRepository(
                                 } catch (_: Exception) {}
                             }
                         } catch (e: Exception) {
-                            Log.w("XmppRepository", "Failed to parse incoming feed like: ${e.message}")
+                            Log.w("XmppRepository", "[$acctKey] Failed to parse incoming feed like: ${e.message}")
                         }
                     }
                     return@addAsyncStanzaListener
@@ -2205,19 +2878,22 @@ class XmppRepository(
                 return@addAsyncStanzaListener
             }
 
-            // Untuk pesan 1-on-1 OMEMO, biarkan OmemoManager mendekripsi terlebih dahulu via OmemoMessageListener.
-            // Jangan langsung menyimpan fallback body / placeholder dengan stanzaId yang sama, karena akan
-            // membuat processIncomingMessage menduplikasi & membuang hasil dekripsi asli!
-            if (hasOmemoLegacy && !isMucJid(fromBareJid)) {
+            if (hasOmemoLegacy && !isMucJid(fromBareJid, acctKey)) {
                 if (!isOmemoKeyTransport && !stanzaId.isNullOrBlank() && !fromBareJid.equals(myBareJid, ignoreCase = true)) {
                     scope.launch(Dispatchers.IO) {
                         kotlinx.coroutines.delay(3500L)
-                        if (database.messageDao().getMessageByIdSync(stanzaId) == null) {
+                        val existing = if (acctKey.isNotBlank()) {
+                            database.messageDao().getMessageByIdSyncForAccount(acctKey, stanzaId)
+                        } else {
+                            database.messageDao().getMessageByIdSync(stanzaId)
+                        }
+                        if (existing == null) {
                             val cleanBare = fromBareJid.substringBefore("/").trim()
-                            val contactMatch = findContactByBareJid(cleanBare)
+                            val contactMatch = findContactByBareJid(cleanBare, acctKey)
                             val msgNick = extractMessageNickname(message, cachedXml)
-                            val fallbackNick = resolveDirectContactName(cleanBare, msgNick)
+                            val fallbackNick = resolveDirectContactName(cleanBare, msgNick, acctKey)
                             val fallbackMsg = XmppMessage(
+                                accountJid = acctKey,
                                 id = stanzaId,
                                 roomJid = fromBareJid,
                                 senderNickname = fallbackNick,
@@ -2235,8 +2911,8 @@ class XmppRepository(
                                 isEncrypted = false,
                                 stanzaId = stanzaId
                             )
-                            Log.w("XmppRepository", "OMEMO decryption timeout/failure for stanza $stanzaId from $fromBareJid; inserting fallback notice.")
-                            processIncomingMessage(fallbackMsg)
+                            Log.w("XmppRepository", "[$acctKey] OMEMO decryption timeout/failure for stanza $stanzaId from $fromBareJid; inserting fallback notice.")
+                            processIncomingMessage(fallbackMsg, acctKey)
                         }
                     }
                 }
@@ -2244,11 +2920,11 @@ class XmppRepository(
             }
 
             if (!stanzaId.isNullOrBlank()) {
-                val alreadySeen = synchronized(processedStanzaIdsLock) {
-                    if (processedStanzaIds.containsKey(stanzaId)) {
+                val alreadySeen = synchronized(session.processedStanzaIdsLock) {
+                    if (session.processedStanzaIds.containsKey(stanzaId)) {
                         true
                     } else {
-                        processedStanzaIds[stanzaId] = true
+                        session.processedStanzaIds[stanzaId] = true
                         false
                     }
                 }
@@ -2263,7 +2939,6 @@ class XmppRepository(
                     val urls = com.ndregil.inchat.util.MediaUrlUtils.extractUrls(bodyText)
                     val bodyImageUrl = urls.firstOrNull { com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(it) }
 
-                    // XEP-0066 OOB Detection
                     val oobUrl = if (message.hasExtension("x", "jabber:x:oob")) {
                         val xml = cachedXml ?: message.toXML().toString()
                         Regex("""<x[^>]*xmlns=['"]jabber:x:oob['"][^>]*>\s*<url>([^<]+)</url>""", RegexOption.IGNORE_CASE)
@@ -2299,23 +2974,25 @@ class XmppRepository(
                     val isDelayedHistory = delayInfo != null
                     val rawStanzaId = stanzaId?.trim()?.ifBlank { null }
 
-                    val roomEntity = database.roomDao().getRoomByJid(fromBareJid)
-                    val isMucContext = smackMucManager.isRoomJoined(fromBareJid) ||
-                        smackMucManager.isRoomInActiveMucs(fromBareJid) ||
+                    val roomEntity = if (acctKey.isNotBlank()) {
+                        database.roomDao().getRoomByJidForAccount(acctKey, fromBareJid)
+                    } else {
+                        database.roomDao().getRoomByJid(fromBareJid)
+                    }
+                    val isMucContext = session.smackMucManager.isRoomJoined(fromBareJid) ||
+                        session.smackMucManager.isRoomInActiveMucs(fromBareJid) ||
                         (roomEntity?.isGroupChat == true) ||
                         message.type == org.jivesoftware.smack.packet.Message.Type.groupchat ||
-                        detectMucJidWithSource(fromBareJid, allowNetworkDisco = true).first
+                        detectMucJidWithSource(fromBareJid, allowNetworkDisco = true, accountJid = acctKey).first
 
-                    // CASE 1: Private WHISPER Message in MUC Room or MUC context
                     if (isMucContext && !fromBareJid.equals(myBareJid, ignoreCase = true)) {
                         val roomJid = fromBareJid
                         val senderNick = resourcePart ?: fromStr.substringAfterLast("/").takeIf { it.isNotBlank() } ?: fromBareJid.substringBefore("@")
-                        val myRoomNick = roomEntity?.myNickname ?: currentAccount.value.nickname
+                        val myRoomNick = roomEntity?.myNickname ?: session.accountModel.nickname
 
-                        // Skip if sender is ourselves inside MUC
                         if (senderNick.equals(myRoomNick, ignoreCase = true)) return@launch
 
-                        val cachedCaps = smackMucManager.getOccupantCaps(roomJid, senderNick)
+                        val cachedCaps = session.smackMucManager.getOccupantCaps(roomJid, senderNick)
                         val serverMsgId = try {
                             org.jivesoftware.smackx.sid.element.StanzaIdElement.getStanzaId(message)?.id?.trim()?.ifBlank { null }
                         } catch (_: Throwable) {
@@ -2323,6 +3000,7 @@ class XmppRepository(
                         }
 
                         val xmppMsg = XmppMessage(
+                            accountJid = acctKey,
                             id = rawStanzaId ?: java.util.UUID.randomUUID().toString(),
                             roomJid = roomJid,
                             senderNickname = senderNick,
@@ -2351,12 +3029,11 @@ class XmppRepository(
                             stanzaId = rawStanzaId
                         )
 
-                        Log.i("XmppRepository", "Received WHISPER from '$senderNick' in room [$roomJid]: $bodyText (isImage=$isImage)")
-                        processIncomingMessage(xmppMsg)
+                        Log.i("XmppRepository", "[$acctKey] Received WHISPER from '$senderNick' in room [$roomJid]: $bodyText (isImage=$isImage)")
+                        processIncomingMessage(xmppMsg, acctKey)
                         return@launch
                     }
 
-                    // CASE 2: 1-on-1 Direct Chat message from a contact or non-contact JID
                     val isSentByMe = fromBareJid.equals(myBareJid, ignoreCase = true)
                     val targetRoomJid = if (isSentByMe) {
                         message.to?.asBareJid()?.toString()
@@ -2369,16 +3046,16 @@ class XmppRepository(
                     }
 
                     val cleanTargetBareJid = targetRoomJid.substringBefore("/").trim()
-                    val contactMatch = findContactByBareJid(cleanTargetBareJid)
+                    val contactMatch = findContactByBareJid(cleanTargetBareJid, acctKey)
                     val msgNick = if (isSentByMe) null else extractMessageNickname(message, cachedXml)
                     val senderNick = if (isSentByMe) {
-                        currentAccount.value.nickname.ifBlank { currentAccount.value.username }
+                        session.accountModel.nickname.ifBlank { session.accountModel.username }
                     } else {
-                        resolveDirectContactName(cleanTargetBareJid, msgNick)
+                        resolveDirectContactName(cleanTargetBareJid, msgNick, acctKey)
                     }
 
                     val cachedCaps = if (isMucContext) {
-                        smackMucManager.getOccupantCaps(targetRoomJid, senderNick)
+                        session.smackMucManager.getOccupantCaps(targetRoomJid, senderNick)
                     } else {
                         contactMatch?.clientCaps
                     }
@@ -2390,6 +3067,7 @@ class XmppRepository(
                     }
 
                     val xmppMsg = XmppMessage(
+                        accountJid = acctKey,
                         id = rawStanzaId ?: java.util.UUID.randomUUID().toString(),
                         roomJid = targetRoomJid,
                         senderNickname = senderNick,
@@ -2417,402 +3095,481 @@ class XmppRepository(
                         stanzaId = rawStanzaId
                     )
 
-                    Log.i("XmppRepository", "Received 1-on-1 direct message (isMine=$isSentByMe) for [$targetRoomJid]: $bodyText (isImage=$isImage)")
-                    processIncomingMessage(xmppMsg)
+                    Log.i("XmppRepository", "[$acctKey] Received 1-on-1 direct message (isMine=$isSentByMe) for [$targetRoomJid]: $bodyText (isImage=$isImage)")
+                    processIncomingMessage(xmppMsg, acctKey)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e("XmppRepository", "Error handling incoming stanza from $fromStr: ${e.message}", e)
+                    Log.e("XmppRepository", "[$acctKey] Error handling incoming stanza from $fromStr: ${e.message}", e)
                 }
             }
         }, filter)
 
-        Log.i("XmppRepository", "StanzaListener attached to connection ${conn.user} for direct messages & whispers")
+        Log.i("XmppRepository", "[$acctKey] StanzaListener attached to connection ${conn.user} for direct messages & whispers")
     }
 
-    private fun setupReceiptListener(connection: org.jivesoftware.smack.XMPPConnection) {
-        synchronized(listenerAttachLock) {
-            if (lastAttachedReceiptConnection == connection) return
-            lastAttachedReceiptConnection = connection
+    private fun setupReceiptListener(session: XmppAccountSession, connection: org.jivesoftware.smack.XMPPConnection) {
+        val acctKey = session.accountJid
+        synchronized(session.listenerAttachLock) {
+            if (session.lastAttachedReceiptConnection == connection) return
+            session.lastAttachedReceiptConnection = connection
         }
         val receiptManager = org.jivesoftware.smackx.receipts.DeliveryReceiptManager.getInstanceFor(connection)
-        receiptManager.addReceiptReceivedListener { fromJid, toJid, receiptId, receipt ->
-            Log.d("XmppRepository", "Received delivery receipt for message $receiptId from $fromJid")
+        receiptManager.addReceiptReceivedListener { fromJid, _, receiptId, _ ->
+            Log.d("XmppRepository", "[$acctKey] Received delivery receipt for message $receiptId from $fromJid")
             scope.launch {
                 try {
-                    database.messageDao().updateMessageStatus(receiptId, DeliveryStatus.DELIVERED)
+                    if (acctKey.isNotBlank()) {
+                        database.messageDao().updateMessageStatusForAccount(acctKey, receiptId, DeliveryStatus.DELIVERED)
+                    } else {
+                        database.messageDao().updateMessageStatus(receiptId, DeliveryStatus.DELIVERED)
+                    }
                 } catch (e: Exception) {
-                    Log.e("XmppRepository", "Failed to update message status on receipt: ${e.message}")
+                    Log.e("XmppRepository", "[$acctKey] Failed to update message status on receipt: ${e.message}")
                 }
             }
         }
     }
 
-    private suspend fun processIncomingMessage(msg: XmppMessage) = incomingMessageMutex.withLock {
-        try {
-            if (isInternalControlPayload(null, msg.body)) {
-                Log.d("XmppRepository", "Blocked internal control payload from entering chat DB (room=${msg.roomJid})")
-                return@withLock
-            }
-            val roomLookup = database.roomDao().getRoomByJid(msg.roomJid)
-            val canonicalRoomJid = roomLookup?.jid ?: msg.roomJid.trim()
-            val isGroupRoom = roomLookup?.isGroupChat ?: isMucJid(canonicalRoomJid)
-
-            val senderBare = msg.senderJid.trim().substringBefore("/").ifBlank { canonicalRoomJid.substringBefore("/") }
-            if (!msg.isMine && (blockedContactsManager.isBlocked(senderBare) || (!isGroupRoom && blockedContactsManager.isBlocked(canonicalRoomJid)))) {
-                Log.i("XmppRepository", "Dropped incoming message from blocked contact: $senderBare (room: $canonicalRoomJid)")
-                return@withLock
-            }
-
-            // Deduplication by ID, explicit stanzaId, or serverMsgId (and upgrade placeholder OMEMO rows)
-            val byId = if (msg.id.isNotBlank()) database.messageDao().getMessageByIdSync(msg.id) else null
-            val msgStanzaId = msg.stanzaId
-            val msgServerId = msg.serverMsgId
-            val byExplicitStanzaId = if (byId == null && !msgStanzaId.isNullOrBlank() && msgStanzaId != msg.id) {
-                database.messageDao().getMessageByIdSync(msgStanzaId)
-            } else null
-            val byServerId = if (byId == null && byExplicitStanzaId == null && !msgServerId.isNullOrBlank()) {
-                database.messageDao().getMessageByServerIdSync(canonicalRoomJid, msgServerId)
-            } else null
-            val existingById = byId ?: byExplicitStanzaId ?: byServerId
-            if (existingById != null) {
-                if ((!existingById.isEncrypted ||
-                        existingById.messageType == MessageType.OMEMO_DECRYPT_FAILED ||
-                        OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(existingById.messageType, existingById.body)) &&
-                    msg.isEncrypted &&
-                    msg.messageType != MessageType.OMEMO_DECRYPT_FAILED &&
-                    !existingById.isMine
-                ) {
-                    val updatedEntity = msg.copy(
-                        id = existingById.id,
-                        roomJid = canonicalRoomJid,
-                        timestamp = existingById.timestamp.takeIf { it > 0L } ?: msg.timestamp
-                    ).toEntity()
-                    val previewText = when (updatedEntity.messageType) {
-                        MessageType.FILE -> "[Berkas] ${updatedEntity.fileName ?: "Lampiran"}"
-                        MessageType.VOICE -> "[Pesan Suara]"
-                        else -> updatedEntity.body
-                    }
-                    database.messageDao().upsertMessage(updatedEntity)
-                    database.roomDao().updateLastMessage(canonicalRoomJid, previewText, updatedEntity.timestamp, 0)
-                    Log.i("XmppRepository", "Updated placeholder OMEMO message ${existingById.id} with decrypted plaintext")
+    private suspend fun processIncomingMessage(msg: XmppMessage, accountJid: String = msg.accountJid) {
+        val acct = normalizeBareJid(accountJid.ifBlank { msg.accountJid }).ifBlank {
+            resolveAccountForRoom(msg.roomJid, null)
+        }
+        val session = resolveSession(acct, msg.roomJid)
+        session.incomingMessageMutex.withLock {
+            try {
+                if (isInternalControlPayload(null, msg.body)) {
+                    Log.d("XmppRepository", "[$acct] Blocked internal control payload from entering chat DB (room=${msg.roomJid})")
                     return@withLock
                 }
-                Log.d("XmppRepository", "Deduplicating message by ID/serverId: ${msg.id} (isHistory=${msg.isHistory})")
-                if (!msgServerId.isNullOrBlank() && existingById.serverMsgId.isNullOrBlank()) {
-                    database.messageDao().updateServerMsgIdIfAbsent(existingById.id, msgServerId)
+                val roomLookup = if (acct.isNotBlank()) {
+                    database.roomDao().getRoomByJidForAccount(acct, msg.roomJid)
+                } else {
+                    database.roomDao().getRoomByJid(msg.roomJid)
                 }
-                if (existingById.isMine && existingById.status == DeliveryStatus.SENDING) {
-                    database.messageDao().updateMessageStatus(existingById.id, DeliveryStatus.SENT)
+                val canonicalRoomJid = roomLookup?.jid ?: msg.roomJid.trim()
+                val isGroupRoom = roomLookup?.isGroupChat ?: isMucJid(canonicalRoomJid, acct)
+
+                val senderBare = msg.senderJid.trim().substringBefore("/").ifBlank { canonicalRoomJid.substringBefore("/") }
+                if (!msg.isMine && (session.blockedContactsManager.isBlocked(senderBare) || (!isGroupRoom && session.blockedContactsManager.isBlocked(canonicalRoomJid)))) {
+                    Log.i("XmppRepository", "[$acct] Dropped incoming message from blocked contact: $senderBare (room: $canonicalRoomJid)")
+                    return@withLock
                 }
-                return@withLock
-            }
 
-            // Re-verify whether this MUC reflection is from our live joined nickname
-            val liveMucNick = smackMucManager.getMultiUserChat(canonicalRoomJid)?.nickname?.toString()
-            val storedRoomNick = database.roomDao().getRoomByJid(canonicalRoomJid)?.myNickname
-            val effectiveIsMine = msg.isMine ||
-                (!liveMucNick.isNullOrBlank() && msg.senderNickname.equals(liveMucNick, ignoreCase = true)) ||
-                (!storedRoomNick.isNullOrBlank() && msg.senderNickname.equals(storedRoomNick, ignoreCase = true))
-
-            // Enhanced Client Caps Resolution: ensure own messages and cached/disco peers have resolved caps
-            val withCaps = when {
-                effectiveIsMine -> msg.copy(senderClientCaps = buildOwnClientCaps())
-                !msg.senderClientCaps.hasClientInfo() -> {
-                    val mucCaps = if (isMucJid(canonicalRoomJid) && msg.senderNickname.isNotBlank()) {
-                        smackMucManager.getOccupantCaps(canonicalRoomJid, msg.senderNickname)
-                            ?: ClientRegistryManager.getCachedCaps("$canonicalRoomJid/${msg.senderNickname}")
-                    } else null
-                    val cached = mucCaps?.takeIf { it.hasClientInfo() }
-                        ?: ClientRegistryManager.getCachedCaps(msg.senderJid)
-                    if (cached != null) msg.copy(senderClientCaps = cached) else msg
-                }
-                else -> msg
-            }
-
-            val finalMsg = withCaps.copy(
-                roomJid = canonicalRoomJid,
-                isMine = effectiveIsMine
-            )
-
-            // Dedup berbasis konten/waktu HANYA jika serverMsgId dan stanzaId tidak ada, dengan jendela 5 detik
-            val hasExplicitId = !finalMsg.serverMsgId.isNullOrBlank() || !finalMsg.stanzaId.isNullOrBlank()
-            if (!hasExplicitId && finalMsg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
-                val contentDedupWindowMs = 5_000L
-                if (finalMsg.isMine) {
-                    val recentMine = database.messageDao().findRecentOutgoingMessage(finalMsg.roomJid, finalMsg.body)
-                    if (recentMine != null && kotlin.math.abs(recentMine.timestamp - finalMsg.timestamp) < contentDedupWindowMs) {
-                        Log.d("XmppRepository", "Deduplicating outgoing echo without ID by content/time (5s): ${finalMsg.id} (isHistory=${finalMsg.isHistory})")
-                        if (recentMine.status == DeliveryStatus.SENDING) {
-                            database.messageDao().updateMessageStatus(recentMine.id, DeliveryStatus.SENT)
+                val byId = if (msg.id.isNotBlank()) {
+                    if (acct.isNotBlank()) database.messageDao().getMessageByIdSyncForAccount(acct, msg.id)
+                    else database.messageDao().getMessageByIdSync(msg.id)
+                } else null
+                val msgStanzaId = msg.stanzaId
+                val msgServerId = msg.serverMsgId
+                val byExplicitStanzaId = if (byId == null && !msgStanzaId.isNullOrBlank() && msgStanzaId != msg.id) {
+                    if (acct.isNotBlank()) database.messageDao().getMessageByIdSyncForAccount(acct, msgStanzaId)
+                    else database.messageDao().getMessageByIdSync(msgStanzaId)
+                } else null
+                val byServerId = if (byId == null && byExplicitStanzaId == null && !msgServerId.isNullOrBlank()) {
+                    if (acct.isNotBlank()) database.messageDao().getMessageByServerIdSyncForAccount(acct, canonicalRoomJid, msgServerId)
+                    else database.messageDao().getMessageByServerIdSync(canonicalRoomJid, msgServerId)
+                } else null
+                val existingById = byId ?: byExplicitStanzaId ?: byServerId
+                if (existingById != null) {
+                    if ((!existingById.isEncrypted ||
+                            existingById.messageType == MessageType.OMEMO_DECRYPT_FAILED ||
+                            OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(existingById.messageType, existingById.body)) &&
+                        msg.isEncrypted &&
+                        msg.messageType != MessageType.OMEMO_DECRYPT_FAILED &&
+                        !existingById.isMine
+                    ) {
+                        val updatedEntity = msg.copy(
+                            accountJid = acct,
+                            id = existingById.id,
+                            roomJid = canonicalRoomJid,
+                            timestamp = existingById.timestamp.takeIf { it > 0L } ?: msg.timestamp
+                        ).toEntity(acct)
+                        val previewText = when (updatedEntity.messageType) {
+                            MessageType.FILE -> "[Berkas] ${updatedEntity.fileName ?: "Lampiran"}"
+                            MessageType.VOICE -> "[Pesan Suara]"
+                            else -> updatedEntity.body
                         }
+                        database.messageDao().upsertMessage(updatedEntity)
+                        if (acct.isNotBlank()) {
+                            database.roomDao().updateLastMessageForAccount(acct, canonicalRoomJid, previewText, updatedEntity.timestamp, 0)
+                        } else {
+                            database.roomDao().updateLastMessage(canonicalRoomJid, previewText, updatedEntity.timestamp, 0)
+                        }
+                        Log.i("XmppRepository", "[$acct] Updated placeholder OMEMO message ${existingById.id} with decrypted plaintext")
                         return@withLock
                     }
+                    if (!msgServerId.isNullOrBlank() && existingById.serverMsgId.isNullOrBlank()) {
+                        if (acct.isNotBlank()) {
+                            database.messageDao().updateServerMsgIdIfAbsentForAccount(acct, existingById.id, msgServerId)
+                        } else {
+                            database.messageDao().updateServerMsgIdIfAbsent(existingById.id, msgServerId)
+                        }
+                    }
+                    if (existingById.isMine && existingById.status == DeliveryStatus.SENDING) {
+                        if (acct.isNotBlank()) {
+                            database.messageDao().updateMessageStatusForAccount(acct, existingById.id, DeliveryStatus.SENT)
+                        } else {
+                            database.messageDao().updateMessageStatus(existingById.id, DeliveryStatus.SENT)
+                        }
+                    }
+                    return@withLock
+                }
 
-                    val finalFileUrl = finalMsg.fileUrl
-                    if (!finalFileUrl.isNullOrBlank()) {
-                        val recentByUrl = database.messageDao().findRecentOutgoingByFileUrl(finalMsg.roomJid, finalFileUrl)
-                        if (recentByUrl != null && kotlin.math.abs(recentByUrl.timestamp - finalMsg.timestamp) < contentDedupWindowMs) {
-                            Log.d("XmppRepository", "Deduplicating outgoing file echo without ID by fileUrl (5s): $finalFileUrl (isHistory=${finalMsg.isHistory})")
-                            if (recentByUrl.status == DeliveryStatus.SENDING) {
-                                database.messageDao().updateMessageStatus(recentByUrl.id, DeliveryStatus.SENT)
+                val liveMucNick = session.smackMucManager.getMultiUserChat(canonicalRoomJid)?.nickname?.toString()
+                val storedRoomNick = roomLookup?.myNickname
+                val effectiveIsMine = msg.isMine ||
+                    (!liveMucNick.isNullOrBlank() && msg.senderNickname.equals(liveMucNick, ignoreCase = true)) ||
+                    (!storedRoomNick.isNullOrBlank() && msg.senderNickname.equals(storedRoomNick, ignoreCase = true))
+
+                val withCaps = when {
+                    effectiveIsMine -> msg.copy(senderClientCaps = buildOwnClientCaps(acct))
+                    !msg.senderClientCaps.hasClientInfo() -> {
+                        val mucCaps = if (isMucJid(canonicalRoomJid, acct) && msg.senderNickname.isNotBlank()) {
+                            session.smackMucManager.getOccupantCaps(canonicalRoomJid, msg.senderNickname)
+                                ?: ClientRegistryManager.getCachedCaps("$canonicalRoomJid/${msg.senderNickname}")
+                        } else null
+                        val cached = mucCaps?.takeIf { it.hasClientInfo() }
+                            ?: ClientRegistryManager.getCachedCaps(msg.senderJid)
+                        if (cached != null) msg.copy(senderClientCaps = cached) else msg
+                    }
+                    else -> msg
+                }
+
+                val finalMsg = withCaps.copy(
+                    accountJid = acct,
+                    roomJid = canonicalRoomJid,
+                    isMine = effectiveIsMine
+                )
+
+                val hasExplicitId = !finalMsg.serverMsgId.isNullOrBlank() || !finalMsg.stanzaId.isNullOrBlank()
+                if (!hasExplicitId && finalMsg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
+                    val contentDedupWindowMs = 5_000L
+                    if (finalMsg.isMine) {
+                        val recentMine = if (acct.isNotBlank()) {
+                            database.messageDao().findRecentOutgoingMessageForAccount(acct, finalMsg.roomJid, finalMsg.body)
+                        } else {
+                            database.messageDao().findRecentOutgoingMessage(finalMsg.roomJid, finalMsg.body)
+                        }
+                        if (recentMine != null && kotlin.math.abs(recentMine.timestamp - finalMsg.timestamp) < contentDedupWindowMs) {
+                            if (recentMine.status == DeliveryStatus.SENDING) {
+                                if (acct.isNotBlank()) database.messageDao().updateMessageStatusForAccount(acct, recentMine.id, DeliveryStatus.SENT)
+                                else database.messageDao().updateMessageStatus(recentMine.id, DeliveryStatus.SENT)
+                            }
+                            return@withLock
+                        }
+
+                        val finalFileUrl = finalMsg.fileUrl
+                        if (!finalFileUrl.isNullOrBlank()) {
+                            val recentByUrl = if (acct.isNotBlank()) {
+                                database.messageDao().findRecentOutgoingByFileUrlForAccount(acct, finalMsg.roomJid, finalFileUrl)
+                            } else {
+                                database.messageDao().findRecentOutgoingByFileUrl(finalMsg.roomJid, finalFileUrl)
+                            }
+                            if (recentByUrl != null && kotlin.math.abs(recentByUrl.timestamp - finalMsg.timestamp) < contentDedupWindowMs) {
+                                if (recentByUrl.status == DeliveryStatus.SENDING) {
+                                    if (acct.isNotBlank()) database.messageDao().updateMessageStatusForAccount(acct, recentByUrl.id, DeliveryStatus.SENT)
+                                    else database.messageDao().updateMessageStatus(recentByUrl.id, DeliveryStatus.SENT)
+                                }
+                                return@withLock
+                            }
+                        }
+
+                        val latestMine = if (acct.isNotBlank()) {
+                            database.messageDao().findLatestMineMessageForAccount(acct, finalMsg.roomJid)
+                        } else {
+                            database.messageDao().findLatestMineMessage(finalMsg.roomJid)
+                        }
+                        if (latestMine != null && kotlin.math.abs(latestMine.timestamp - finalMsg.timestamp) < contentDedupWindowMs &&
+                            (latestMine.body.trim() == finalMsg.body.trim() || latestMine.translatedBody?.trim() == finalMsg.body.trim())
+                        ) {
+                            if (latestMine.status == DeliveryStatus.SENDING) {
+                                if (acct.isNotBlank()) database.messageDao().updateMessageStatusForAccount(acct, latestMine.id, DeliveryStatus.SENT)
+                                else database.messageDao().updateMessageStatus(latestMine.id, DeliveryStatus.SENT)
                             }
                             return@withLock
                         }
                     }
 
-                    val latestMine = database.messageDao().findLatestMineMessage(finalMsg.roomJid)
-                    if (latestMine != null && kotlin.math.abs(latestMine.timestamp - finalMsg.timestamp) < contentDedupWindowMs &&
-                        (latestMine.body.trim() == finalMsg.body.trim() || latestMine.translatedBody?.trim() == finalMsg.body.trim())
-                    ) {
-                        Log.d("XmppRepository", "Deduplicating outgoing echo without ID by trimmed content/time (5s): ${finalMsg.id} (isHistory=${finalMsg.isHistory})")
-                        if (latestMine.status == DeliveryStatus.SENDING) {
-                            database.messageDao().updateMessageStatus(latestMine.id, DeliveryStatus.SENT)
+                    val existing = if (acct.isNotBlank()) {
+                        database.messageDao().findRecentMessageForAccount(acct, finalMsg.roomJid, finalMsg.body, finalMsg.isMine)
+                    } else {
+                        database.messageDao().findRecentMessage(finalMsg.roomJid, finalMsg.body, finalMsg.isMine)
+                    }
+                    if (existing != null && kotlin.math.abs(existing.timestamp - finalMsg.timestamp) < contentDedupWindowMs) {
+                        return@withLock
+                    }
+                }
+
+                if (!finalMsg.isMine && hasExplicitId) {
+                    val fcmPlaceholder = if (acct.isNotBlank()) {
+                        database.messageDao().findFcmPlaceholderMessageForAccount(
+                            accountJid = acct,
+                            roomJid = finalMsg.roomJid,
+                            body = finalMsg.body,
+                            timestamp = finalMsg.timestamp,
+                            windowMs = 60_000L
+                        )
+                    } else {
+                        database.messageDao().findFcmPlaceholderMessage(
+                            roomJid = finalMsg.roomJid,
+                            body = finalMsg.body,
+                            timestamp = finalMsg.timestamp,
+                            windowMs = 60_000L
+                        )
+                    }
+                    if (fcmPlaceholder != null) {
+                        val canonicalId = finalMsg.id.takeIf { it.isNotBlank() && !it.startsWith("fcm_") }
+                            ?: finalMsg.stanzaId?.takeIf { it.isNotBlank() }
+                            ?: finalMsg.serverMsgId?.takeIf { it.isNotBlank() }
+                            ?: fcmPlaceholder.id
+                        val canonicalServerMsgId = finalMsg.serverMsgId ?: finalMsg.stanzaId ?: fcmPlaceholder.serverMsgId
+                        database.withTransaction {
+                            if (canonicalId != fcmPlaceholder.id) {
+                                if (acct.isNotBlank()) {
+                                    database.messageDao().upgradeFcmMessageIdsForAccount(acct, fcmPlaceholder.id, canonicalId, canonicalServerMsgId)
+                                } else {
+                                    database.messageDao().upgradeFcmMessageIds(fcmPlaceholder.id, canonicalId, canonicalServerMsgId)
+                                }
+                            }
+                            database.messageDao().upsertMessage(
+                                finalMsg.copy(
+                                    accountJid = acct,
+                                    id = canonicalId,
+                                    serverMsgId = canonicalServerMsgId,
+                                    translatedBody = fcmPlaceholder.translatedBody ?: finalMsg.translatedBody,
+                                    translationLanguage = fcmPlaceholder.translationLanguage ?: finalMsg.translationLanguage
+                                ).toEntity(acct)
+                            )
                         }
                         return@withLock
                     }
                 }
 
-                // Deduplication by recent message content/timestamp (5s window when no IDs exist)
-                val existing = database.messageDao().findRecentMessage(finalMsg.roomJid, finalMsg.body, finalMsg.isMine)
-                if (existing != null && kotlin.math.abs(existing.timestamp - finalMsg.timestamp) < contentDedupWindowMs) {
-                    Log.d("XmppRepository", "Deduplicating message without ID by content/time (5s): ${finalMsg.id} (isHistory=${finalMsg.isHistory})")
-                    return@withLock
+                val existingRoom = if (acct.isNotBlank()) {
+                    database.roomDao().getRoomByJidForAccount(acct, finalMsg.roomJid)
+                } else {
+                    database.roomDao().getRoomByJid(finalMsg.roomJid)
                 }
-            }
-
-            // Push vs XMPP dedup: upgrade existing fcm_* placeholder row when canonical XMPP message arrives with serverMsgId/stanzaId
-            if (!finalMsg.isMine && hasExplicitId) {
-                val fcmPlaceholder = database.messageDao().findFcmPlaceholderMessage(
-                    roomJid = finalMsg.roomJid,
-                    body = finalMsg.body,
-                    timestamp = finalMsg.timestamp,
-                    windowMs = 60_000L
-                )
-                if (fcmPlaceholder != null) {
-                    val canonicalId = finalMsg.id.takeIf { it.isNotBlank() && !it.startsWith("fcm_") }
-                        ?: finalMsg.stanzaId?.takeIf { it.isNotBlank() }
-                        ?: finalMsg.serverMsgId?.takeIf { it.isNotBlank() }
-                        ?: fcmPlaceholder.id
-                    val canonicalServerMsgId = finalMsg.serverMsgId ?: finalMsg.stanzaId ?: fcmPlaceholder.serverMsgId
-                    database.withTransaction {
-                        if (canonicalId != fcmPlaceholder.id) {
-                            database.messageDao().upgradeFcmMessageIds(fcmPlaceholder.id, canonicalId, canonicalServerMsgId)
-                        }
-                        database.messageDao().upsertMessage(
-                            finalMsg.copy(
-                                id = canonicalId,
-                                serverMsgId = canonicalServerMsgId,
-                                translatedBody = fcmPlaceholder.translatedBody ?: finalMsg.translatedBody,
-                                translationLanguage = fcmPlaceholder.translationLanguage ?: finalMsg.translationLanguage
-                            ).toEntity()
-                        )
+                if (existingRoom == null) {
+                    val isGroup = finalMsg.messageType == MessageType.GROUPCHAT ||
+                        detectMucJidWithSource(finalMsg.roomJid, allowNetworkDisco = false, accountJid = acct).first
+                    val defaultName = if (isGroup) "# " + finalMsg.roomJid.substringBefore("@") else finalMsg.senderNickname.ifBlank { finalMsg.roomJid.substringBefore("@") }
+                    val newRoom = RoomEntity(
+                        accountJid = acct,
+                        jid = finalMsg.roomJid,
+                        name = defaultName,
+                        topic = if (isGroup) AppRes.str(context, "default_room_topic_muc") else AppRes.str(context, "default_room_topic_direct"),
+                        myNickname = session.accountModel.nickname.ifBlank { session.accountModel.username },
+                        occupantCount = if (isGroup) 1 else 2,
+                        unreadCount = 0,
+                        lastMessageText = "",
+                        lastMessageTime = finalMsg.timestamp,
+                        isJoined = if (isGroup) session.smackMucManager.isRoomJoined(finalMsg.roomJid) else true,
+                        isBookmarked = false,
+                        myRole = if (isGroup) OccupantRole.PARTICIPANT else OccupantRole.NONE,
+                        myAffiliation = if (isGroup) OccupantAffiliation.MEMBER else OccupantAffiliation.NONE,
+                        colorHex = randomColorForRoom(finalMsg.roomJid),
+                        isAutoJoin = isGroup,
+                        isGroupChat = isGroup
+                    )
+                    database.roomDao().insertOrUpdateRoom(newRoom)
+                    roomGroupChatCache[compositeRoomKey(acct, finalMsg.roomJid)] = isGroup
+                } else if (!existingRoom.isGroupChat && !finalMsg.isMine && finalMsg.senderNickname.isNotBlank()) {
+                    val rawLocalpart = existingRoom.jid.substringBefore("@")
+                    val resolvedName = finalMsg.senderNickname
+                    if (existingRoom.name != resolvedName &&
+                        (existingRoom.name.equals(rawLocalpart, ignoreCase = true) ||
+                            !resolvedName.equals(rawLocalpart, ignoreCase = true))
+                    ) {
+                        database.roomDao().updateRoomNameForAccount(acct, existingRoom.jid, resolvedName)
                     }
-                    Log.i("XmppRepository", "Upgraded FCM placeholder ${fcmPlaceholder.id} -> $canonicalId (serverMsgId=$canonicalServerMsgId)")
-                    return@withLock
                 }
-            }
 
-            // 0. Ensure room exists in database so it appears in Chat list (and update stale 1-on-1 room name)
-            val existingRoom = database.roomDao().getRoomByJid(finalMsg.roomJid)
-            if (existingRoom == null) {
-                val isGroup = finalMsg.messageType == MessageType.GROUPCHAT ||
-                    detectMucJidWithSource(finalMsg.roomJid, allowNetworkDisco = false).first
-                val defaultName = if (isGroup) "# " + finalMsg.roomJid.substringBefore("@") else finalMsg.senderNickname.ifBlank { finalMsg.roomJid.substringBefore("@") }
-                val newRoom = RoomEntity(
-                    jid = finalMsg.roomJid,
-                    name = defaultName,
-                    topic = if (isGroup) AppRes.str(context, "default_room_topic_muc") else AppRes.str(context, "default_room_topic_direct"),
-                    myNickname = currentAccount.value.nickname,
-                    occupantCount = if (isGroup) 1 else 2,
-                    unreadCount = 0,
-                    lastMessageText = "",
-                    lastMessageTime = finalMsg.timestamp,
-                    isJoined = if (isGroup) smackMucManager.isRoomJoined(finalMsg.roomJid) else true,
-                    isBookmarked = false,
-                    myRole = if (isGroup) OccupantRole.PARTICIPANT else OccupantRole.NONE,
-                    myAffiliation = if (isGroup) OccupantAffiliation.MEMBER else OccupantAffiliation.NONE,
-                    colorHex = randomColorForRoom(finalMsg.roomJid),
-                    isAutoJoin = isGroup,
-                    isGroupChat = isGroup
-                )
-                database.roomDao().insertOrUpdateRoom(newRoom)
-                roomGroupChatCache[finalMsg.roomJid.trim().substringBefore("/").lowercase()] = isGroup
-            } else if (!existingRoom.isGroupChat && !finalMsg.isMine && finalMsg.senderNickname.isNotBlank()) {
-                val rawLocalpart = existingRoom.jid.substringBefore("@")
-                val resolvedName = finalMsg.senderNickname
-                if (existingRoom.name != resolvedName &&
-                    (existingRoom.name.equals(rawLocalpart, ignoreCase = true) ||
-                        !resolvedName.equals(rawLocalpart, ignoreCase = true))
+                database.messageDao().insertMessage(finalMsg.toEntity(acct))
+
+                if (!finalMsg.isMine && finalMsg.body.isNotBlank() &&
+                    !OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(finalMsg.messageType, finalMsg.body) &&
+                    finalMsg.messageType != MessageType.FILE &&
+                    finalMsg.messageType != MessageType.VOICE &&
+                    finalMsg.messageType != MessageType.CALL_SIGNALLING &&
+                    finalMsg.messageType != MessageType.SYSTEM_JOIN &&
+                    finalMsg.messageType != MessageType.SYSTEM_LEAVE
                 ) {
-                    database.roomDao().updateRoomName(existingRoom.jid, resolvedName)
-                }
-            }
-
-            // 1. Efficient Insert
-            database.messageDao().insertMessage(finalMsg.toEntity())
-
-            // Auto-translate incoming message if enabled (no history cap)
-            if (!finalMsg.isMine && finalMsg.body.isNotBlank() &&
-                !OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(finalMsg.messageType, finalMsg.body) &&
-                finalMsg.messageType != MessageType.FILE &&
-                finalMsg.messageType != MessageType.VOICE &&
-                finalMsg.messageType != MessageType.CALL_SIGNALLING &&
-                finalMsg.messageType != MessageType.SYSTEM_JOIN &&
-                finalMsg.messageType != MessageType.SYSTEM_LEAVE
-            ) {
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val prefs = translationPreferencesManager.translationPreferences.first()
-                        val isGroup = isMucJid(finalMsg.roomJid)
-                        val shouldTranslate = prefs.isAutoTranslateEnabled &&
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val prefs = translationPreferencesManager.translationPreferences.first()
+                            val isGroup = isMucJid(finalMsg.roomJid, acct)
+                            val shouldTranslate = prefs.isAutoTranslateEnabled &&
                                 if (isGroup) prefs.translateRooms else prefs.translateContacts
 
-                        if (shouldTranslate) {
-                            val targetLang = prefs.targetLanguageCode
-                            val flightKey = "${finalMsg.id}:$targetLang"
-                            if (translationInFlight.add(flightKey)) {
-                                try {
-                                    autoTranslateSemaphore.withPermit {
-                                        val translated = translationService.translateText(finalMsg.body, targetLang)
-                                        translationAttempted[finalMsg.id] = targetLang
-                                        if (!translated.isNullOrBlank()) {
-                                            database.messageDao().updateMessageTranslation(finalMsg.id, translated, targetLang)
+                            if (shouldTranslate) {
+                                val targetLang = prefs.targetLanguageCode
+                                val flightKey = "${acct}|${finalMsg.id}:$targetLang"
+                                if (translationInFlight.add(flightKey)) {
+                                    try {
+                                        autoTranslateSemaphore.withPermit {
+                                            val translated = translationService.translateText(finalMsg.body, targetLang)
+                                            translationAttempted["${acct}|${finalMsg.id}"] = targetLang
+                                            if (!translated.isNullOrBlank()) {
+                                                database.messageDao().updateMessageTranslationForAccount(acct, finalMsg.id, translated, targetLang)
+                                            }
                                         }
+                                    } finally {
+                                        translationInFlight.remove(flightKey)
                                     }
-                                } finally {
-                                    translationInFlight.remove(flightKey)
                                 }
                             }
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "[$acct] Auto-translate error: ${e.message}")
                         }
-                    } catch (e: Exception) {
-                        Log.w("XmppRepository", "Auto-translate error: ${e.message}")
                     }
                 }
-            }
 
-            // 2. Optimized Room Update
-            val lastText = formatRoomPreviewText(
-                messageType = finalMsg.messageType,
-                body = finalMsg.body,
-                fileName = finalMsg.fileName,
-                senderNickname = finalMsg.senderNickname
-            )
-
-            val isPresenceEvent = isPresenceEventType(finalMsg.messageType)
-            val isNonMessageEvent = isNonMessageEventType(finalMsg.messageType)
-
-            val viewedRoomJid = FcmPushManager.activeRoomJid
-            val isViewingActiveRoom = FcmPushManager.isAppInForeground &&
-                !viewedRoomJid.isNullOrBlank() &&
-                viewedRoomJid.trim().substringBefore("/").equals(
-                    finalMsg.roomJid.trim().substringBefore("/"),
-                    ignoreCase = true
+                val lastText = formatRoomPreviewText(
+                    messageType = finalMsg.messageType,
+                    body = finalMsg.body,
+                    fileName = finalMsg.fileName,
+                    senderNickname = finalMsg.senderNickname
                 )
 
-            // Only count real messages toward unread badge count (never user presence, system events, or actively viewed room)
-            val unreadIncrement = if (finalMsg.isMine || finalMsg.isHistory || isNonMessageEvent || isViewingActiveRoom) 0 else 1
-            if (isViewingActiveRoom && unreadIncrement == 0 && !finalMsg.isMine && !finalMsg.isHistory && !isNonMessageEvent) {
-                FcmPushManager.clearRoomNotificationHistory(context, finalMsg.roomJid)
-            }
+                val isPresenceEvent = isPresenceEventType(finalMsg.messageType)
+                val isNonMessageEvent = isNonMessageEventType(finalMsg.messageType)
 
-            // Do not overwrite room list preview with join/leave/status when message presence is disabled
-            val shouldUpdateRoomPreview = !(isPresenceEvent && !showRoomPresenceMessages) &&
-                finalMsg.messageType != MessageType.CALL_SIGNALLING
+                val viewedRoomJid = FcmPushManager.activeRoomJid
+                val viewedAccountJid = FcmPushManager.activeAccountJid
+                val matchesActiveRoom = !viewedRoomJid.isNullOrBlank() &&
+                    viewedRoomJid.trim().substringBefore("/").equals(
+                        finalMsg.roomJid.trim().substringBefore("/"),
+                        ignoreCase = true
+                    )
+                val matchesActiveAccount = viewedAccountJid.isNullOrBlank() ||
+                    acct.isBlank() ||
+                    viewedAccountJid.equals(acct, ignoreCase = true)
+                val isViewingActiveRoom = FcmPushManager.isAppInForeground && matchesActiveRoom && matchesActiveAccount
 
-            if (shouldUpdateRoomPreview) {
-                // Use specialized update query to avoid overwriting lastMessageTime if older history
-                val updatedRows = database.roomDao().updateLastMessage(finalMsg.roomJid, lastText, finalMsg.timestamp, unreadIncrement)
-                if (updatedRows == 0 && unreadIncrement > 0) {
-                    database.roomDao().incrementUnreadCount(finalMsg.roomJid, unreadIncrement)
+                val unreadIncrement = if (finalMsg.isMine || finalMsg.isHistory || isNonMessageEvent || isViewingActiveRoom) 0 else 1
+                if (isViewingActiveRoom && unreadIncrement == 0 && !finalMsg.isMine && !finalMsg.isHistory && !isNonMessageEvent) {
+                    FcmPushManager.clearRoomNotificationHistory(context, finalMsg.roomJid, acct)
                 }
-            } else if (unreadIncrement > 0) {
-                database.roomDao().incrementUnreadCount(finalMsg.roomJid, unreadIncrement)
-            }
 
-            // 3. Conditional Notification (Skip history, skip system messages)
-            if (!finalMsg.isMine && !finalMsg.isHistory &&
-                finalMsg.messageType != MessageType.SYSTEM_JOIN &&
-                finalMsg.messageType != MessageType.SYSTEM_LEAVE &&
-                finalMsg.messageType != MessageType.SYSTEM_STATUS &&
-                finalMsg.messageType != MessageType.SYSTEM_TOPIC &&
-                (finalMsg.body.isNotBlank() || !finalMsg.fileName.isNullOrBlank())
-            ) {
-                val isRecent = (System.currentTimeMillis() - finalMsg.timestamp) < 30_000L
-                if (isRecent) {
-                    FcmPushManager.ensureInitialized(context)
-                    val roomConfig = database.roomConfigDao().getRoomConfigSync(finalMsg.roomJid)
-                    val notificationMode = roomConfig?.notificationMode ?: 0 // 0: All, 1: Mentions, 2: Muted
-                    val isWhisper = finalMsg.messageType == MessageType.WHISPER
-                    val isDirect = finalMsg.messageType == MessageType.CHAT || !isMucJid(finalMsg.roomJid)
-                    val isOmemo = finalMsg.isEncrypted || finalMsg.messageType == MessageType.OMEMO_DECRYPT_FAILED
+                val shouldUpdateRoomPreview = !(isPresenceEvent && !showRoomPresenceMessages) &&
+                    finalMsg.messageType != MessageType.CALL_SIGNALLING
 
-                    val roomNick = existingRoom?.myNickname?.takeIf { it.isNotBlank() }
-                        ?: roomConfig?.nickname?.takeIf { it.isNotBlank() }
-                    val isMentionByBody = MentionDetector.detect(
-                        body = finalMsg.body,
-                        roomNickname = roomNick,
-                        account = currentAccount.value
-                    )
-                    val replySender = finalMsg.replyToSender
-                    val isMentionByReplySender = !replySender.isNullOrBlank() && MentionDetector.detect(
-                        body = replySender,
-                        roomNickname = roomNick,
-                        account = currentAccount.value
-                    )
-                    val replyMsgId = finalMsg.replyToMessageId
-                    val isReplyToMyMessage = if (!replyMsgId.isNullOrBlank()) {
-                        val parentMsg = database.messageDao().getMessageByServerIdSync(finalMsg.roomJid, replyMsgId)
-                            ?: database.messageDao().getMessageByIdSync(replyMsgId)
-                        parentMsg?.isMine == true
+                if (shouldUpdateRoomPreview) {
+                    val updatedRows = if (acct.isNotBlank()) {
+                        database.roomDao().updateLastMessageForAccount(acct, finalMsg.roomJid, lastText, finalMsg.timestamp, unreadIncrement)
                     } else {
-                        false
+                        database.roomDao().updateLastMessage(finalMsg.roomJid, lastText, finalMsg.timestamp, unreadIncrement)
                     }
-                    val isMention = isMentionByBody || isMentionByReplySender || isReplyToMyMessage
-
-                    val shouldNotify = FcmPushManager.shouldNotify(
-                        roomJid = finalMsg.roomJid,
-                        notificationMode = notificationMode,
-                        isMention = isMention,
-                        isWhisper = isWhisper,
-                        isDirect = isDirect,
-                        isOmemo = isOmemo
-                    )
-
-                    if (shouldNotify) {
-                        val senderName = finalMsg.senderNickname.ifBlank { finalMsg.senderJid.substringBefore("@") }
-                        val resolvedRoomTitle = if (isDirect) {
-                            senderName
+                    if (updatedRows == 0 && unreadIncrement > 0) {
+                        if (acct.isNotBlank()) {
+                            database.roomDao().incrementUnreadCountForAccount(acct, finalMsg.roomJid, unreadIncrement)
                         } else {
-                            existingRoom?.name?.takeIf { it.isNotBlank() }
-                                ?: finalMsg.roomJid.substringBefore("@")
+                            database.roomDao().incrementUnreadCount(finalMsg.roomJid, unreadIncrement)
                         }
+                    }
+                } else if (unreadIncrement > 0) {
+                    if (acct.isNotBlank()) {
+                        database.roomDao().incrementUnreadCountForAccount(acct, finalMsg.roomJid, unreadIncrement)
+                    } else {
+                        database.roomDao().incrementUnreadCount(finalMsg.roomJid, unreadIncrement)
+                    }
+                }
 
-                        val payload = PushMessagePayload(
-                            messageId = finalMsg.id,
+                if (!finalMsg.isMine && !finalMsg.isHistory &&
+                    finalMsg.messageType != MessageType.SYSTEM_JOIN &&
+                    finalMsg.messageType != MessageType.SYSTEM_LEAVE &&
+                    finalMsg.messageType != MessageType.SYSTEM_STATUS &&
+                    finalMsg.messageType != MessageType.SYSTEM_TOPIC &&
+                    (finalMsg.body.isNotBlank() || !finalMsg.fileName.isNullOrBlank())
+                ) {
+                    val isRecent = (System.currentTimeMillis() - finalMsg.timestamp) < 30_000L
+                    if (isRecent) {
+                        FcmPushManager.ensureInitialized(context)
+                        val roomConfig = if (acct.isNotBlank()) {
+                            database.roomConfigDao().getRoomConfigSyncForAccount(acct, finalMsg.roomJid)
+                        } else {
+                            database.roomConfigDao().getRoomConfigSync(finalMsg.roomJid)
+                        }
+                        val notificationMode = roomConfig?.notificationMode ?: 0
+                        val isWhisper = finalMsg.messageType == MessageType.WHISPER
+                        val isDirect = finalMsg.messageType == MessageType.CHAT || !isMucJid(finalMsg.roomJid, acct)
+                        val isOmemo = finalMsg.isEncrypted || finalMsg.messageType == MessageType.OMEMO_DECRYPT_FAILED
+
+                        val roomNick = existingRoom?.myNickname?.takeIf { it.isNotBlank() }
+                            ?: roomConfig?.nickname?.takeIf { it.isNotBlank() }
+                        val isMentionByBody = MentionDetector.detect(
+                            body = finalMsg.body,
+                            roomNickname = roomNick,
+                            account = session.accountModel
+                        )
+                        val replySender = finalMsg.replyToSender
+                        val isMentionByReplySender = !replySender.isNullOrBlank() && MentionDetector.detect(
+                            body = replySender,
+                            roomNickname = roomNick,
+                            account = session.accountModel
+                        )
+                        val replyMsgId = finalMsg.replyToMessageId
+                        val isReplyToMyMessage = if (!replyMsgId.isNullOrBlank()) {
+                            val parentMsg = if (acct.isNotBlank()) {
+                                database.messageDao().getMessageByServerIdSyncForAccount(acct, finalMsg.roomJid, replyMsgId)
+                                    ?: database.messageDao().getMessageByIdSyncForAccount(acct, replyMsgId)
+                            } else {
+                                database.messageDao().getMessageByServerIdSync(finalMsg.roomJid, replyMsgId)
+                                    ?: database.messageDao().getMessageByIdSync(replyMsgId)
+                            }
+                            parentMsg?.isMine == true
+                        } else {
+                            false
+                        }
+                        val isMention = isMentionByBody || isMentionByReplySender || isReplyToMyMessage
+
+                        val shouldNotify = FcmPushManager.shouldNotify(
                             roomJid = finalMsg.roomJid,
-                            senderNickname = senderName,
-                            body = lastText,
+                            notificationMode = notificationMode,
+                            isMention = isMention,
                             isWhisper = isWhisper,
                             isDirect = isDirect,
-                            roomTitle = resolvedRoomTitle,
-                            timestamp = finalMsg.timestamp,
-                            isMention = isMention,
-                            serverMsgId = finalMsg.serverMsgId,
-                            stanzaId = finalMsg.stanzaId
+                            isOmemo = isOmemo
                         )
-                        FcmPushManager.showSystemNotification(context, payload)
+
+                        if (shouldNotify) {
+                            val senderName = finalMsg.senderNickname.ifBlank { finalMsg.senderJid.substringBefore("@") }
+                            val resolvedRoomTitle = if (isDirect) {
+                                senderName
+                            } else {
+                                existingRoom?.name?.takeIf { it.isNotBlank() }
+                                    ?: finalMsg.roomJid.substringBefore("@")
+                            }
+
+                            val payload = PushMessagePayload(
+                                messageId = finalMsg.id,
+                                roomJid = finalMsg.roomJid,
+                                senderNickname = senderName,
+                                body = lastText,
+                                isWhisper = isWhisper,
+                                isDirect = isDirect,
+                                roomTitle = resolvedRoomTitle,
+                                timestamp = finalMsg.timestamp,
+                                isMention = isMention,
+                                serverMsgId = finalMsg.serverMsgId,
+                                stanzaId = finalMsg.stanzaId,
+                                accountJid = acct
+                            )
+                            FcmPushManager.showSystemNotification(context, payload)
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(
+                    "XmppRepository",
+                    "[$acct] Error processing message (id=${msg.id}, room=${msg.roomJid}, isHistory=${msg.isHistory}): ${e.message}",
+                    e
+                )
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(
-                "XmppRepository",
-                "Error processing message (id=${msg.id}, room=${msg.roomJid}, isHistory=${msg.isHistory}): ${e.message}",
-                e
-            )
         }
     }
 
@@ -2866,15 +3623,15 @@ class XmppRepository(
             val roomsList = database.roomDao().getAllRoomsList()
             for (room in roomsList) {
                 if (room.unreadCount > 0) {
-                    val nonSystemIncomingCount = database.messageDao().getNonSystemIncomingMessageCountSync(room.jid)
+                    val nonSystemIncomingCount = database.messageDao().getNonSystemIncomingMessageCountSyncForAccount(room.accountJid, room.jid)
                     if (nonSystemIncomingCount <= 0) {
-                        database.roomDao().resetUnreadCount(room.jid)
+                        database.roomDao().resetUnreadCountForAccount(room.accountJid, room.jid)
                     } else {
-                        val latestRealTs = database.messageDao().getLatestNonSystemAnyTimestampSync(room.jid) ?: 0L
-                        val trailingPresenceCount = database.messageDao().getSystemOrPresenceCountAfterSync(room.jid, latestRealTs)
+                        val latestRealTs = database.messageDao().getLatestNonSystemAnyTimestampSyncForAccount(room.accountJid, room.jid) ?: 0L
+                        val trailingPresenceCount = database.messageDao().getSystemOrPresenceCountAfterSyncForAccount(room.accountJid, room.jid, latestRealTs)
                         val adjusted = (room.unreadCount - trailingPresenceCount).coerceIn(0, nonSystemIncomingCount)
                         if (adjusted != room.unreadCount) {
-                            database.roomDao().setUnreadCount(room.jid, adjusted)
+                            database.roomDao().setUnreadCountForAccount(room.accountJid, room.jid, adjusted)
                         }
                     }
                 }
@@ -2891,14 +3648,14 @@ class XmppRepository(
         try {
             val roomsList = database.roomDao().getAllRoomsList()
             for (room in roomsList) {
-                val latestAny = database.messageDao().getLatestAnyMessageSync(room.jid)
+                val latestAny = database.messageDao().getLatestAnyMessageSyncForAccount(room.accountJid, room.jid)
                 val latestIsPresence = latestAny != null && isPresenceEventType(latestAny.messageType)
                 val bodyIsPresence = room.lastMessageText.isNotBlank() && (
                     isLikelyPresencePreviewText(room.lastMessageText) ||
-                        database.messageDao().isBodyFromPresenceMessageSync(room.jid, room.lastMessageText)
+                        database.messageDao().isBodyFromPresenceMessageSyncForAccount(room.accountJid, room.jid, room.lastMessageText)
                     )
                 if (latestIsPresence || bodyIsPresence) {
-                    val latestNonPresence = database.messageDao().getLatestNonPresenceMessageSync(room.jid)
+                    val latestNonPresence = database.messageDao().getLatestNonPresenceMessageSyncForAccount(room.accountJid, room.jid)
                     if (latestNonPresence != null) {
                         val previewText = formatRoomPreviewText(
                             messageType = latestNonPresence.messageType,
@@ -2906,17 +3663,17 @@ class XmppRepository(
                             fileName = latestNonPresence.fileName,
                             senderNickname = latestNonPresence.senderNickname
                         )
-                        database.roomDao().updateLastMessagePreviewOnly(room.jid, previewText, latestNonPresence.timestamp)
+                        database.roomDao().updateLastMessagePreviewOnlyForAccount(room.accountJid, room.jid, previewText, latestNonPresence.timestamp)
                     } else if (room.lastMessageText.isNotEmpty()) {
-                        database.roomDao().updateLastMessagePreviewOnly(room.jid, "", room.lastMessageTime)
+                        database.roomDao().updateLastMessagePreviewOnlyForAccount(room.accountJid, room.jid, "", room.lastMessageTime)
                     }
                 }
                 if (room.unreadCount > 0) {
-                    val nonSystemIncomingCount = database.messageDao().getNonSystemIncomingMessageCountSync(room.jid)
+                    val nonSystemIncomingCount = database.messageDao().getNonSystemIncomingMessageCountSyncForAccount(room.accountJid, room.jid)
                     if (nonSystemIncomingCount <= 0) {
-                        database.roomDao().resetUnreadCount(room.jid)
+                        database.roomDao().resetUnreadCountForAccount(room.accountJid, room.jid)
                     } else if (room.unreadCount > nonSystemIncomingCount) {
-                        database.roomDao().setUnreadCount(room.jid, nonSystemIncomingCount)
+                        database.roomDao().setUnreadCountForAccount(room.accountJid, room.jid, nonSystemIncomingCount)
                     }
                 }
             }
@@ -2929,38 +3686,30 @@ class XmppRepository(
 
     private suspend fun cleanupLeakedInternalMessages() {
         try {
-            val affectedRoomJids = database.messageDao().getRoomJidsWithInternalControlMessages().toMutableSet()
             val deletedCount = database.messageDao().deleteInternalControlMessages()
             val allRooms = database.roomDao().getAllRoomsList()
             allRooms.forEach { room ->
                 if (isInternalControlPayload(null, room.lastMessageText)) {
-                    affectedRoomJids.add(room.jid)
-                }
-            }
-            affectedRoomJids.forEach { roomJid ->
-                val latestReal = database.messageDao().getLatestNonPresenceMessageSync(roomJid)
-                if (latestReal != null) {
-                    val previewText = formatRoomPreviewText(
-                        messageType = latestReal.messageType,
-                        body = latestReal.body,
-                        fileName = latestReal.fileName,
-                        senderNickname = latestReal.senderNickname
-                    )
-                    database.roomDao().updateLastMessagePreviewOnly(roomJid, previewText, latestReal.timestamp)
-                } else {
-                    val existingRoom = database.roomDao().getRoomByJid(roomJid)
-                    if (existingRoom != null) {
-                        database.roomDao().updateLastMessagePreviewOnly(roomJid, "", existingRoom.lastMessageTime)
+                    val latestReal = database.messageDao().getLatestNonPresenceMessageSyncForAccount(room.accountJid, room.jid)
+                    if (latestReal != null) {
+                        val previewText = formatRoomPreviewText(
+                            messageType = latestReal.messageType,
+                            body = latestReal.body,
+                            fileName = latestReal.fileName,
+                            senderNickname = latestReal.senderNickname
+                        )
+                        database.roomDao().updateLastMessagePreviewOnlyForAccount(room.accountJid, room.jid, previewText, latestReal.timestamp)
+                    } else {
+                        database.roomDao().updateLastMessagePreviewOnlyForAccount(room.accountJid, room.jid, "", room.lastMessageTime)
                     }
                 }
-                val nonSystemIncomingCount = database.messageDao().getNonSystemIncomingMessageCountSync(roomJid)
-                val existingRoom = database.roomDao().getRoomByJid(roomJid)
-                if (existingRoom != null && existingRoom.unreadCount > nonSystemIncomingCount) {
-                    database.roomDao().setUnreadCount(roomJid, nonSystemIncomingCount.coerceAtLeast(0))
+                val nonSystemIncomingCount = database.messageDao().getNonSystemIncomingMessageCountSyncForAccount(room.accountJid, room.jid)
+                if (room.unreadCount > nonSystemIncomingCount) {
+                    database.roomDao().setUnreadCountForAccount(room.accountJid, room.jid, nonSystemIncomingCount.coerceAtLeast(0))
                 }
             }
-            if (deletedCount > 0 || affectedRoomJids.isNotEmpty()) {
-                Log.i("XmppRepository", "Cleaned up $deletedCount leaked internal control message(s) across ${affectedRoomJids.size} room(s)")
+            if (deletedCount > 0) {
+                Log.i("XmppRepository", "Cleaned up $deletedCount leaked internal control message(s)")
             }
         } catch (e: CancellationException) {
             throw e
@@ -2975,11 +3724,22 @@ class XmppRepository(
         nickname: String,
         topic: String = "",
         password: String = "",
-        isAutoRejoin: Boolean = false
+        isAutoRejoin: Boolean = false,
+        accountJid: String? = null
     ): Result<Unit> {
-        val existing = database.roomDao().getRoomByJid(roomJid)
-        val existingConfig = database.roomConfigDao().getRoomConfigSync(roomJid)
-        val (detectedMuc, mucDetectSource) = detectMucJidWithSource(roomJid)
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        val existing = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, roomJid)
+        } else {
+            database.roomDao().getRoomByJid(roomJid)
+        }
+        val existingConfig = if (acct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+        } else {
+            database.roomConfigDao().getRoomConfigSync(roomJid)
+        }
+        val (detectedMuc, mucDetectSource) = detectMucJidWithSource(roomJid, accountJid = acct)
         val initialIsGroup = existing?.isGroupChat ?: existingConfig?.isGroupChat ?: detectedMuc
         val resolvedAutoJoin = existingConfig?.isAutoJoin ?: if (!isAutoRejoin && initialIsGroup) true else (existing?.isAutoJoin ?: false)
         val roomEntity = existing?.copy(
@@ -3003,11 +3763,13 @@ class XmppRepository(
             colorHex = randomColorForRoom(roomJid),
             password = if (password.isNotBlank()) password else null,
             isAutoJoin = resolvedAutoJoin,
-            isGroupChat = initialIsGroup
+            isGroupChat = initialIsGroup,
+            accountJid = acct
         )
         database.roomDao().insertOrUpdateRoom(roomEntity)
         val normRoom = roomJid.trim().substringBefore("/").lowercase()
-        roomGroupChatCache[normRoom] = roomEntity.isGroupChat
+        val cacheKey = compositeRoomKey(acct, normRoom)
+        roomGroupChatCache[cacheKey] = roomEntity.isGroupChat
 
         // Persist room configuration
         val config = existingConfig?.copy(
@@ -3026,25 +3788,34 @@ class XmppRepository(
             subject = topic,
             colorHex = randomColorForRoom(roomJid),
             lastJoinedAt = System.currentTimeMillis(),
-            isGroupChat = initialIsGroup
+            isGroupChat = initialIsGroup,
+            accountJid = acct
         )
         database.roomConfigDao().insertOrUpdateConfig(config)
-        roomConfigGroupChatCache[normRoom] = config.isGroupChat
+        roomConfigGroupChatCache[cacheKey] = config.isGroupChat
 
         // Join via Smack MUC only if connection is authenticated
-        if (!smackConnectionManager.isAuthenticated()) {
-            Log.w("XmppRepository", "Cannot join room $roomJid: XMPP connection is not authenticated.")
-            database.roomDao().updateJoinStatus(roomJid, false)
+        if (!session.smackConnectionManager.isAuthenticated()) {
+            Log.w("XmppRepository", "[$acct] Cannot join room $roomJid: XMPP connection is not authenticated.")
+            if (acct.isNotBlank()) {
+                database.roomDao().updateJoinStatusForAccount(acct, roomJid, false)
+            } else {
+                database.roomDao().updateJoinStatus(roomJid, false)
+            }
             return Result.failure(IllegalStateException("Belum terhubung dan terautentikasi ke server XMPP."))
         }
 
         val rejoinSinceMs = if (isAutoRejoin) {
-            val latestLocalTs = database.messageDao().getLatestMessageTimestamp(roomJid)
+            val latestLocalTs = if (acct.isNotBlank()) {
+                database.messageDao().getLatestMessageTimestampForAccount(acct, roomJid)
+            } else {
+                database.messageDao().getLatestMessageTimestamp(roomJid)
+            }
             val sevenDaysAgo = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
             latestLocalTs?.takeIf { it > 0L && it >= sevenDaysAgo }
         } else null
 
-        val mucResult = smackMucManager.joinRoom(
+        val mucResult = session.smackMucManager.joinRoom(
             roomJid = roomJid,
             nickname = nickname,
             password = password,
@@ -3053,132 +3824,183 @@ class XmppRepository(
         )
         if (mucResult.isFailure) {
             val exception = mucResult.exceptionOrNull() ?: IllegalStateException("Gagal bergabung ke room $roomJid")
-            database.roomDao().updateJoinStatus(roomJid, false)
-            Log.w("XmppRepository", "Failed joining room $roomJid; marked isJoined=false: ${exception.message}")
+            if (acct.isNotBlank()) {
+                database.roomDao().updateJoinStatusForAccount(acct, roomJid, false)
+            } else {
+                database.roomDao().updateJoinStatus(roomJid, false)
+            }
+            Log.w("XmppRepository", "[$acct] Failed joining room $roomJid; marked isJoined=false: ${exception.message}")
 
             // If it's not a MUC service, disable auto-join to prevent infinite loop on reconnection
             if (exception.cause is org.jivesoftware.smackx.muc.MultiUserChatException.NotAMucServiceException) {
-                Log.i("XmppRepository", "Disabling auto-join for non-MUC JID: $roomJid")
-                database.roomDao().updateGroupChatStatus(roomJid, false)
-                database.roomConfigDao().updateGroupChatStatus(roomJid, false)
-                roomGroupChatCache[normRoom] = false
-                roomConfigGroupChatCache[normRoom] = false
-                updateRoomAutoJoin(roomJid, false)
+                Log.i("XmppRepository", "[$acct] Disabling auto-join for non-MUC JID: $roomJid")
+                if (acct.isNotBlank()) {
+                    database.roomDao().updateGroupChatStatusForAccount(acct, roomJid, false)
+                    database.roomConfigDao().updateGroupChatStatusForAccount(acct, roomJid, false)
+                } else {
+                    database.roomDao().updateGroupChatStatus(roomJid, false)
+                    database.roomConfigDao().updateGroupChatStatus(roomJid, false)
+                }
+                roomGroupChatCache[cacheKey] = false
+                roomConfigGroupChatCache[cacheKey] = false
+                updateRoomAutoJoin(roomJid, false, acct)
             }
             return Result.failure(exception)
         } else {
-            database.roomDao().updateJoinStatus(roomJid, true)
+            if (acct.isNotBlank()) {
+                database.roomDao().updateJoinStatusForAccount(acct, roomJid, true)
+            } else {
+                database.roomDao().updateJoinStatus(roomJid, true)
+            }
             if (!roomEntity.isGroupChat) {
-                database.roomDao().updateGroupChatStatus(roomJid, true)
-                roomGroupChatCache[normRoom] = true
+                if (acct.isNotBlank()) {
+                    database.roomDao().updateGroupChatStatusForAccount(acct, roomJid, true)
+                } else {
+                    database.roomDao().updateGroupChatStatus(roomJid, true)
+                }
+                roomGroupChatCache[cacheKey] = true
             }
             if (!config.isGroupChat) {
-                database.roomConfigDao().updateGroupChatStatus(roomJid, true)
-                roomConfigGroupChatCache[normRoom] = true
+                if (acct.isNotBlank()) {
+                    database.roomConfigDao().updateGroupChatStatusForAccount(acct, roomJid, true)
+                } else {
+                    database.roomConfigDao().updateGroupChatStatus(roomJid, true)
+                }
+                roomConfigGroupChatCache[cacheKey] = true
             }
             val domain = normRoom.substringAfter("@", "")
             if (domain.isNotBlank()) {
                 mucDomainDiscoCache[domain] = true
             }
-            val joinHistCountAfterJoin = smackMucManager.getJoinHistoryCount(roomJid)
+            val joinHistCountAfterJoin = session.smackMucManager.getJoinHistoryCount(roomJid)
             Log.i(
                 "XmppRepository",
-                "Joined room $roomJid (isAutoRejoin=$isAutoRejoin, isMuc=$detectedMuc via $mucDetectSource, initialJoinHistory=$joinHistCountAfterJoin)"
+                "[$acct] Joined room $roomJid (isAutoRejoin=$isAutoRejoin, isMuc=$detectedMuc via $mucDetectSource, initialJoinHistory=$joinHistCountAfterJoin)"
             )
-            val liveCount = smackMucManager.getRoomOccupantsCount(roomJid)
+            val liveCount = session.smackMucManager.getRoomOccupantsCount(roomJid)
             if (liveCount > 0) {
-                database.roomDao().updateOccupantCount(roomJid, liveCount)
+                if (acct.isNotBlank()) {
+                    database.roomDao().updateOccupantCountForAccount(acct, roomJid, liveCount)
+                } else {
+                    database.roomDao().updateOccupantCount(roomJid, liveCount)
+                }
             }
             // Check MAM support on the joined MUC room; only sync MAM if supported, otherwise rely on join history
             scope.launch {
                 try {
                     kotlinx.coroutines.delay(1500)
-                    val joinHistoryCount = smackMucManager.getJoinHistoryCount(roomJid)
-                    val mamSupported = smackMucManager.isMucMamSupported(roomJid)
+                    val joinHistoryCount = session.smackMucManager.getJoinHistoryCount(roomJid)
+                    val mamSupported = session.smackMucManager.isMucMamSupported(roomJid)
                     if (mamSupported) {
                         Log.i(
                             "XmppRepository",
-                            "[RoomHistorySummary] room=$roomJid isMuc=true (source=activeMucs/$mucDetectSource) mamSupported=true joinHistory=$joinHistoryCount action=START_MAM_SYNC"
+                            "[$acct] [RoomHistorySummary] room=$roomJid isMuc=true (source=activeMucs/$mucDetectSource) mamSupported=true joinHistory=$joinHistoryCount action=START_MAM_SYNC"
                         )
-                        syncMamHistory(roomJid, limit = 100)
+                        syncMamHistory(roomJid, limit = 100, accountJid = acct)
                     } else {
                         Log.i(
                             "XmppRepository",
-                            "[RoomHistorySummary] room=$roomJid isMuc=true (source=activeMucs/$mucDetectSource) mamSupported=false joinHistory=$joinHistoryCount mamFetched=0 mamInserted=0 skippedReason=MAM_NOT_SUPPORTED (mengandalkan history join)"
+                            "[$acct] [RoomHistorySummary] room=$roomJid isMuc=true (source=activeMucs/$mucDetectSource) mamSupported=false joinHistory=$joinHistoryCount mamFetched=0 mamInserted=0 skippedReason=MAM_NOT_SUPPORTED (mengandalkan history join)"
                         )
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "Post-join MAM check/sync failed for $roomJid: ${e.message}")
+                    Log.w("XmppRepository", "[$acct] Post-join MAM check/sync failed for $roomJid: ${e.message}")
                 }
             }
             return Result.success(Unit)
         }
     }
 
-    suspend fun leaveRoom(roomJid: String, nickname: String) {
-        val existing = database.roomDao().getRoomByJid(roomJid)
+    suspend fun leaveRoom(roomJid: String, nickname: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        val existing = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, roomJid)
+        } else {
+            database.roomDao().getRoomByJid(roomJid)
+        }
         if (existing != null) {
             if (existing.isBookmarked) {
-                // Respect the user's distinction: leave only affects current session (isJoined)
-                // It should NOT touch isAutoJoin or isBookmarked.
                 database.roomDao().insertOrUpdateRoom(existing.copy(isJoined = false))
             } else {
-                // If not bookmarked, completely remove from active rooms list
-                database.roomDao().deleteRoom(roomJid)
-                database.roomConfigDao().deleteConfig(roomJid)
+                if (acct.isNotBlank()) {
+                    database.roomDao().deleteRoomForAccount(acct, roomJid)
+                    database.roomConfigDao().deleteConfigForAccount(acct, roomJid)
+                } else {
+                    database.roomDao().deleteRoom(roomJid)
+                    database.roomConfigDao().deleteConfig(roomJid)
+                }
             }
         }
 
-        if (smackConnectionManager.isConnected()) {
+        if (session.smackConnectionManager.isConnected()) {
             try {
-                smackMucManager.leaveRoom(roomJid)
-            } catch (e: Exception) {
-                // Handled gracefully
+                session.smackMucManager.leaveRoom(roomJid)
+            } catch (_: Exception) {
             }
         }
     }
 
-    suspend fun deleteRoom(roomJid: String) {
-        // 1. Leave the room on the server & network first
+    suspend fun deleteRoom(roomJid: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
         try {
-            val nick = currentAccount.value.nickname.ifBlank { "User" }
-            leaveRoom(roomJid, nick)
+            val nick = session.accountModel.nickname.ifBlank { currentAccount.value.nickname.ifBlank { "User" } }
+            leaveRoom(roomJid, nick, acct)
         } catch (_: Exception) {}
 
-        // 2. Remove bookmark (penanda room) from server (XEP-0048) and local database
         try {
-            removeSavedRoom(roomJid)
+            removeSavedRoom(roomJid, acct)
         } catch (_: Exception) {}
 
-        // 3. Delete room and config from database
-        database.roomDao().deleteRoom(roomJid)
-        database.roomConfigDao().deleteConfig(roomJid)
-        database.messageDao().clearRoomMessages(roomJid)
+        if (acct.isNotBlank()) {
+            database.roomDao().deleteRoomForAccount(acct, roomJid)
+            database.roomConfigDao().deleteConfigForAccount(acct, roomJid)
+            database.messageDao().clearRoomMessagesForAccount(acct, roomJid)
+        } else {
+            database.roomDao().deleteRoom(roomJid)
+            database.roomConfigDao().deleteConfig(roomJid)
+            database.messageDao().clearRoomMessages(roomJid)
+        }
     }
 
     /**
      * Automatically rejoins rooms configured with isAutoJoin = true or saved in Room database using persisted credentials.
      */
-    suspend fun autoJoinConfiguredRooms() = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        autoJoinMutex.withLock {
-            if (!smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
-                Log.w("XmppRepository", "Skipping auto-join: XMPP connection is not authenticated.")
+    suspend fun autoJoinConfiguredRooms(accountJid: String? = null) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val session = resolveSession(accountJid)
+        val acct = session.accountJid
+        session.autoJoinMutex.withLock {
+            if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
+                Log.w("XmppRepository", "[$acct] Skipping auto-join: XMPP connection is not authenticated.")
                 return@withLock
             }
-            Log.i("XmppRepository", "Starting auto-join for configured rooms...")
-            val allConfigs = database.roomConfigDao().getAllRoomConfigsList()
+            Log.i("XmppRepository", "[$acct] Starting auto-join for configured rooms...")
+            val allConfigs = if (acct.isNotBlank()) {
+                database.roomConfigDao().getAllRoomConfigsListForAccount(acct)
+            } else {
+                database.roomConfigDao().getAllRoomConfigsList()
+            }
             val configByNormJid = allConfigs.associateBy { it.roomJid.trim().lowercase() }
             val autoJoinConfigs = allConfigs.filter { it.isAutoJoin }
-            val savedRooms = database.roomDao().getAllRoomsList()
+            val savedRooms = if (acct.isNotBlank()) {
+                database.roomDao().getAllRoomsListForAccount(acct)
+            } else {
+                database.roomDao().getAllRoomsList()
+            }
+
+            val defaultNick = session.accountModel.nickname
+                .ifBlank { session.accountModel.username }
+                .ifBlank { acct.substringBefore("@").ifBlank { "User" } }
 
             val roomsToJoin = linkedMapOf<String, Triple<String, String, String?>>() // normalized jid -> (name, nick, pass)
             val originalJidByNorm = mutableMapOf<String, String>()
 
             for (cfg in autoJoinConfigs) {
                 val norm = cfg.roomJid.trim().lowercase()
-                val nick = cfg.nickname.ifBlank { currentAccount.value.nickname.ifBlank { currentAccount.value.username.ifBlank { "User" } } }
+                val nick = cfg.nickname.ifBlank { defaultNick }
                 roomsToJoin[norm] = Triple(cfg.roomName, nick, cfg.password)
                 originalJidByNorm.putIfAbsent(norm, cfg.roomJid)
             }
@@ -3188,58 +4010,57 @@ class XmppRepository(
                 val existingConfig = configByNormJid[norm]
                 val allowFromRoom = if (existingConfig != null) existingConfig.isAutoJoin else room.isAutoJoin
                 if (!roomsToJoin.containsKey(norm) && allowFromRoom) {
-                    val nick = room.myNickname.ifBlank { currentAccount.value.nickname.ifBlank { currentAccount.value.username.ifBlank { "User" } } }
+                    val nick = room.myNickname.ifBlank { defaultNick }
                     roomsToJoin[norm] = Triple(room.name, nick, room.password)
                     originalJidByNorm.putIfAbsent(norm, room.jid)
                 }
             }
 
             if (roomsToJoin.isEmpty()) {
-                Log.d("XmppRepository", "No rooms configured for auto-join.")
+                Log.d("XmppRepository", "[$acct] No rooms configured for auto-join.")
                 return@withLock
             }
 
             val joinedNames = java.util.Collections.synchronizedList(mutableListOf<String>())
 
-            // Join rooms sequentially with a small delay to avoid overwhelming the server and connection
             for ((norm, data) in roomsToJoin) {
-                if (!smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
-                    Log.w("XmppRepository", "Stopping auto-join mid-loop: connection lost.")
+                if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
+                    Log.w("XmppRepository", "[$acct] Stopping auto-join mid-loop: connection lost.")
                     break
                 }
                 val jid = originalJidByNorm[norm] ?: norm
-                if (smackMucManager.isRoomJoined(jid)) {
-                    Log.d("XmppRepository", "Skipping auto-join for already-joined room $jid")
+                if (session.smackMucManager.isRoomJoined(jid)) {
+                    Log.d("XmppRepository", "[$acct] Skipping auto-join for already-joined room $jid")
                     continue
                 }
                 val (name, nick, pass) = data
                 try {
-                    Log.d("XmppRepository", "Attempting auto-join for $jid as $nick (isAutoRejoin=true)...")
+                    Log.d("XmppRepository", "[$acct] Attempting auto-join for $jid as $nick (isAutoRejoin=true)...")
                     val res = joinRoom(
                         roomJid = jid,
                         name = name,
                         nickname = nick,
                         password = pass.orEmpty(),
-                        isAutoRejoin = true
+                        isAutoRejoin = true,
+                        accountJid = acct
                     )
                     if (res.isSuccess) {
                         joinedNames.add(name.ifBlank { jid.substringBefore("@") })
-                        Log.i("XmppRepository", "Successfully auto-joined $jid")
+                        Log.i("XmppRepository", "[$acct] Successfully auto-joined $jid")
                     } else {
-                        Log.w("XmppRepository", "Auto-join failed for $jid: ${res.exceptionOrNull()?.message}")
+                        Log.w("XmppRepository", "[$acct] Auto-join failed for $jid: ${res.exceptionOrNull()?.message}")
                     }
-                    // Small delay between joins to keep connection stable and avoid flood
                     kotlinx.coroutines.delay(800)
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "Auto-join Exception for $jid: ${e.message}")
+                    Log.w("XmppRepository", "[$acct] Auto-join Exception for $jid: ${e.message}")
                 }
             }
 
-            lastAutoJoinCompletedAtMs = System.currentTimeMillis()
+            session.lastAutoJoinCompletedAtMs = System.currentTimeMillis()
             if (joinedNames.isNotEmpty()) {
                 val namesStr = joinedNames.distinct().joinToString(", ")
                 _autoJoinEvents.emit("Berhasil bergabung otomatis ke room: $namesStr")
-                Log.i("XmppRepository", "Auto-join completed for: $namesStr")
+                Log.i("XmppRepository", "[$acct] Auto-join completed for: $namesStr")
             }
         }
     }
@@ -3248,228 +4069,299 @@ class XmppRepository(
      * Verifies MUC room memberships against auto-join configs and rejoins any unjoined room.
      * Bypasses the 5-second lastAutoJoinCompletedAtMs cooldown by design.
      */
-    suspend fun verifyRoomMemberships(reason: String = "manual") = withContext(Dispatchers.IO) {
-        if (!smackConnectionManager.isAuthenticated() ||
-            connectionStatus.value != ConnectionStatus.CONNECTED ||
-            autoJoinMutex.isLocked
-        ) {
-            return@withContext
+    suspend fun verifyRoomMemberships(
+        reason: String = "manual",
+        accountJid: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val targetSessions = if (!accountJid.isNullOrBlank()) {
+            listOfNotNull(sessions[normalizeBareJid(accountJid)])
+        } else {
+            sessions.values.toList()
         }
-        if (!verifyMembershipMutex.tryLock()) {
-            return@withContext
-        }
-        try {
-            if (!smackConnectionManager.isAuthenticated() ||
-                connectionStatus.value != ConnectionStatus.CONNECTED ||
-                autoJoinMutex.isLocked
+        for (session in targetSessions) {
+            val acct = session.accountJid
+            if (!session.smackConnectionManager.isAuthenticated() ||
+                session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED ||
+                session.autoJoinMutex.isLocked
             ) {
-                return@withContext
+                continue
             }
-
-            val autoJoinConfigs = database.roomConfigDao().getAutoJoinRoomConfigsList()
-            if (autoJoinConfigs.isEmpty()) return@withContext
-
-            val defaultNick = currentAccount.value.nickname
-                .ifBlank { currentAccount.value.username.ifBlank { "User" } }
-            val processedJids = mutableSetOf<String>()
-            var attempts = 0
-            val maxAttemptsPerCycle = 3
-            var needsInterRoomDelay = false
-
-            for (cfg in autoJoinConfigs) {
-                if (attempts >= maxAttemptsPerCycle) {
-                    Log.i(
-                        "XmppRepository",
-                        "verifyRoomMemberships: reached max $maxAttemptsPerCycle rejoin attempts for cycle (reason=$reason)."
-                    )
-                    break
-                }
-                if (!smackConnectionManager.isAuthenticated() ||
-                    connectionStatus.value != ConnectionStatus.CONNECTED ||
-                    autoJoinMutex.isLocked
+            if (!session.verifyMembershipMutex.tryLock()) {
+                continue
+            }
+            try {
+                if (!session.smackConnectionManager.isAuthenticated() ||
+                    session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED ||
+                    session.autoJoinMutex.isLocked
                 ) {
-                    Log.i(
-                        "XmppRepository",
-                        "verifyRoomMemberships: stopping mid-cycle because connection/autoJoin state changed (reason=$reason)."
-                    )
-                    break
+                    continue
                 }
 
-                val jid = cfg.roomJid.trim()
-                if (jid.isBlank() || !processedJids.add(jid.lowercase())) continue
+                val autoJoinConfigs = if (acct.isNotBlank()) {
+                    database.roomConfigDao().getAutoJoinRoomConfigsListForAccount(acct)
+                } else {
+                    database.roomConfigDao().getAutoJoinRoomConfigsList()
+                }
+                if (autoJoinConfigs.isEmpty()) continue
 
-                if (!smackMucManager.isRoomJoined(jid)) {
-                    if (needsInterRoomDelay) {
-                        kotlinx.coroutines.delay(800L)
-                        if (!smackConnectionManager.isAuthenticated() ||
-                            connectionStatus.value != ConnectionStatus.CONNECTED ||
-                            autoJoinMutex.isLocked
-                        ) {
-                            break
+                val defaultNick = session.accountModel.nickname
+                    .ifBlank { session.accountModel.username.ifBlank { acct.substringBefore("@").ifBlank { "User" } } }
+                val processedJids = mutableSetOf<String>()
+                var attempts = 0
+                val maxAttemptsPerCycle = 3
+                var needsInterRoomDelay = false
+
+                for (cfg in autoJoinConfigs) {
+                    if (attempts >= maxAttemptsPerCycle) {
+                        Log.i(
+                            "XmppRepository",
+                            "[$acct] verifyRoomMemberships: reached max $maxAttemptsPerCycle rejoin attempts for cycle (reason=$reason)."
+                        )
+                        break
+                    }
+                    if (!session.smackConnectionManager.isAuthenticated() ||
+                        session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED ||
+                        session.autoJoinMutex.isLocked
+                    ) {
+                        Log.i(
+                            "XmppRepository",
+                            "[$acct] verifyRoomMemberships: stopping mid-cycle because connection/autoJoin state changed (reason=$reason)."
+                        )
+                        break
+                    }
+
+                    val jid = cfg.roomJid.trim()
+                    if (jid.isBlank() || !processedJids.add(jid.lowercase())) continue
+
+                    if (!session.smackMucManager.isRoomJoined(jid)) {
+                        if (needsInterRoomDelay) {
+                            kotlinx.coroutines.delay(800L)
+                            if (!session.smackConnectionManager.isAuthenticated() ||
+                                session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED ||
+                                session.autoJoinMutex.isLocked
+                            ) {
+                                break
+                            }
+                        }
+                        attempts++
+                        needsInterRoomDelay = true
+                        val nick = cfg.nickname.ifBlank { defaultNick }
+                        Log.i(
+                            "XmppRepository",
+                            "[$acct] verifyRoomMemberships: re-joining room $jid (reason=$reason, attempt=$attempts/$maxAttemptsPerCycle)"
+                        )
+                        val res = try {
+                            joinRoom(
+                                roomJid = jid,
+                                name = cfg.roomName,
+                                nickname = nick,
+                                password = cfg.password.orEmpty(),
+                                isAutoRejoin = true,
+                                accountJid = acct
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "[$acct] verifyRoomMemberships ($reason): joinRoom error for $jid: ${e.message}")
+                            Result.failure(e)
+                        }
+                        if (acct.isNotBlank()) {
+                            database.roomDao().updateJoinStatusForAccount(acct, jid, res.isSuccess)
+                        } else {
+                            database.roomDao().updateJoinStatus(jid, res.isSuccess)
                         }
                     }
-                    attempts++
-                    needsInterRoomDelay = true
-                    val nick = cfg.nickname.ifBlank { defaultNick }
-                    Log.i(
-                        "XmppRepository",
-                        "verifyRoomMemberships: re-joining room $jid (reason=$reason, attempt=$attempts/$maxAttemptsPerCycle)"
-                    )
-                    val res = try {
-                        joinRoom(
-                            roomJid = jid,
-                            name = cfg.roomName,
-                            nickname = nick,
-                            password = cfg.password.orEmpty(),
-                            isAutoRejoin = true
-                        )
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("XmppRepository", "verifyRoomMemberships ($reason): joinRoom error for $jid: ${e.message}")
-                        Result.failure(e)
-                    }
-                    database.roomDao().updateJoinStatus(jid, res.isSuccess)
                 }
+            } finally {
+                session.verifyMembershipMutex.unlock()
             }
-        } finally {
-            verifyMembershipMutex.unlock()
         }
     }
 
     private suspend fun deduplicateAndInsertMamMessages(
+        accountJid: String,
         canonicalRoomJid: String,
         xmppMessages: List<XmppMessage>,
         updateRoomLastMessage: Boolean
-    ): Int = incomingMessageMutex.withLock {
-        if (xmppMessages.isEmpty()) return@withLock 0
+    ): Int {
+        val session = resolveSession(accountJid, canonicalRoomJid)
+        val acct = normalizeBareJid(accountJid).ifBlank { session.accountJid }
+        return session.incomingMessageMutex.withLock {
+            if (xmppMessages.isEmpty()) return@withLock 0
 
-        val candidateIds = xmppMessages.mapNotNull { it.id.ifBlank { null } }.distinct()
-        val candidateServerIds = xmppMessages.mapNotNull { it.serverMsgId?.ifBlank { null } }.distinct()
+            val candidateIds = xmppMessages.mapNotNull { it.id.ifBlank { null } }.distinct()
+            val candidateServerIds = xmppMessages.mapNotNull { it.serverMsgId?.ifBlank { null } }.distinct()
 
-        val existingIds = database.messageDao().getExistingIds(candidateIds).toHashSet()
-        val existingServerIds = database.messageDao().getExistingServerIds(canonicalRoomJid, candidateServerIds).toHashSet()
-
-        val toUpsert = mutableListOf<MessageEntity>()
-        val toInsert = mutableListOf<MessageEntity>()
-        val seenIds = mutableSetOf<String>()
-        val seenServerIds = mutableSetOf<String>()
-
-        for (msg in xmppMessages) {
-            if (isInternalControlPayload(null, msg.body)) continue
-            if (!seenIds.add(msg.id)) continue
-            val srvId = msg.serverMsgId?.ifBlank { null }
-            if (srvId != null && !seenServerIds.add(srvId)) continue
-
-            val matchesExistingId = msg.id in existingIds
-            val matchesExistingServerId = srvId != null && srvId in existingServerIds
-
-            if (matchesExistingId || matchesExistingServerId) {
-                if (msg.isEncrypted && msg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
-                    val existingEntity = (if (matchesExistingId) database.messageDao().getMessageByIdSync(msg.id) else null)
-                        ?: (if (srvId != null) database.messageDao().getMessageByServerIdSync(canonicalRoomJid, srvId) else null)
-                    if (existingEntity != null &&
-                        (!existingEntity.isEncrypted ||
-                            existingEntity.messageType == MessageType.OMEMO_DECRYPT_FAILED ||
-                            OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(existingEntity.messageType, existingEntity.body)) &&
-                        !existingEntity.isMine
-                    ) {
-                        toUpsert.add(
-                            msg.copy(
-                                id = existingEntity.id,
-                                roomJid = canonicalRoomJid,
-                                timestamp = maxOf(existingEntity.timestamp, msg.timestamp)
-                            ).toEntity()
-                        )
-                    }
-                }
-                continue
+            val existingIds = if (acct.isNotBlank()) {
+                database.messageDao().getExistingIdsForAccount(acct, candidateIds).toHashSet()
+            } else {
+                database.messageDao().getExistingIds(candidateIds).toHashSet()
+            }
+            val existingServerIds = if (acct.isNotBlank()) {
+                database.messageDao().getExistingServerIdsForAccount(acct, canonicalRoomJid, candidateServerIds).toHashSet()
+            } else {
+                database.messageDao().getExistingServerIds(canonicalRoomJid, candidateServerIds).toHashSet()
             }
 
-            // Dedup konten/waktu HANYA bila serverMsgId dan stanzaId tidak ada, dengan jendela 5 detik
-            val hasExplicitId = srvId != null || !msg.stanzaId.isNullOrBlank()
-            if (!hasExplicitId && msg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
-                val contentDedupWindowMs = 5_000L
-                if (msg.isMine) {
-                    val recentMine = database.messageDao().findRecentOutgoingMessage(canonicalRoomJid, msg.body)
-                    if (recentMine != null && kotlin.math.abs(recentMine.timestamp - msg.timestamp) < contentDedupWindowMs) {
-                        continue
+            val toUpsert = mutableListOf<MessageEntity>()
+            val toInsert = mutableListOf<MessageEntity>()
+            val seenIds = mutableSetOf<String>()
+            val seenServerIds = mutableSetOf<String>()
+
+            for (msg in xmppMessages) {
+                if (isInternalControlPayload(null, msg.body)) continue
+                if (!seenIds.add(msg.id)) continue
+                val srvId = msg.serverMsgId?.ifBlank { null }
+                if (srvId != null && !seenServerIds.add(srvId)) continue
+
+                val matchesExistingId = msg.id in existingIds
+                val matchesExistingServerId = srvId != null && srvId in existingServerIds
+
+                if (matchesExistingId || matchesExistingServerId) {
+                    if (msg.isEncrypted && msg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
+                        val existingEntity = (if (matchesExistingId) {
+                            if (acct.isNotBlank()) database.messageDao().getMessageByIdSyncForAccount(acct, msg.id)
+                            else database.messageDao().getMessageByIdSync(msg.id)
+                        } else null)
+                            ?: (if (srvId != null) {
+                                if (acct.isNotBlank()) database.messageDao().getMessageByServerIdSyncForAccount(acct, canonicalRoomJid, srvId)
+                                else database.messageDao().getMessageByServerIdSync(canonicalRoomJid, srvId)
+                            } else null)
+                        if (existingEntity != null &&
+                            (!existingEntity.isEncrypted ||
+                                existingEntity.messageType == MessageType.OMEMO_DECRYPT_FAILED ||
+                                OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(existingEntity.messageType, existingEntity.body)) &&
+                            !existingEntity.isMine
+                        ) {
+                            toUpsert.add(
+                                msg.copy(
+                                    id = existingEntity.id,
+                                    roomJid = canonicalRoomJid,
+                                    timestamp = maxOf(existingEntity.timestamp, msg.timestamp),
+                                    accountJid = acct
+                                ).toEntity(acct)
+                            )
+                        }
                     }
-                    val fileUrl = msg.fileUrl
-                    if (!fileUrl.isNullOrBlank()) {
-                        val recentByUrl = database.messageDao().findRecentOutgoingByFileUrl(canonicalRoomJid, fileUrl)
-                        if (recentByUrl != null && kotlin.math.abs(recentByUrl.timestamp - msg.timestamp) < contentDedupWindowMs) {
+                    continue
+                }
+
+                val hasExplicitId = srvId != null || !msg.stanzaId.isNullOrBlank()
+                if (!hasExplicitId && msg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
+                    val contentDedupWindowMs = 5_000L
+                    if (msg.isMine) {
+                        val recentMine = if (acct.isNotBlank()) {
+                            database.messageDao().findRecentOutgoingMessageForAccount(acct, canonicalRoomJid, msg.body)
+                        } else {
+                            database.messageDao().findRecentOutgoingMessage(canonicalRoomJid, msg.body)
+                        }
+                        if (recentMine != null && kotlin.math.abs(recentMine.timestamp - msg.timestamp) < contentDedupWindowMs) {
                             continue
                         }
+                        val fileUrl = msg.fileUrl
+                        if (!fileUrl.isNullOrBlank()) {
+                            val recentByUrl = if (acct.isNotBlank()) {
+                                database.messageDao().findRecentOutgoingByFileUrlForAccount(acct, canonicalRoomJid, fileUrl)
+                            } else {
+                                database.messageDao().findRecentOutgoingByFileUrl(canonicalRoomJid, fileUrl)
+                            }
+                            if (recentByUrl != null && kotlin.math.abs(recentByUrl.timestamp - msg.timestamp) < contentDedupWindowMs) {
+                                continue
+                            }
+                        }
+                    }
+                    val recentSame = if (acct.isNotBlank()) {
+                        database.messageDao().findRecentMessageForAccount(acct, canonicalRoomJid, msg.body, msg.isMine)
+                    } else {
+                        database.messageDao().findRecentMessage(canonicalRoomJid, msg.body, msg.isMine)
+                    }
+                    if (recentSame != null && kotlin.math.abs(recentSame.timestamp - msg.timestamp) < contentDedupWindowMs) {
+                        continue
                     }
                 }
-                val recentSame = database.messageDao().findRecentMessage(canonicalRoomJid, msg.body, msg.isMine)
-                if (recentSame != null && kotlin.math.abs(recentSame.timestamp - msg.timestamp) < contentDedupWindowMs) {
-                    continue
-                }
-            }
-            if (!msg.isMine && hasExplicitId && msg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
-                val fcmPlaceholder = database.messageDao().findFcmPlaceholderMessage(
-                    roomJid = canonicalRoomJid,
-                    body = msg.body,
-                    timestamp = msg.timestamp,
-                    windowMs = 60_000L
-                )
-                if (fcmPlaceholder != null) {
-                    val canonicalId = msg.id.takeIf { it.isNotBlank() && !it.startsWith("fcm_") }
-                        ?: msg.stanzaId?.takeIf { it.isNotBlank() }
-                        ?: srvId
-                        ?: fcmPlaceholder.id
-                    val canonicalServerMsgId = srvId ?: msg.stanzaId ?: fcmPlaceholder.serverMsgId
-                    database.withTransaction {
-                        if (canonicalId != fcmPlaceholder.id) {
-                            database.messageDao().upgradeFcmMessageIds(fcmPlaceholder.id, canonicalId, canonicalServerMsgId)
-                        }
-                        toUpsert.add(
-                            msg.copy(
-                                id = canonicalId,
-                                roomJid = canonicalRoomJid,
-                                serverMsgId = canonicalServerMsgId,
-                                translatedBody = fcmPlaceholder.translatedBody ?: msg.translatedBody,
-                                translationLanguage = fcmPlaceholder.translationLanguage ?: msg.translationLanguage
-                            ).toEntity()
+                if (!msg.isMine && hasExplicitId && msg.messageType != MessageType.OMEMO_DECRYPT_FAILED) {
+                    val fcmPlaceholder = if (acct.isNotBlank()) {
+                        database.messageDao().findFcmPlaceholderMessageForAccount(
+                            accountJid = acct,
+                            roomJid = canonicalRoomJid,
+                            body = msg.body,
+                            timestamp = msg.timestamp,
+                            windowMs = 60_000L
+                        )
+                    } else {
+                        database.messageDao().findFcmPlaceholderMessage(
+                            roomJid = canonicalRoomJid,
+                            body = msg.body,
+                            timestamp = msg.timestamp,
+                            windowMs = 60_000L
                         )
                     }
-                    continue
-                }
-            }
-            toInsert.add(msg.copy(roomJid = canonicalRoomJid).toEntity())
-        }
-
-        if (toInsert.isNotEmpty() || toUpsert.isNotEmpty()) {
-            val allChanged = toInsert + toUpsert
-            val latest = if (updateRoomLastMessage) {
-                allChanged
-                    .filterNot { isPresenceEventType(it.messageType) || it.messageType == MessageType.CALL_SIGNALLING }
-                    .maxByOrNull { it.timestamp }
-            } else null
-            database.withTransaction {
-                if (toInsert.isNotEmpty()) {
-                    database.messageDao().insertAll(toInsert)
-                }
-                toUpsert.forEach { entity ->
-                    database.messageDao().upsertMessage(entity)
-                }
-                if (latest != null) {
-                    val previewText = when (latest.messageType) {
-                        MessageType.OMEMO_DECRYPT_FAILED -> OmemoEncryptionManager.ENCRYPTED_PREVIEW_MARKER
-                        MessageType.FILE -> "[Berkas] ${latest.fileName ?: "Lampiran"}"
-                        MessageType.VOICE -> "[Pesan Suara]"
-                        else -> latest.body
+                    if (fcmPlaceholder != null) {
+                        val canonicalId = msg.id.takeIf { it.isNotBlank() && !it.startsWith("fcm_") }
+                            ?: msg.stanzaId?.takeIf { it.isNotBlank() }
+                            ?: srvId
+                            ?: fcmPlaceholder.id
+                        val canonicalServerMsgId = srvId ?: msg.stanzaId ?: fcmPlaceholder.serverMsgId
+                        database.withTransaction {
+                            if (canonicalId != fcmPlaceholder.id) {
+                                if (acct.isNotBlank()) {
+                                    database.messageDao().upgradeFcmMessageIdsForAccount(acct, fcmPlaceholder.id, canonicalId, canonicalServerMsgId)
+                                } else {
+                                    database.messageDao().upgradeFcmMessageIds(fcmPlaceholder.id, canonicalId, canonicalServerMsgId)
+                                }
+                            }
+                            toUpsert.add(
+                                msg.copy(
+                                    id = canonicalId,
+                                    roomJid = canonicalRoomJid,
+                                    serverMsgId = canonicalServerMsgId,
+                                    translatedBody = fcmPlaceholder.translatedBody ?: msg.translatedBody,
+                                    translationLanguage = fcmPlaceholder.translationLanguage ?: msg.translationLanguage,
+                                    accountJid = acct
+                                ).toEntity(acct)
+                            )
+                        }
+                        continue
                     }
-                    database.roomDao().updateLastMessage(canonicalRoomJid, previewText, latest.timestamp, 0)
+                }
+                toInsert.add(msg.copy(roomJid = canonicalRoomJid, accountJid = acct).toEntity(acct))
+            }
+
+            if (toInsert.isNotEmpty() || toUpsert.isNotEmpty()) {
+                val allChanged = toInsert + toUpsert
+                val latest = if (updateRoomLastMessage) {
+                    allChanged
+                        .filterNot { isPresenceEventType(it.messageType) || it.messageType == MessageType.CALL_SIGNALLING }
+                        .maxByOrNull { it.timestamp }
+                } else null
+                database.withTransaction {
+                    if (toInsert.isNotEmpty()) {
+                        database.messageDao().insertAll(toInsert)
+                    }
+                    toUpsert.forEach { entity ->
+                        database.messageDao().upsertMessage(entity)
+                    }
+                    if (latest != null) {
+                        val previewText = when (latest.messageType) {
+                            MessageType.OMEMO_DECRYPT_FAILED -> OmemoEncryptionManager.ENCRYPTED_PREVIEW_MARKER
+                            MessageType.FILE -> "[Berkas] ${latest.fileName ?: "Lampiran"}"
+                            MessageType.VOICE -> "[Pesan Suara]"
+                            else -> latest.body
+                        }
+                        if (acct.isNotBlank()) {
+                            database.roomDao().updateLastMessageForAccount(acct, canonicalRoomJid, previewText, latest.timestamp, 0)
+                        } else {
+                            database.roomDao().updateLastMessage(canonicalRoomJid, previewText, latest.timestamp, 0)
+                        }
+                    }
                 }
             }
+            toInsert.size + toUpsert.size
         }
-        toInsert.size + toUpsert.size
     }
 
     private suspend fun parseMamSmackMessage(
+        accountJid: String,
         smackMsg: org.jivesoftware.smack.packet.Message,
         canonicalJid: String,
         isGroup: Boolean,
@@ -3483,6 +4375,8 @@ class XmppRepository(
         body: String,
         mamTimestamp: java.util.Date? = null
     ): XmppMessage {
+        val session = resolveSession(accountJid, canonicalJid)
+        val acct = normalizeBareJid(accountJid).ifBlank { session.accountJid }
         val fromJid = smackMsg.from
         val mucUserRealJid = if (isGroup) {
             try {
@@ -3507,9 +4401,9 @@ class XmppRepository(
                 ?: fromJid?.asBareJid()?.toString()?.substringBefore("@")
                 ?: "User"
         } else if (isMine) {
-            myNickname.ifBlank { currentAccount.value.username.ifBlank { "Saya" } }
+            myNickname.ifBlank { session.accountModel.username.ifBlank { "Saya" } }
         } else {
-            resolveDirectContactName(fromJid?.asBareJid()?.toString() ?: canonicalJid)
+            resolveDirectContactName(fromJid?.asBareJid()?.toString() ?: canonicalJid, accountJid = acct)
         }
 
         val delayInfo = DelayInformationManager.getDelayInformation(smackMsg)
@@ -3583,13 +4477,13 @@ class XmppRepository(
             ?: "${canonicalJid}_${timestamp}_${senderNick.hashCode()}_${cleanBody.hashCode()}"
 
         val resolvedSenderJid = mucUserRealJid ?: fromJid?.toString() ?: canonicalJid
-        val myJid = currentAccount.value.jid
-        val mamAvatarKey = if (isMine && myJid.isNotBlank()) myJid else resolvedSenderJid
+        val resolvedMyJid = session.accountModel.jid.ifBlank { acct }
+        val mamAvatarKey = if (isMine && resolvedMyJid.isNotBlank()) resolvedMyJid else resolvedSenderJid
         val mamCaps = if (isMine) {
-            buildOwnClientCaps()
+            buildOwnClientCaps(acct)
         } else {
-            (if (isMucJid(canonicalJid) && senderNick.isNotBlank()) {
-                smackMucManager.getOccupantCaps(canonicalJid, senderNick)
+            (if (isMucJid(canonicalJid, acct) && senderNick.isNotBlank()) {
+                session.smackMucManager.getOccupantCaps(canonicalJid, senderNick)
             } else null)
                 ?: ClientRegistryManager.getCachedCaps(resolvedSenderJid)
                 ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", resolvedSenderJid)
@@ -3628,26 +4522,38 @@ class XmppRepository(
             voiceDurationSeconds = voiceDuration,
             isEncrypted = isEncryptedMsg,
             serverMsgId = serverMsgId,
-            stanzaId = cleanExplicitId
+            stanzaId = cleanExplicitId,
+            accountJid = acct
         )
     }
 
-    suspend fun syncMamHistory(roomJid: String, limit: Int = 100, recheckAfterOmemo: Boolean = false): Boolean {
-        val canonicalJid = database.roomDao().getRoomByJid(roomJid)?.jid ?: roomJid.trim()
-        if (!smackConnectionManager.isConnected()) {
-            Log.i("XmppRepository", "[RoomHistorySummary] room=$canonicalJid mamSynced=0 skippedReason=NOT_CONNECTED")
+    suspend fun syncMamHistory(
+        roomJid: String,
+        limit: Int = 100,
+        recheckAfterOmemo: Boolean = false,
+        accountJid: String? = null
+    ): Boolean {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        val canonicalJid = (if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, roomJid)
+        } else {
+            database.roomDao().getRoomByJid(roomJid)
+        })?.jid ?: roomJid.trim()
+        if (!session.smackConnectionManager.isConnected()) {
+            Log.i("XmppRepository", "[$acct] [RoomHistorySummary] room=$canonicalJid mamSynced=0 skippedReason=NOT_CONNECTED")
             return false
         }
 
-        val jobKey = canonicalJid.lowercase()
+        val jobKey = compositeRoomKey(acct, canonicalJid)
 
-        if (!activeMamSyncRooms.add(jobKey)) {
+        if (!session.activeMamSyncRooms.add(jobKey)) {
             if (recheckAfterOmemo) {
-                pendingPostOmemoMamSync.add(jobKey)
+                session.pendingPostOmemoMamSync.add(jobKey)
             }
             Log.d(
                 "XmppRepository",
-                "[RoomHistorySummary] room=$canonicalJid skippedReason=ALREADY_SYNCING (recheckAfterOmemo=$recheckAfterOmemo)"
+                "[$acct] [RoomHistorySummary] room=$canonicalJid skippedReason=ALREADY_SYNCING (recheckAfterOmemo=$recheckAfterOmemo)"
             )
             return false
         }
@@ -3655,7 +4561,7 @@ class XmppRepository(
         var jobStarted = false
         var success = false
         try {
-            val roomMutex = mamSyncMutexes.getOrPut(jobKey) { Mutex() }
+            val roomMutex = session.mamSyncMutexes.getOrPut(jobKey) { Mutex() }
             val job = scope.launch(Dispatchers.IO) {
                 var passSuccess = false
                 try {
@@ -3664,11 +4570,11 @@ class XmppRepository(
                             var recheckPassesRemaining = 1
                             var shouldRun = true
                             while (shouldRun) {
-                                pendingPostOmemoMamSync.remove(jobKey)
-                                runMamSyncPass(canonicalJid, limit)
+                                session.pendingPostOmemoMamSync.remove(jobKey)
+                                runMamSyncPass(session, canonicalJid, limit)
                                 shouldRun = recheckPassesRemaining > 0 &&
-                                    pendingPostOmemoMamSync.remove(jobKey) &&
-                                    smackConnectionManager.isConnected()
+                                    session.pendingPostOmemoMamSync.remove(jobKey) &&
+                                    session.smackConnectionManager.isConnected()
                                 if (shouldRun) {
                                     recheckPassesRemaining--
                                 }
@@ -3677,21 +4583,21 @@ class XmppRepository(
                     }
                     passSuccess = true
                 } catch (e: TimeoutCancellationException) {
-                    Log.w("XmppRepository", "MAM Sync timed out after ${MAM_SYNC_TOTAL_TIMEOUT_MS / 1000}s for $canonicalJid; ending pass gracefully.")
+                    Log.w("XmppRepository", "[$acct] MAM Sync timed out after ${MAM_SYNC_TOTAL_TIMEOUT_MS / 1000}s for $canonicalJid; ending pass gracefully.")
                     passSuccess = false
                 } catch (e: CancellationException) {
                     passSuccess = false
                     throw e
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "MAM Sync exception for $canonicalJid: ${e.message}")
+                    Log.w("XmppRepository", "[$acct] MAM Sync exception for $canonicalJid: ${e.message}")
                     passSuccess = false
                 } finally {
-                    activeMamSyncRooms.remove(jobKey)
-                    pendingPostOmemoMamSync.remove(jobKey)
-                    mamSyncJobs.remove(jobKey)
+                    session.activeMamSyncRooms.remove(jobKey)
+                    session.pendingPostOmemoMamSync.remove(jobKey)
+                    session.mamSyncJobs.remove(jobKey)
                 }
             }
-            mamSyncJobs[jobKey] = job
+            session.mamSyncJobs[jobKey] = job
             jobStarted = true
             job.join()
             success = job.isCompleted && !job.isCancelled
@@ -3699,31 +4605,52 @@ class XmppRepository(
             success = false
         } finally {
             if (!jobStarted) {
-                activeMamSyncRooms.remove(jobKey)
-                pendingPostOmemoMamSync.remove(jobKey)
-                mamSyncJobs.remove(jobKey)
+                session.activeMamSyncRooms.remove(jobKey)
+                session.pendingPostOmemoMamSync.remove(jobKey)
+                session.mamSyncJobs.remove(jobKey)
             }
         }
         return success
     }
 
-    private suspend fun runMamSyncPass(canonicalJid: String, limit: Int) {
-        val (isGroup, mucSource) = detectMucJidWithSource(canonicalJid)
-        val joinHistoryCount = if (isGroup) smackMucManager.getJoinHistoryCount(canonicalJid) else 0
-        val mamSupported = if (isGroup) smackMucManager.isMucMamSupported(canonicalJid) else smackMucManager.isPersonalMamSupported()
+    private suspend fun runMamSyncPass(session: XmppAccountSession, canonicalJid: String, limit: Int) {
+        val acct = session.accountJid
+        val (isGroup, mucSource) = detectMucJidWithSource(canonicalJid, accountJid = acct)
+        val joinHistoryCount = if (isGroup) session.smackMucManager.getJoinHistoryCount(canonicalJid) else 0
+        val mamSupported = if (isGroup) {
+            session.smackMucManager.isMucMamSupported(canonicalJid)
+        } else {
+            session.smackMucManager.isPersonalMamSupported()
+        }
         if (!mamSupported) {
             Log.i(
                 "XmppRepository",
-                "[RoomHistorySummary] room=$canonicalJid isMuc=$isGroup (source=$mucSource) mamSupported=false joinHistory=$joinHistoryCount mamFetched=0 mamInserted=0 skippedReason=MAM_NOT_SUPPORTED"
+                "[$acct] [RoomHistorySummary] room=$canonicalJid isMuc=$isGroup (source=$mucSource) mamSupported=false joinHistory=$joinHistoryCount mamFetched=0 mamInserted=0 skippedReason=MAM_NOT_SUPPORTED"
             )
             return
         }
 
         val cutoffTimestamp = (System.currentTimeMillis() - OMEMO_RETRY_WINDOW_MS).coerceAtLeast(0L)
-        val latestTimestamp = database.messageDao().getLatestMessageTimestamp(canonicalJid) ?: 0L
-        val earliestFailedTs = database.messageDao().getEarliestOmemoDecryptFailedTimestamp(canonicalJid, cutoffTimestamp)
-        val localCount = database.messageDao().getMessageCountSync(canonicalJid)
-        val nonSystemCount = database.messageDao().getNonSystemMessageCountSync(canonicalJid)
+        val latestTimestamp = (if (acct.isNotBlank()) {
+            database.messageDao().getLatestMessageTimestampForAccount(acct, canonicalJid)
+        } else {
+            database.messageDao().getLatestMessageTimestamp(canonicalJid)
+        }) ?: 0L
+        val earliestFailedTs = if (acct.isNotBlank()) {
+            database.messageDao().getEarliestOmemoDecryptFailedTimestampForAccount(acct, canonicalJid, cutoffTimestamp)
+        } else {
+            database.messageDao().getEarliestOmemoDecryptFailedTimestamp(canonicalJid, cutoffTimestamp)
+        }
+        val localCount = if (acct.isNotBlank()) {
+            database.messageDao().getMessageCountSyncForAccount(acct, canonicalJid)
+        } else {
+            database.messageDao().getMessageCountSync(canonicalJid)
+        }
+        val nonSystemCount = if (acct.isNotBlank()) {
+            database.messageDao().getNonSystemMessageCountSyncForAccount(acct, canonicalJid)
+        } else {
+            database.messageDao().getNonSystemMessageCountSync(canonicalJid)
+        }
         val forceInitialLoad = isGroup && (localCount < 20 || nonSystemCount == 0)
         val effectiveSince = if (forceInitialLoad) {
             0L
@@ -3734,13 +4661,17 @@ class XmppRepository(
         }
         Log.i(
             "XmppRepository",
-            "Starting MAM Sync for $canonicalJid (isMuc=$isGroup source=$mucSource, localCount=$localCount, nonSystemCount=$nonSystemCount, forceInitialLoad=$forceInitialLoad, since=${java.util.Date(effectiveSince)}, limit=$limit)"
+            "[$acct] Starting MAM Sync for $canonicalJid (isMuc=$isGroup source=$mucSource, localCount=$localCount, nonSystemCount=$nonSystemCount, forceInitialLoad=$forceInitialLoad, since=${java.util.Date(effectiveSince)}, limit=$limit)"
         )
 
-        val roomEntity = database.roomDao().getRoomByJid(canonicalJid)
-        val liveNick = smackMucManager.getMultiUserChat(canonicalJid)?.nickname?.toString()?.takeIf { it.isNotBlank() }
-        val myNickname = liveNick ?: roomEntity?.myNickname ?: currentAccount.value.nickname
-        val myJid = currentAccount.value.jid
+        val roomEntity = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, canonicalJid)
+        } else {
+            database.roomDao().getRoomByJid(canonicalJid)
+        }
+        val liveNick = session.smackMucManager.getMultiUserChat(canonicalJid)?.nickname?.toString()?.takeIf { it.isNotBlank() }
+        val myNickname = liveNick ?: roomEntity?.myNickname ?: session.accountModel.nickname
+        val myJid = session.accountModel.jid.ifBlank { acct }
 
         val processedStanzaIdsInPass = HashSet<String>()
         val processedServerIdsInPass = HashSet<String>()
@@ -3748,7 +4679,7 @@ class XmppRepository(
         var mamFetchedCount = 0
         var mamInsertedCount = 0
 
-        val result = smackMucManager.fetchMamHistoryWithTimestamps(
+        val result = session.smackMucManager.fetchMamHistoryWithTimestamps(
             roomJid = canonicalJid,
             since = effectiveSince,
             before = 0L,
@@ -3781,15 +4712,21 @@ class XmppRepository(
                                 if (existingId != null) processedStanzaIdsInPass.add(existingId)
                                 if (serverMsgId != null) processedServerIdsInPass.add(serverMsgId)
 
-                                val existingMsg = (existingId?.let { database.messageDao().getMessageByIdSync(it) })
-                                    ?: (serverMsgId?.let { database.messageDao().getMessageByServerIdSync(canonicalJid, it) })
+                                val existingMsg = (existingId?.let {
+                                    if (acct.isNotBlank()) database.messageDao().getMessageByIdSyncForAccount(acct, it)
+                                    else database.messageDao().getMessageByIdSync(it)
+                                })
+                                    ?: (serverMsgId?.let {
+                                        if (acct.isNotBlank()) database.messageDao().getMessageByServerIdSyncForAccount(acct, canonicalJid, it)
+                                        else database.messageDao().getMessageByServerIdSync(canonicalJid, it)
+                                    })
                                 if (existingMsg != null && !processedDbIdsInPass.add(existingMsg.id)) {
                                     return@forEach
                                 }
 
                                 val retryTrackingKey = existingId ?: existingMsg?.id ?: serverMsgId?.let { "mam_$it" }
                                 val retryExhausted = retryTrackingKey != null &&
-                                    (omemoDecryptFailureCounts[retryTrackingKey] ?: 0) >= MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION
+                                    (session.omemoDecryptFailureCounts[retryTrackingKey] ?: 0) >= MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION
                                 val isWithinRetryWindow = existingMsg == null || existingMsg.timestamp >= cutoffTimestamp
 
                                 val isExistingPlaceholder = existingMsg != null &&
@@ -3807,10 +4744,10 @@ class XmppRepository(
                                 var isEncryptedMsg = false
                                 var isOmemoDecryptFailed = false
                                 val body = if (omemoExt != null && !isGroup) {
-                                    val decrypted = omemoEncryptionManager.tryDecryptStanza(smackMsg)
+                                    val decrypted = omemoEncryptionManager.tryDecryptStanza(smackMsg, acct)
                                     if (decrypted.isSuccess) {
                                         if (retryTrackingKey != null) {
-                                            omemoDecryptFailureCounts.remove(retryTrackingKey)
+                                            session.omemoDecryptFailureCounts.remove(retryTrackingKey)
                                         }
                                         isEncryptedMsg = true
                                         decrypted.getOrThrow()
@@ -3818,12 +4755,12 @@ class XmppRepository(
                                         if (existingId == null && serverMsgId == null) {
                                             Log.w(
                                                 "XmppRepository",
-                                                "Skipping OMEMO decrypt-failed MAM stanza without stanzaId/serverMsgId in $canonicalJid (from=${smackMsg.from})"
+                                                "[$acct] Skipping OMEMO decrypt-failed MAM stanza without stanzaId/serverMsgId in $canonicalJid (from=${smackMsg.from})"
                                             )
                                             return@forEach
                                         }
                                         if (retryTrackingKey != null) {
-                                            omemoDecryptFailureCounts.merge(retryTrackingKey, 1, Int::plus)
+                                            session.omemoDecryptFailureCounts.merge(retryTrackingKey, 1, Int::plus)
                                         }
                                         if (existingMsg != null) {
                                             return@forEach
@@ -3841,6 +4778,7 @@ class XmppRepository(
 
                                 xmppMessages.add(
                                     parseMamSmackMessage(
+                                        accountJid = acct,
                                         smackMsg = smackMsg,
                                         canonicalJid = canonicalJid,
                                         isGroup = isGroup,
@@ -3856,13 +4794,14 @@ class XmppRepository(
                                     )
                                 )
                             } catch (e: Exception) {
-                                Log.w("XmppRepository", "Error parsing MAM message in chunk: ${e.message}", e)
+                                Log.w("XmppRepository", "[$acct] Error parsing MAM message in chunk: ${e.message}", e)
                             }
                         }
 
                         if (xmppMessages.isNotEmpty()) {
                             withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                                 mamInsertedCount += deduplicateAndInsertMamMessages(
+                                    accountJid = acct,
                                     canonicalRoomJid = canonicalJid,
                                     xmppMessages = xmppMessages,
                                     updateRoomLastMessage = true
@@ -3870,40 +4809,54 @@ class XmppRepository(
                             }
                         }
                     } catch (e: Exception) {
-                        Log.w("XmppRepository", "Error saving MAM chunk in pipeline: ${e.message}", e)
+                        Log.w("XmppRepository", "[$acct] Error saving MAM chunk in pipeline: ${e.message}", e)
                     }
                 }
             }
         )
         val skippedReason = result.exceptionOrNull()?.let { "MAM_QUERY_FAILED:${it.message}" } ?: "none"
         result.onFailure { e ->
-            Log.w("XmppRepository", "MAM Sync pass failed for $canonicalJid: ${e.message}")
+            Log.w("XmppRepository", "[$acct] MAM Sync pass failed for $canonicalJid: ${e.message}")
         }
         Log.i(
             "XmppRepository",
-            "[RoomHistorySummary] room=$canonicalJid isMuc=$isGroup (source=$mucSource) mamSupported=$mamSupported joinHistory=$joinHistoryCount mamFetched=$mamFetchedCount mamInserted=$mamInsertedCount forceInitialLoad=$forceInitialLoad skippedReason=$skippedReason"
+            "[$acct] [RoomHistorySummary] room=$canonicalJid isMuc=$isGroup (source=$mucSource) mamSupported=$mamSupported joinHistory=$joinHistoryCount mamFetched=$mamFetchedCount mamInserted=$mamInsertedCount forceInitialLoad=$forceInitialLoad skippedReason=$skippedReason"
         )
     }
 
-    suspend fun loadOlderMamHistory(roomJid: String, limit: Int = 100): Int {
-        if (!smackConnectionManager.isConnected()) return 0
+    suspend fun loadOlderMamHistory(roomJid: String, limit: Int = 100, accountJid: String? = null): Int {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        if (!session.smackConnectionManager.isConnected()) return 0
 
-        val canonicalJid = database.roomDao().getRoomByJid(roomJid)?.jid ?: roomJid.trim()
+        val canonicalJid = (if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, roomJid)
+        } else {
+            database.roomDao().getRoomByJid(roomJid)
+        })?.jid ?: roomJid.trim()
         val cutoffTimestamp = (System.currentTimeMillis() - OMEMO_RETRY_WINDOW_MS).coerceAtLeast(0L)
-        val earliestTimestamp = database.messageDao().getEarliestMessageTimestamp(canonicalJid) ?: 0L
-        val (isGroup, mucSource) = detectMucJidWithSource(canonicalJid)
-        val mamSupported = if (isGroup) smackMucManager.isMucMamSupported(canonicalJid) else smackMucManager.isPersonalMamSupported()
+        val earliestTimestamp = (if (acct.isNotBlank()) {
+            database.messageDao().getEarliestMessageTimestampForAccount(acct, canonicalJid)
+        } else {
+            database.messageDao().getEarliestMessageTimestamp(canonicalJid)
+        }) ?: 0L
+        val (isGroup, mucSource) = detectMucJidWithSource(canonicalJid, accountJid = acct)
+        val mamSupported = if (isGroup) {
+            session.smackMucManager.isMucMamSupported(canonicalJid)
+        } else {
+            session.smackMucManager.isPersonalMamSupported()
+        }
         if (!mamSupported) {
-            Log.i("XmppRepository", "Skipping older MAM Sync for $canonicalJid: MAM not supported")
+            Log.i("XmppRepository", "[$acct] Skipping older MAM Sync for $canonicalJid: MAM not supported")
             return 0
         }
         Log.i(
             "XmppRepository",
-            "Starting older MAM Sync for $canonicalJid (isMuc=$isGroup source=$mucSource) before ${java.util.Date(earliestTimestamp)} (limit=$limit)"
+            "[$acct] Starting older MAM Sync for $canonicalJid (isMuc=$isGroup source=$mucSource) before ${java.util.Date(earliestTimestamp)} (limit=$limit)"
         )
 
         val beforeParam = if (earliestTimestamp > 0L) earliestTimestamp - 1 else 0L
-        val result = smackMucManager.fetchMamHistoryWithTimestamps(
+        val result = session.smackMucManager.fetchMamHistoryWithTimestamps(
             roomJid = canonicalJid,
             since = 0L,
             before = beforeParam,
@@ -3913,15 +4866,19 @@ class XmppRepository(
         var countAdded = 0
         result.onSuccess { messagePairs ->
             if (messagePairs.isEmpty()) {
-                Log.d("XmppRepository", "No older MAM messages found for $canonicalJid")
+                Log.d("XmppRepository", "[$acct] No older MAM messages found for $canonicalJid")
                 return@onSuccess
             }
 
-            Log.i("XmppRepository", "Processing ${messagePairs.size} older MAM messages for $canonicalJid")
-            val roomEntity = database.roomDao().getRoomByJid(canonicalJid)
-            val liveNick = smackMucManager.getMultiUserChat(canonicalJid)?.nickname?.toString()?.takeIf { it.isNotBlank() }
-            val myNickname = liveNick ?: roomEntity?.myNickname ?: currentAccount.value.nickname
-            val myJid = currentAccount.value.jid
+            Log.i("XmppRepository", "[$acct] Processing ${messagePairs.size} older MAM messages for $canonicalJid")
+            val roomEntity = if (acct.isNotBlank()) {
+                database.roomDao().getRoomByJidForAccount(acct, canonicalJid)
+            } else {
+                database.roomDao().getRoomByJid(canonicalJid)
+            }
+            val liveNick = session.smackMucManager.getMultiUserChat(canonicalJid)?.nickname?.toString()?.takeIf { it.isNotBlank() }
+            val myNickname = liveNick ?: roomEntity?.myNickname ?: session.accountModel.nickname
+            val myJid = session.accountModel.jid.ifBlank { acct }
 
             val xmppMessages = mutableListOf<XmppMessage>()
             val processedStanzaIdsInPass = HashSet<String>()
@@ -3950,15 +4907,21 @@ class XmppRepository(
                         if (existingId != null) processedStanzaIdsInPass.add(existingId)
                         if (serverMsgId != null) processedServerIdsInPass.add(serverMsgId)
 
-                        val existingMsg = (existingId?.let { database.messageDao().getMessageByIdSync(it) })
-                            ?: (serverMsgId?.let { database.messageDao().getMessageByServerIdSync(canonicalJid, it) })
+                        val existingMsg = (existingId?.let {
+                            if (acct.isNotBlank()) database.messageDao().getMessageByIdSyncForAccount(acct, it)
+                            else database.messageDao().getMessageByIdSync(it)
+                        })
+                            ?: (serverMsgId?.let {
+                                if (acct.isNotBlank()) database.messageDao().getMessageByServerIdSyncForAccount(acct, canonicalJid, it)
+                                else database.messageDao().getMessageByServerIdSync(canonicalJid, it)
+                            })
                         if (existingMsg != null && !processedDbIdsInPass.add(existingMsg.id)) {
                             return@forEach
                         }
 
                         val retryTrackingKey = existingId ?: existingMsg?.id ?: serverMsgId?.let { "mam_$it" }
                         val retryExhausted = retryTrackingKey != null &&
-                            (omemoDecryptFailureCounts[retryTrackingKey] ?: 0) >= MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION
+                            (session.omemoDecryptFailureCounts[retryTrackingKey] ?: 0) >= MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION
                         val isWithinRetryWindow = existingMsg == null || existingMsg.timestamp >= cutoffTimestamp
 
                         val isExistingPlaceholder = existingMsg != null &&
@@ -3976,10 +4939,10 @@ class XmppRepository(
                         var isEncryptedMsg = false
                         var isOmemoDecryptFailed = false
                         val body = if (omemoExt != null && !isGroup) {
-                            val decrypted = omemoEncryptionManager.tryDecryptStanza(smackMsg)
+                            val decrypted = omemoEncryptionManager.tryDecryptStanza(smackMsg, acct)
                             if (decrypted.isSuccess) {
                                 if (retryTrackingKey != null) {
-                                    omemoDecryptFailureCounts.remove(retryTrackingKey)
+                                    session.omemoDecryptFailureCounts.remove(retryTrackingKey)
                                 }
                                 isEncryptedMsg = true
                                 decrypted.getOrThrow()
@@ -3987,12 +4950,12 @@ class XmppRepository(
                                 if (existingId == null && serverMsgId == null) {
                                     Log.w(
                                         "XmppRepository",
-                                        "Skipping OMEMO decrypt-failed older MAM stanza without stanzaId/serverMsgId in $canonicalJid (from=${smackMsg.from})"
+                                        "[$acct] Skipping OMEMO decrypt-failed older MAM stanza without stanzaId/serverMsgId in $canonicalJid (from=${smackMsg.from})"
                                     )
                                     return@forEach
                                 }
                                 if (retryTrackingKey != null) {
-                                    omemoDecryptFailureCounts.merge(retryTrackingKey, 1, Int::plus)
+                                    session.omemoDecryptFailureCounts.merge(retryTrackingKey, 1, Int::plus)
                                 }
                                 if (existingMsg != null) {
                                     return@forEach
@@ -4010,6 +4973,7 @@ class XmppRepository(
 
                         xmppMessages.add(
                             parseMamSmackMessage(
+                                accountJid = acct,
                                 smackMsg = smackMsg,
                                 canonicalJid = canonicalJid,
                                 isGroup = isGroup,
@@ -4027,6 +4991,7 @@ class XmppRepository(
 
                         if (xmppMessages.size >= 50) {
                             val chunkAdded = deduplicateAndInsertMamMessages(
+                                accountJid = acct,
                                 canonicalRoomJid = canonicalJid,
                                 xmppMessages = xmppMessages.toList(),
                                 updateRoomLastMessage = false
@@ -4035,12 +5000,13 @@ class XmppRepository(
                             xmppMessages.clear()
                         }
                     } catch (e: Exception) {
-                        Log.w("XmppRepository", "Error parsing older MAM message: ${e.message}", e)
+                        Log.w("XmppRepository", "[$acct] Error parsing older MAM message: ${e.message}", e)
                     }
                 }
 
                 if (xmppMessages.isNotEmpty()) {
                     countAdded += deduplicateAndInsertMamMessages(
+                        accountJid = acct,
                         canonicalRoomJid = canonicalJid,
                         xmppMessages = xmppMessages,
                         updateRoomLastMessage = false
@@ -4052,6 +5018,7 @@ class XmppRepository(
                     try {
                         withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                             val partialAdded = deduplicateAndInsertMamMessages(
+                                accountJid = acct,
                                 canonicalRoomJid = canonicalJid,
                                 xmppMessages = xmppMessages,
                                 updateRoomLastMessage = false
@@ -4059,7 +5026,7 @@ class XmppRepository(
                             if (countAdded == 0) countAdded = partialAdded
                         }
                     } catch (e: Exception) {
-                        Log.w("XmppRepository", "Error saving accumulated older MAM messages in finally (loadOlderMamHistory): ${e.message}")
+                        Log.w("XmppRepository", "[$acct] Error saving accumulated older MAM messages in finally: ${e.message}")
                     }
                 }
             }
@@ -4067,58 +5034,97 @@ class XmppRepository(
         return countAdded
     }
 
-    fun getRoomConfig(roomJid: String): Flow<RoomConfigEntity?> {
-        return database.roomConfigDao().getRoomConfig(roomJid)
-    }
-
-    suspend fun getRoomConfigSync(roomJid: String): RoomConfigEntity? {
-        return database.roomConfigDao().getRoomConfigSync(roomJid)
-    }
-
-    suspend fun saveRoomConfig(config: RoomConfigEntity) {
-        database.roomConfigDao().insertOrUpdateConfig(config)
-        database.roomDao().updateAutoJoin(config.roomJid, config.isAutoJoin)
-        if (config.password != null) {
-            database.roomDao().updatePassword(config.roomJid, config.password)
+    fun getRoomConfig(roomJid: String, accountJid: String? = null): Flow<RoomConfigEntity?> {
+        val cleanAcct = normalizeBareJid(accountJid).ifBlank {
+            activeSelectedRoomPair?.takeIf { it.second.equals(roomJid.trim(), ignoreCase = true) }?.first.orEmpty()
+        }
+        return if (cleanAcct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigForAccount(cleanAcct, roomJid)
+        } else {
+            database.roomConfigDao().getRoomConfig(roomJid)
         }
     }
 
-    suspend fun toggleSaveRoom(roomJid: String) {
-        val room = database.roomDao().getRoomByJid(roomJid)
+    suspend fun getRoomConfigSync(roomJid: String, accountJid: String? = null): RoomConfigEntity? {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        return if (acct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+        } else {
+            database.roomConfigDao().getRoomConfigSync(roomJid)
+        }
+    }
+
+    suspend fun saveRoomConfig(config: RoomConfigEntity) {
+        val acct = normalizeBareJid(config.accountJid).ifBlank { resolveAccountForRoom(config.roomJid) }
+        val scopedConfig = if (config.accountJid != acct && acct.isNotBlank()) config.copy(accountJid = acct) else config
+        database.roomConfigDao().insertOrUpdateConfig(scopedConfig)
+        if (acct.isNotBlank()) {
+            database.roomDao().updateAutoJoinForAccount(acct, scopedConfig.roomJid, scopedConfig.isAutoJoin)
+            if (scopedConfig.password != null) {
+                database.roomDao().updatePasswordForAccount(acct, scopedConfig.roomJid, scopedConfig.password)
+            }
+        } else {
+            database.roomDao().updateAutoJoin(scopedConfig.roomJid, scopedConfig.isAutoJoin)
+            if (scopedConfig.password != null) {
+                database.roomDao().updatePassword(scopedConfig.roomJid, scopedConfig.password)
+            }
+        }
+    }
+
+    suspend fun toggleSaveRoom(roomJid: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        val room = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, roomJid)
+        } else {
+            database.roomDao().getRoomByJid(roomJid)
+        }
         val isCurrentlyBookmarked = room?.isBookmarked ?: false
         val newBookmarkState = !isCurrentlyBookmarked
 
         if (room != null) {
-            database.roomDao().updateBookmark(roomJid, newBookmarkState)
+            if (acct.isNotBlank()) {
+                database.roomDao().updateBookmarkForAccount(acct, roomJid, newBookmarkState)
+            } else {
+                database.roomDao().updateBookmark(roomJid, newBookmarkState)
+            }
         }
 
-        val config = database.roomConfigDao().getRoomConfigSync(roomJid)
+        val config = if (acct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+        } else {
+            database.roomConfigDao().getRoomConfigSync(roomJid)
+        }
         if (config != null) {
-            database.roomConfigDao().updateBookmark(roomJid, newBookmarkState)
+            if (acct.isNotBlank()) {
+                database.roomConfigDao().updateBookmarkForAccount(acct, roomJid, newBookmarkState)
+            } else {
+                database.roomConfigDao().updateBookmark(roomJid, newBookmarkState)
+            }
         } else {
             val newConfig = RoomConfigEntity(
                 roomJid = roomJid,
                 roomName = room?.name ?: roomJid.substringBefore("@"),
-                nickname = room?.myNickname ?: currentAccount.value.nickname,
-                isBookmarked = newBookmarkState
+                nickname = room?.myNickname ?: session.accountModel.nickname,
+                isBookmarked = newBookmarkState,
+                accountJid = acct
             )
             database.roomConfigDao().insertOrUpdateConfig(newConfig)
         }
 
-        // Sync with server (XEP-0048 Bookmarks)
-        if (smackConnectionManager.isConnected()) {
+        if (session.smackConnectionManager.isConnected()) {
             if (newBookmarkState) {
                 val autoJoin = config?.isAutoJoin ?: room?.isAutoJoin ?: true
                 val pass = config?.password ?: room?.password
-                smackMucManager.saveBookmark(
+                session.smackMucManager.saveBookmark(
                     roomJid = roomJid,
                     name = room?.name ?: roomJid.substringBefore("@"),
-                    nickname = room?.myNickname ?: currentAccount.value.nickname,
+                    nickname = room?.myNickname ?: session.accountModel.nickname,
                     password = pass,
                     autoJoin = autoJoin
                 )
             } else {
-                smackMucManager.removeBookmark(roomJid)
+                session.smackMucManager.removeBookmark(roomJid)
             }
         }
     }
@@ -4128,13 +5134,21 @@ class XmppRepository(
         roomName: String,
         nickname: String,
         topic: String = "",
-        password: String? = null
+        password: String? = null,
+        accountJid: String? = null
     ) {
         val cleanJid = roomJid.trim()
+        val acct = resolveAccountForRoom(cleanJid, accountJid)
+        val session = resolveSession(acct, cleanJid)
         val name = if (roomName.isNotBlank()) roomName.trim() else "# " + cleanJid.substringBefore("@")
-        val nick = if (nickname.isNotBlank()) nickname.trim() else currentAccount.value.nickname.ifBlank { "User" }
+        val nick = if (nickname.isNotBlank()) nickname.trim() else session.accountModel.nickname.ifBlank { "User" }
+        val isGroup = isMucJid(cleanJid, acct)
 
-        val existingConfig = database.roomConfigDao().getRoomConfigSync(cleanJid)
+        val existingConfig = if (acct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigSyncForAccount(acct, cleanJid)
+        } else {
+            database.roomConfigDao().getRoomConfigSync(cleanJid)
+        }
         val config = (existingConfig ?: RoomConfigEntity(
             roomJid = cleanJid,
             roomName = name,
@@ -4143,19 +5157,24 @@ class XmppRepository(
             subject = topic,
             isBookmarked = true,
             isAutoJoin = true,
-            isGroupChat = isMucJid(cleanJid)
+            isGroupChat = isGroup,
+            accountJid = acct
         )).copy(
             roomName = name,
             nickname = nick,
             password = password ?: existingConfig?.password,
             subject = if (topic.isNotBlank()) topic else (existingConfig?.subject ?: ""),
             isBookmarked = true,
-            isAutoJoin = true // Ensure it autojoins if saved manually
+            isAutoJoin = true
         )
         database.roomConfigDao().insertOrUpdateConfig(config)
-        smackAvatarManager.getAvatar(cleanJid)
+        session.smackAvatarManager.getAvatar(cleanJid)
 
-        val existingRoom = database.roomDao().getRoomByJid(cleanJid)
+        val existingRoom = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, cleanJid)
+        } else {
+            database.roomDao().getRoomByJid(cleanJid)
+        }
         if (existingRoom != null) {
             database.roomDao().insertOrUpdateRoom(
                 existingRoom.copy(
@@ -4183,14 +5202,14 @@ class XmppRepository(
                 colorHex = randomColorForRoom(cleanJid),
                 password = password,
                 isAutoJoin = true,
-                isGroupChat = isMucJid(cleanJid)
+                isGroupChat = isGroup,
+                accountJid = acct
             )
             database.roomDao().insertOrUpdateRoom(newRoom)
         }
 
-        // Sync MUC room bookmark with server only for actual MUC rooms (never for 1-on-1 contacts)
-        if (isMucJid(cleanJid) && smackConnectionManager.isConnected()) {
-            smackMucManager.saveBookmark(
+        if (isGroup && session.smackConnectionManager.isConnected()) {
+            session.smackMucManager.saveBookmark(
                 roomJid = cleanJid,
                 name = name,
                 nickname = nick,
@@ -4203,14 +5222,21 @@ class XmppRepository(
     suspend fun ensureDirectChatRoom(
         contactJid: String,
         displayName: String,
-        myNickname: String
+        myNickname: String,
+        accountJid: String? = null
     ) = withContext(Dispatchers.IO) {
         val cleanJid = contactJid.substringBefore("/").trim()
         if (cleanJid.isBlank()) return@withContext
+        val acct = resolveAccountForRoom(cleanJid, accountJid)
+        val session = resolveSession(acct, cleanJid)
         val name = displayName.trim().ifBlank { cleanJid.substringBefore("@") }
-        val nick = myNickname.trim().ifBlank { currentAccount.value.nickname.ifBlank { "User" } }
+        val nick = myNickname.trim().ifBlank { session.accountModel.nickname.ifBlank { "User" } }
 
-        val existingRoom = database.roomDao().getRoomByJid(cleanJid)
+        val existingRoom = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, cleanJid)
+        } else {
+            database.roomDao().getRoomByJid(cleanJid)
+        }
         if (existingRoom != null) {
             if (existingRoom.name != name && name.isNotBlank()) {
                 database.roomDao().insertOrUpdateRoom(existingRoom.copy(name = name, myNickname = nick))
@@ -4231,35 +5257,57 @@ class XmppRepository(
                 myAffiliation = OccupantAffiliation.MEMBER,
                 colorHex = randomColorForRoom(cleanJid),
                 isAutoJoin = false,
-                isGroupChat = false
+                isGroupChat = false,
+                accountJid = acct
             )
             database.roomDao().insertOrUpdateRoom(newRoom)
         }
     }
 
-    suspend fun removeSavedRoom(roomJid: String) {
-        database.roomDao().updateBookmark(roomJid, false)
-        database.roomConfigDao().updateBookmark(roomJid, false)
-        
-        if (smackConnectionManager.isConnected()) {
-            smackMucManager.removeBookmark(roomJid)
+    suspend fun removeSavedRoom(roomJid: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        if (acct.isNotBlank()) {
+            database.roomDao().updateBookmarkForAccount(acct, roomJid, false)
+            database.roomConfigDao().updateBookmarkForAccount(acct, roomJid, false)
+        } else {
+            database.roomDao().updateBookmark(roomJid, false)
+            database.roomConfigDao().updateBookmark(roomJid, false)
+        }
+
+        if (session.smackConnectionManager.isConnected()) {
+            session.smackMucManager.removeBookmark(roomJid)
         }
     }
 
-    suspend fun updateRoomAutoJoin(roomJid: String, isAutoJoin: Boolean) {
-        database.roomConfigDao().updateAutoJoin(roomJid, isAutoJoin)
-        database.roomDao().updateAutoJoin(roomJid, isAutoJoin)
+    suspend fun updateRoomAutoJoin(roomJid: String, isAutoJoin: Boolean, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        if (acct.isNotBlank()) {
+            database.roomConfigDao().updateAutoJoinForAccount(acct, roomJid, isAutoJoin)
+            database.roomDao().updateAutoJoinForAccount(acct, roomJid, isAutoJoin)
+        } else {
+            database.roomConfigDao().updateAutoJoin(roomJid, isAutoJoin)
+            database.roomDao().updateAutoJoin(roomJid, isAutoJoin)
+        }
 
-        // Sync autojoin flag to server bookmark (XEP-0048) if room is bookmarked
-        if (smackConnectionManager.isConnected()) {
-            val cfg = database.roomConfigDao().getRoomConfigSync(roomJid)
-            val room = database.roomDao().getRoomByJid(roomJid)
+        if (session.smackConnectionManager.isConnected()) {
+            val cfg = if (acct.isNotBlank()) {
+                database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+            } else {
+                database.roomConfigDao().getRoomConfigSync(roomJid)
+            }
+            val room = if (acct.isNotBlank()) {
+                database.roomDao().getRoomByJidForAccount(acct, roomJid)
+            } else {
+                database.roomDao().getRoomByJid(roomJid)
+            }
             val isBookmarked = cfg?.isBookmarked ?: room?.isBookmarked ?: false
             if (isBookmarked) {
-                smackMucManager.saveBookmark(
+                session.smackMucManager.saveBookmark(
                     roomJid = roomJid,
                     name = cfg?.roomName ?: room?.name ?: roomJid.substringBefore("@"),
-                    nickname = cfg?.nickname ?: room?.myNickname ?: currentAccount.value.nickname,
+                    nickname = cfg?.nickname ?: room?.myNickname ?: session.accountModel.nickname,
                     password = cfg?.password ?: room?.password,
                     autoJoin = isAutoJoin
                 )
@@ -4267,9 +5315,15 @@ class XmppRepository(
         }
     }
 
-    suspend fun updateRoomPassword(roomJid: String, password: String?) {
-        database.roomConfigDao().updatePassword(roomJid, password)
-        database.roomDao().updatePassword(roomJid, password)
+    suspend fun updateRoomPassword(roomJid: String, password: String?, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        if (acct.isNotBlank()) {
+            database.roomConfigDao().updatePasswordForAccount(acct, roomJid, password)
+            database.roomDao().updatePasswordForAccount(acct, roomJid, password)
+        } else {
+            database.roomConfigDao().updatePassword(roomJid, password)
+            database.roomDao().updatePassword(roomJid, password)
+        }
     }
 
     suspend fun configureRoom(
@@ -4286,9 +5340,12 @@ class XmppRepository(
         maxUsers: Int? = null,
         enableLogging: Boolean = true,
         allowInvites: Boolean = true,
-        whois: String? = null
+        whois: String? = null,
+        accountJid: String? = null
     ): Result<Unit> {
-        val result = smackMucManager.configureRoom(
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        val result = session.smackMucManager.configureRoom(
             roomJid = roomJid,
             roomName = roomName,
             description = description,
@@ -4305,7 +5362,11 @@ class XmppRepository(
             whois = whois
         )
         if (result.isSuccess) {
-            val existing = database.roomDao().getRoomByJid(roomJid)
+            val existing = if (acct.isNotBlank()) {
+                database.roomDao().getRoomByJidForAccount(acct, roomJid)
+            } else {
+                database.roomDao().getRoomByJid(roomJid)
+            }
             if (existing != null) {
                 database.roomDao().insertOrUpdateRoom(
                     existing.copy(
@@ -4318,98 +5379,186 @@ class XmppRepository(
         return result
     }
 
-    suspend fun getRoomInfo(roomJid: String): Result<org.jivesoftware.smackx.muc.RoomInfo> {
-        return smackMucManager.getRoomInfo(roomJid)
+    suspend fun getRoomInfo(roomJid: String, accountJid: String? = null): Result<org.jivesoftware.smackx.muc.RoomInfo> {
+        return resolveSession(accountJid, roomJid).smackMucManager.getRoomInfo(roomJid)
     }
 
-    suspend fun updateRoomNickname(roomJid: String, nickname: String): Result<Unit> {
-        database.roomConfigDao().updateNickname(roomJid, nickname)
-        database.roomDao().updateNickname(roomJid, nickname)
-        
-        return if (smackConnectionManager.isConnected() && smackMucManager.isRoomJoined(roomJid)) {
-            smackMucManager.changeNickname(roomJid, nickname)
+    suspend fun updateRoomNickname(roomJid: String, nickname: String, accountJid: String? = null): Result<Unit> {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        if (acct.isNotBlank()) {
+            database.roomConfigDao().updateNicknameForAccount(acct, roomJid, nickname)
+            database.roomDao().updateNicknameForAccount(acct, roomJid, nickname)
+        } else {
+            database.roomConfigDao().updateNickname(roomJid, nickname)
+            database.roomDao().updateNickname(roomJid, nickname)
+        }
+
+        return if (session.smackConnectionManager.isConnected() && session.smackMucManager.isRoomJoined(roomJid)) {
+            session.smackMucManager.changeNickname(roomJid, nickname)
         } else {
             Result.success(Unit)
         }
     }
 
-    suspend fun updateRoomThemeAndWallpaper(roomJid: String, bubbleTheme: String, wallpaperStyle: String) {
-        database.roomConfigDao().updateThemeAndWallpaper(roomJid, bubbleTheme, wallpaperStyle)
-        database.roomDao().updateThemeAndWallpaper(roomJid, bubbleTheme, wallpaperStyle)
+    suspend fun updateRoomThemeAndWallpaper(roomJid: String, bubbleTheme: String, wallpaperStyle: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        if (acct.isNotBlank()) {
+            database.roomConfigDao().updateThemeAndWallpaperForAccount(acct, roomJid, bubbleTheme, wallpaperStyle)
+            database.roomDao().updateThemeAndWallpaperForAccount(acct, roomJid, bubbleTheme, wallpaperStyle)
+        } else {
+            database.roomConfigDao().updateThemeAndWallpaper(roomJid, bubbleTheme, wallpaperStyle)
+            database.roomDao().updateThemeAndWallpaper(roomJid, bubbleTheme, wallpaperStyle)
+        }
     }
 
-    suspend fun updateRoomColor(roomJid: String, colorHex: String) {
-        database.roomConfigDao().updateColor(roomJid, colorHex)
-        database.roomDao().updateColor(roomJid, colorHex)
+    suspend fun updateRoomColor(roomJid: String, colorHex: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        if (acct.isNotBlank()) {
+            database.roomConfigDao().updateColorForAccount(acct, roomJid, colorHex)
+            database.roomDao().updateColorForAccount(acct, roomJid, colorHex)
+        } else {
+            database.roomConfigDao().updateColor(roomJid, colorHex)
+            database.roomDao().updateColor(roomJid, colorHex)
+        }
     }
 
-    suspend fun updateBookmarkRoomNameAndNick(roomJid: String, newName: String, newNick: String) {
+    suspend fun updateBookmarkRoomNameAndNick(roomJid: String, newName: String, newNick: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
         val cleanName = newName.trim()
         val cleanNick = newNick.trim()
         if (cleanName.isNotBlank()) {
-            database.roomDao().updateRoomName(roomJid, cleanName)
-            val cfg = database.roomConfigDao().getRoomConfigSync(roomJid)
-            if (cfg != null) {
-                database.roomConfigDao().insertOrUpdateConfig(cfg.copy(roomName = cleanName))
+            if (acct.isNotBlank()) {
+                database.roomDao().updateRoomNameForAccount(acct, roomJid, cleanName)
+                val cfg = database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+                if (cfg != null) {
+                    database.roomConfigDao().insertOrUpdateConfig(cfg.copy(roomName = cleanName))
+                }
+            } else {
+                database.roomDao().updateRoomName(roomJid, cleanName)
+                val cfg = database.roomConfigDao().getRoomConfigSync(roomJid)
+                if (cfg != null) {
+                    database.roomConfigDao().insertOrUpdateConfig(cfg.copy(roomName = cleanName))
+                }
             }
         }
         if (cleanNick.isNotBlank()) {
-            updateRoomNickname(roomJid, cleanNick)
+            updateRoomNickname(roomJid, cleanNick, acct)
         }
-        if (smackConnectionManager.isConnected()) {
-            val room = database.roomDao().getRoomByJid(roomJid)
-            val cfg = database.roomConfigDao().getRoomConfigSync(roomJid)
-            smackMucManager.saveBookmark(
+        if (session.smackConnectionManager.isConnected()) {
+            val room = if (acct.isNotBlank()) {
+                database.roomDao().getRoomByJidForAccount(acct, roomJid)
+            } else {
+                database.roomDao().getRoomByJid(roomJid)
+            }
+            val cfg = if (acct.isNotBlank()) {
+                database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+            } else {
+                database.roomConfigDao().getRoomConfigSync(roomJid)
+            }
+            session.smackMucManager.saveBookmark(
                 roomJid = roomJid,
                 name = cleanName.ifBlank { room?.name ?: roomJid.substringBefore("@") },
-                nickname = cleanNick.ifBlank { cfg?.nickname ?: room?.myNickname ?: currentAccount.value.nickname },
+                nickname = cleanNick.ifBlank { cfg?.nickname ?: room?.myNickname ?: session.accountModel.nickname },
                 password = cfg?.password ?: room?.password,
                 autoJoin = room?.isAutoJoin ?: cfg?.isAutoJoin ?: false
             )
         }
     }
 
-    suspend fun getRoomEntity(roomJid: String): com.ndregil.inchat.data.local.entity.RoomEntity? = database.roomDao().getRoomByJid(roomJid)
+    suspend fun getRoomEntity(roomJid: String, accountJid: String? = null): com.ndregil.inchat.data.local.entity.RoomEntity? {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        return if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, roomJid)
+        } else {
+            database.roomDao().getRoomByJid(roomJid)
+        }
+    }
 
-    suspend fun clearRoomChatHistory(roomJid: String) {
-        database.messageDao().clearRoomMessages(roomJid)
-        val room = database.roomDao().getRoomByJid(roomJid)
-        if (room != null) {
-            if (!room.isGroupChat && !room.isBookmarked) {
-                database.roomDao().deleteRoom(roomJid)
-            } else {
-                database.roomDao().updateLastMessage(roomJid, "", 0L, 0)
-                database.roomDao().resetUnreadCount(roomJid)
+    suspend fun clearRoomChatHistory(roomJid: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        if (acct.isNotBlank()) {
+            database.messageDao().clearRoomMessagesForAccount(acct, roomJid)
+            val room = database.roomDao().getRoomByJidForAccount(acct, roomJid)
+            if (room != null) {
+                if (!room.isGroupChat && !room.isBookmarked) {
+                    database.roomDao().deleteRoomForAccount(acct, roomJid)
+                } else {
+                    database.roomDao().updateLastMessageForAccount(acct, roomJid, "", 0L, 0)
+                    database.roomDao().resetUnreadCountForAccount(acct, roomJid)
+                }
+            }
+        } else {
+            database.messageDao().clearRoomMessages(roomJid)
+            val room = database.roomDao().getRoomByJid(roomJid)
+            if (room != null) {
+                if (!room.isGroupChat && !room.isBookmarked) {
+                    database.roomDao().deleteRoom(roomJid)
+                } else {
+                    database.roomDao().updateLastMessage(roomJid, "", 0L, 0)
+                    database.roomDao().resetUnreadCount(roomJid)
+                }
             }
         }
     }
 
-    suspend fun closeConversation(roomJid: String) {
-        val room = database.roomDao().getRoomByJid(roomJid)
-        if (room != null) {
-            if (!room.isGroupChat && !room.isBookmarked) {
-                database.roomDao().deleteRoom(roomJid)
-            } else {
-                database.roomDao().updateLastMessage(roomJid, "", 0L, 0)
-                database.roomDao().resetUnreadCount(roomJid)
+    suspend fun closeConversation(roomJid: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        if (acct.isNotBlank()) {
+            val room = database.roomDao().getRoomByJidForAccount(acct, roomJid)
+            if (room != null) {
+                if (!room.isGroupChat && !room.isBookmarked) {
+                    database.roomDao().deleteRoomForAccount(acct, roomJid)
+                } else {
+                    database.roomDao().updateLastMessageForAccount(acct, roomJid, "", 0L, 0)
+                    database.roomDao().resetUnreadCountForAccount(acct, roomJid)
+                }
+            }
+        } else {
+            val room = database.roomDao().getRoomByJid(roomJid)
+            if (room != null) {
+                if (!room.isGroupChat && !room.isBookmarked) {
+                    database.roomDao().deleteRoom(roomJid)
+                } else {
+                    database.roomDao().updateLastMessage(roomJid, "", 0L, 0)
+                    database.roomDao().resetUnreadCount(roomJid)
+                }
             }
         }
     }
 
-    fun searchRoomChatHistory(roomJid: String, query: String): Flow<List<XmppMessage>> {
-        return database.messageDao().searchMessages(roomJid, query).map { list ->
+    fun searchRoomChatHistory(roomJid: String, query: String, accountJid: String? = null): Flow<List<XmppMessage>> {
+        val cleanAcct = normalizeBareJid(accountJid).ifBlank {
+            activeSelectedRoomPair?.takeIf { it.second.equals(roomJid.trim(), ignoreCase = true) }?.first.orEmpty()
+        }
+        val flow = if (cleanAcct.isNotBlank()) {
+            database.messageDao().searchMessagesForAccount(cleanAcct, roomJid, query)
+        } else {
+            database.messageDao().searchMessages(roomJid, query)
+        }
+        return flow.map { list ->
             list.map { it.toModel() }
         }
     }
 
-    suspend fun updateMessageDeliveryStatus(messageId: String, status: DeliveryStatus) {
-        database.messageDao().updateMessageStatus(messageId, status)
+    suspend fun updateMessageDeliveryStatus(messageId: String, status: DeliveryStatus, accountJid: String? = null) {
+        val cleanAcct = normalizeBareJid(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            database.messageDao().updateMessageStatusForAccount(cleanAcct, messageId, status)
+        } else {
+            database.messageDao().updateMessageStatus(messageId, status)
+        }
     }
 
-
-    suspend fun deleteMessageById(id: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteMessageById(id: String, accountJid: String? = null) = withContext(Dispatchers.IO) {
         try {
-            database.messageDao().deleteMessage(id)
+            val cleanAcct = normalizeBareJid(accountJid)
+            if (cleanAcct.isNotBlank()) {
+                database.messageDao().deleteMessageForAccount(cleanAcct, id)
+            } else {
+                database.messageDao().deleteMessage(id)
+            }
         } catch (e: Exception) {
             Log.w("XmppRepository", "Failed to delete message $id: ${e.message}")
         }
@@ -4423,15 +5572,21 @@ class XmppRepository(
         replyToSender: String? = null,
         replyToText: String? = null,
         allowPlaintextOnce: Boolean = false,
-        replyToTargetJid: String? = null
+        replyToTargetJid: String? = null,
+        accountJid: String? = null
     ): SendMessageOutcome = withContext(Dispatchers.IO) {
         val rawCleanJid = roomJid.trim()
         if (rawCleanJid.isBlank() || text.isBlank()) return@withContext SendMessageOutcome.Failed("Pesan kosong.", null)
-        val cleanJid = database.roomDao().getRoomByJid(rawCleanJid)?.jid ?: rawCleanJid
+        val acct = resolveAccountForRoom(rawCleanJid, accountJid)
+        val session = resolveSession(acct, rawCleanJid)
+        val cleanJid = (if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, rawCleanJid)
+        } else {
+            database.roomDao().getRoomByJid(rawCleanJid)
+        })?.jid ?: rawCleanJid
 
-        val myJid = currentAccount.value.jid
-        val isGroup = isMucJid(cleanJid)
-        // Catatan OMEMO: chat 1-on-1 selalu beroperasi pada bare JID (tanpa /resource)
+        val myJid = session.accountModel.jid.ifBlank { acct }
+        val isGroup = isMucJid(cleanJid, acct)
         val bareTargetJid = if (!isGroup) omemoEncryptionManager.toBareJid(cleanJid) else cleanJid
         val urls = com.ndregil.inchat.util.MediaUrlUtils.extractUrls(text)
         val standaloneImageUrl = urls.firstOrNull { com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(it) }
@@ -4440,16 +5595,15 @@ class XmppRepository(
         val timestamp = System.currentTimeMillis()
         val isImage = standaloneImageUrl != null
 
-        val isOmemoActive = !isGroup && !allowPlaintextOnce && omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid)
+        val isOmemoActive = !isGroup && !allowPlaintextOnce && omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid, acct)
 
-        // 1. Simpan ke Room terlebih dahulu dengan isEncrypted = false (hanya diubah true bila stanza OMEMO benar-benar terkirim)
         val initialMsg = XmppMessage(
             id = stanzaId,
             roomJid = cleanJid,
             senderJid = myJid,
             senderNickname = myNickname,
             avatarKey = myJid,
-            senderClientCaps = buildOwnClientCaps(),
+            senderClientCaps = buildOwnClientCaps(acct),
             body = text,
             timestamp = timestamp,
             isMine = true,
@@ -4470,16 +5624,25 @@ class XmppRepository(
             },
             fileName = if (isStandaloneUrl) "Lampiran" else null,
             isEncrypted = false,
-            stanzaId = stanzaId
+            stanzaId = stanzaId,
+            accountJid = acct
         )
 
-        incomingMessageMutex.withLock {
+        session.incomingMessageMutex.withLock {
             try {
-                database.messageDao().insertMessage(initialMsg.toEntity())
-                val existing = database.roomDao().getRoomByJid(cleanJid)
+                database.messageDao().insertMessage(initialMsg.toEntity(acct))
+                val existing = if (acct.isNotBlank()) {
+                    database.roomDao().getRoomByJidForAccount(acct, cleanJid)
+                } else {
+                    database.roomDao().getRoomByJid(cleanJid)
+                }
                 val previewText = if (isImage && isStandaloneUrl) "[Gambar] $text" else text
                 if (existing != null) {
-                    database.roomDao().updateLastMessage(cleanJid, previewText, timestamp, 0)
+                    if (acct.isNotBlank()) {
+                        database.roomDao().updateLastMessageForAccount(acct, cleanJid, previewText, timestamp, 0)
+                    } else {
+                        database.roomDao().updateLastMessage(cleanJid, previewText, timestamp, 0)
+                    }
                 } else {
                     val newRoom = RoomEntity(
                         jid = cleanJid,
@@ -4496,16 +5659,16 @@ class XmppRepository(
                         myAffiliation = OccupantAffiliation.MEMBER,
                         colorHex = randomColorForRoom(cleanJid),
                         isAutoJoin = isGroup,
-                        isGroupChat = isGroup
+                        isGroupChat = isGroup,
+                        accountJid = acct
                     )
                     database.roomDao().insertOrUpdateRoom(newRoom)
                 }
             } catch (e: Exception) {
-                Log.e("XmppRepository", "Failed optimistic local insert for $cleanJid: ${e.message}")
+                Log.e("XmppRepository", "[$acct] Failed optimistic local insert for $cleanJid: ${e.message}")
             }
         }
 
-        // 2. Check if outgoing translation is enabled (works independently without incoming/scope limits)
         var textToSend = text
         var targetLangCode: String? = null
         try {
@@ -4516,81 +5679,100 @@ class XmppRepository(
                     targetLangCode = prefs.targetLanguageCode,
                     skipHeuristics = true
                 )
-                translationAttempted[stanzaId] = prefs.targetLanguageCode
+                translationAttempted["${acct}|$stanzaId"] = prefs.targetLanguageCode
                 if (!translated.isNullOrBlank()) {
                     textToSend = translated
                     targetLangCode = prefs.targetLanguageCode
                 }
             }
         } catch (e: Exception) {
-            Log.w("XmppRepository", "Failed to translate outgoing message: ${e.message}")
+            Log.w("XmppRepository", "[$acct] Failed to translate outgoing message: ${e.message}")
         }
 
-        // Persist translatedBody BEFORE sending so fast MUC echoes match translatedBody immediately
         if (textToSend != text && targetLangCode != null) {
             try {
-                database.messageDao().updateMessageTranslation(stanzaId, textToSend, targetLangCode)
+                if (acct.isNotBlank()) {
+                    database.messageDao().updateMessageTranslationForAccount(acct, stanzaId, textToSend, targetLangCode)
+                } else {
+                    database.messageDao().updateMessageTranslation(stanzaId, textToSend, targetLangCode)
+                }
             } catch (e: Exception) {
-                Log.w("XmppRepository", "Failed to pre-update outgoing translation: ${e.message}")
+                Log.w("XmppRepository", "[$acct] Failed to pre-update outgoing translation: ${e.message}")
             }
         }
 
         val isUrlFinal = textToSend.trim().startsWith("http")
 
-        // 3. Jalur ketat OMEMO 1-on-1: bila saklar OMEMO aktif, DILARANG keras fallback ke plaintext dalam kondisi apa pun!
         if (isOmemoActive && !isGroup) {
-            val connection = if (smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-                smackConnectionManager.getRawConnection()
+            val connection = if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+                session.smackConnectionManager.getRawConnection()
             } else null
 
             if (connection == null) {
                 val reason = "Koneksi XMPP terputus. Pesan OMEMO tidak dikirim dalam teks biasa."
-                database.messageDao().updateMessageFailure(
-                    stanzaId,
-                    DeliveryStatus.FAILED,
-                    false,
-                    "$text\n⚠️ Gagal OMEMO: $reason"
-                )
-                database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
-                checkAndReconnectIfNeeded()
+                if (acct.isNotBlank()) {
+                    database.messageDao().updateMessageFailureForAccount(
+                        acct, stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                    )
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                } else {
+                    database.messageDao().updateMessageFailure(
+                        stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                    )
+                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                }
+                checkAndReconnectIfNeeded(targetAccountJid = acct)
                 return@withContext SendMessageOutcome.Failed(reason, stanzaId)
             }
 
             val encRes = omemoEncryptionManager.encryptDirectMessage(
                 targetBareJidStr = bareTargetJid,
                 plaintext = textToSend,
-                stanzaId = stanzaId
+                stanzaId = stanzaId,
+                accountJid = acct
             )
 
             if (encRes.isSuccess) {
                 return@withContext try {
                     connection.sendStanza(encRes.getOrNull()!!)
-                    database.messageDao().updateMessageStatusAndEncrypted(stanzaId, DeliveryStatus.SENT, true)
-                    Log.i("XmppRepository", "Sent 1-on-1 OMEMO encrypted stanza to $bareTargetJid (id=$stanzaId)")
+                    if (acct.isNotBlank()) {
+                        database.messageDao().updateMessageStatusAndEncryptedForAccount(acct, stanzaId, DeliveryStatus.SENT, true)
+                    } else {
+                        database.messageDao().updateMessageStatusAndEncrypted(stanzaId, DeliveryStatus.SENT, true)
+                    }
+                    Log.i("XmppRepository", "[$acct] Sent 1-on-1 OMEMO encrypted stanza to $bareTargetJid (id=$stanzaId)")
                     SendMessageOutcome.Sent
                 } catch (e: Exception) {
                     val reason = "Gagal mengirim stanza OMEMO: ${e.message ?: "kesalahan jaringan"}"
-                    Log.e("XmppRepository", "Failed sending OMEMO stanza to $bareTargetJid: $reason", e)
-                    database.messageDao().updateMessageFailure(
-                        stanzaId,
-                        DeliveryStatus.FAILED,
-                        false,
-                        "$text\n⚠️ Gagal OMEMO: $reason"
-                    )
-                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                    Log.e("XmppRepository", "[$acct] Failed sending OMEMO stanza to $bareTargetJid: $reason", e)
+                    if (acct.isNotBlank()) {
+                        database.messageDao().updateMessageFailureForAccount(
+                            acct, stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                        )
+                        database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                    } else {
+                        database.messageDao().updateMessageFailure(
+                            stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                        )
+                        database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                    }
                     SendMessageOutcome.Failed(reason, stanzaId)
                 }
             } else {
                 val ex = encRes.exceptionOrNull()
                 val reason = omemoEncryptionManager.resolveExceptionMessage(ex)
-                Log.w("XmppRepository", "OMEMO encryption blocked/failed for $bareTargetJid (NO plaintext fallback): $reason")
-                database.messageDao().updateMessageFailure(
-                    stanzaId,
-                    DeliveryStatus.FAILED,
-                    false,
-                    "$text\n⚠️ Gagal OMEMO: $reason"
-                )
-                database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                Log.w("XmppRepository", "[$acct] OMEMO encryption blocked/failed for $bareTargetJid (NO plaintext fallback): $reason")
+                if (acct.isNotBlank()) {
+                    database.messageDao().updateMessageFailureForAccount(
+                        acct, stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                    )
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                } else {
+                    database.messageDao().updateMessageFailure(
+                        stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                    )
+                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                }
                 return@withContext when (ex) {
                     is OmemoUnsupportedContactException -> SendMessageOutcome.OmemoUnsupported(reason, stanzaId)
                     is OmemoUndecidedDevicesException -> SendMessageOutcome.OmemoUndecidedDevices(
@@ -4613,9 +5795,8 @@ class XmppRepository(
             useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
         )
 
-        // 4. Send via Smack MUC if joined room
-        if (!isSentSuccessfully && smackConnectionManager.isConnected() && smackMucManager.isRoomJoined(cleanJid)) {
-            val sendRes = smackMucManager.sendMessage(
+        if (!isSentSuccessfully && session.smackConnectionManager.isConnected() && session.smackMucManager.isRoomJoined(cleanJid)) {
+            val sendRes = session.smackMucManager.sendMessage(
                 roomJid = cleanJid,
                 body = replyWire.wireBody,
                 stanzaId = stanzaId,
@@ -4626,14 +5807,13 @@ class XmppRepository(
             )
             isSentSuccessfully = sendRes.isSuccess
             if (!isSentSuccessfully) {
-                Log.w("XmppRepository", "Failed to send MUC message to $cleanJid: ${sendRes.exceptionOrNull()?.message}")
+                Log.w("XmppRepository", "[$acct] Failed to send MUC message to $cleanJid: ${sendRes.exceptionOrNull()?.message}")
             }
         }
 
-        // 4. Direct 1-on-1 XMPP Chat Stanza (RFC 6121) — hanya bila bukan MUC room, OMEMO tidak aktif, atau pengguna eksplisit memilih kirim tanpa enkripsi untuk pesan ini
-        if (!isSentSuccessfully && !isGroup && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
+        if (!isSentSuccessfully && !isGroup && session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
             try {
-                val conn = smackConnectionManager.getRawConnection()
+                val conn = session.smackConnectionManager.getRawConnection()
                 if (conn != null) {
                     val targetJid = org.jxmpp.jid.impl.JidCreate.from(bareTargetJid)
                     val msgStanza = org.jivesoftware.smack.packet.Message(targetJid, org.jivesoftware.smack.packet.Message.Type.chat).apply {
@@ -4662,24 +5842,31 @@ class XmppRepository(
                     }
                     conn.sendStanza(msgStanza)
                     isSentSuccessfully = true
-                    Log.i("XmppRepository", "Sent 1-on-1 direct XMPP stanza to $bareTargetJid (id=$stanzaId, allowPlaintextOnce=$allowPlaintextOnce)")
+                    Log.i("XmppRepository", "[$acct] Sent 1-on-1 direct XMPP stanza to $bareTargetJid (id=$stanzaId)")
                 }
             } catch (e: Exception) {
-                Log.w("XmppRepository", "Failed to send 1-on-1 direct stanza to $bareTargetJid: ${e.message}")
+                Log.w("XmppRepository", "[$acct] Failed to send 1-on-1 direct stanza to $bareTargetJid: ${e.message}")
             }
         }
 
-        // 5. Update delivery status (only if still SENDING so fast DELIVERED receipt is preserved)
         try {
-            database.messageDao().updateMessageStatusIfSending(
-                stanzaId,
-                if (isSentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED
-            )
+            if (acct.isNotBlank()) {
+                database.messageDao().updateMessageStatusIfSendingForAccount(
+                    acct,
+                    stanzaId,
+                    if (isSentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED
+                )
+            } else {
+                database.messageDao().updateMessageStatusIfSending(
+                    stanzaId,
+                    if (isSentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED
+                )
+            }
             if (!isSentSuccessfully) {
-                checkAndReconnectIfNeeded()
+                checkAndReconnectIfNeeded(targetAccountJid = acct)
             }
         } catch (e: Exception) {
-            Log.e("XmppRepository", "Failed updating status for $stanzaId: ${e.message}")
+            Log.e("XmppRepository", "[$acct] Failed updating status for $stanzaId: ${e.message}")
         }
 
         return@withContext if (isSentSuccessfully) {
@@ -4690,15 +5877,18 @@ class XmppRepository(
     }
 
     suspend fun querySoftwareVersion(targetJid: String): Result<com.ndregil.inchat.data.model.ClientCaps> {
-        return querySoftwareVersion(targetJid, false)
+        return querySoftwareVersion(targetJid, false, null)
     }
 
     suspend fun querySoftwareVersion(
         targetJid: String,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        accountJid: String? = null
     ): Result<com.ndregil.inchat.data.model.ClientCaps> {
         val cleanTarget = targetJid.trim()
-        val primary = smackConnectionManager.querySoftwareVersion(cleanTarget, forceRefresh)
+        val roomOrTargetBare = cleanTarget.substringBefore("/")
+        val session = resolveSession(accountJid, roomOrTargetBare)
+        val primary = session.smackConnectionManager.querySoftwareVersion(cleanTarget, forceRefresh)
 
         val primaryCaps = primary.getOrNull()
         val primaryErr = primary.exceptionOrNull() as? com.ndregil.inchat.data.model.VersionQueryException
@@ -4710,7 +5900,7 @@ class XmppRepository(
         if (shouldTryNonAnonMucAlt) {
             val roomBare = cleanTarget.substringBefore("/")
             val targetNick = cleanTarget.substringAfter("/")
-            val occupants = smackMucManager.getOccupants(roomBare)
+            val occupants = session.smackMucManager.getOccupants(roomBare)
             val matchedOccupant = occupants.firstOrNull { occ ->
                 occ.fullJid.equals(cleanTarget, ignoreCase = true) ||
                     occ.nickname == targetNick
@@ -4723,7 +5913,7 @@ class XmppRepository(
                 !realFullJid.equals(cleanTarget, ignoreCase = true) &&
                 !realFullJid.startsWith("$roomBare/", ignoreCase = true)
             ) {
-                val alt = smackConnectionManager.querySoftwareVersion(realFullJid, forceRefresh)
+                val alt = session.smackConnectionManager.querySoftwareVersion(realFullJid, forceRefresh)
                 val altCaps = alt.getOrNull()
                 if (alt.isSuccess && (primary.isFailure || altCaps?.source == com.ndregil.inchat.data.model.ClientCapsSource.VERSION)) {
                     return alt
@@ -4734,21 +5924,29 @@ class XmppRepository(
         return primary
     }
 
-    suspend fun loadVCard(targetJid: String): org.jivesoftware.smackx.vcardtemp.packet.VCard? {
-        return smackConnectionManager.loadVCard(targetJid)
+    suspend fun loadVCard(targetJid: String, accountJid: String? = null): org.jivesoftware.smackx.vcardtemp.packet.VCard? {
+        return resolveSession(accountJid, targetJid).smackConnectionManager.loadVCard(targetJid)
     }
 
-
-    suspend fun sendWhisper(roomJid: String, targetNickname: String, text: String, myNickname: String) {
-        sendWhisperWithOutcome(roomJid, targetNickname, text, myNickname)
+    suspend fun sendWhisper(
+        roomJid: String,
+        targetNickname: String,
+        text: String,
+        myNickname: String,
+        accountJid: String? = null
+    ) {
+        sendWhisperWithOutcome(roomJid, targetNickname, text, myNickname, accountJid)
     }
 
     suspend fun sendWhisperWithOutcome(
         roomJid: String,
         targetNickname: String,
         text: String,
-        myNickname: String
+        myNickname: String,
+        accountJid: String? = null
     ): SendMessageOutcome {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
         var textToSend = text
         var targetLangCode: String? = null
         try {
@@ -4765,13 +5963,12 @@ class XmppRepository(
                 }
             }
         } catch (e: Exception) {
-            Log.w("XmppRepository", "Failed to translate outgoing whisper: ${e.message}")
+            Log.w("XmppRepository", "[$acct] Failed to translate outgoing whisper: ${e.message}")
         }
 
-        // If Smack MUC is connected and room joined, send whisper via Smack
-        val isSentSuccessfully = if (smackConnectionManager.isConnected() && smackMucManager.isRoomJoined(roomJid)) {
+        val isSentSuccessfully = if (session.smackConnectionManager.isConnected() && session.smackMucManager.isRoomJoined(roomJid)) {
             try {
-                smackMucManager.sendWhisper(roomJid, targetNickname, textToSend).isSuccess
+                session.smackMucManager.sendWhisper(roomJid, targetNickname, textToSend).isSuccess
             } catch (e: Exception) {
                 false
             }
@@ -4779,7 +5976,7 @@ class XmppRepository(
             false
         }
 
-        val myJid = currentAccount.value.jid
+        val myJid = session.accountModel.jid.ifBlank { acct }
         val msgId = "whisper_${java.util.UUID.randomUUID()}"
         val now = System.currentTimeMillis()
         val msg = XmppMessage(
@@ -4794,21 +5991,29 @@ class XmppRepository(
             status = if (isSentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED,
             recipientNickname = targetNickname,
             avatarKey = myJid,
-            senderClientCaps = buildOwnClientCaps(),
+            senderClientCaps = buildOwnClientCaps(acct),
             translatedBody = if (textToSend != text && targetLangCode != null) textToSend else null,
-            translationLanguage = if (textToSend != text && targetLangCode != null) targetLangCode else null
+            translationLanguage = if (textToSend != text && targetLangCode != null) targetLangCode else null,
+            accountJid = acct
         )
-        database.messageDao().insertMessage(msg.toEntity())
+        database.messageDao().insertMessage(msg.toEntity(acct))
 
         try {
-            val existing = database.roomDao().getRoomByJid(roomJid)
+            val existing = if (acct.isNotBlank()) {
+                database.roomDao().getRoomByJidForAccount(acct, roomJid)
+            } else {
+                database.roomDao().getRoomByJid(roomJid)
+            }
             if (existing != null) {
-                database.roomDao().updateLastMessage(
-                    roomJid,
-                    "[Bisikan ke @$targetNickname] $textToSend",
-                    msg.timestamp,
-                    0
-                )
+                if (acct.isNotBlank()) {
+                    database.roomDao().updateLastMessageForAccount(
+                        acct, roomJid, "[Bisikan ke @$targetNickname] $textToSend", msg.timestamp, 0
+                    )
+                } else {
+                    database.roomDao().updateLastMessage(
+                        roomJid, "[Bisikan ke @$targetNickname] $textToSend", msg.timestamp, 0
+                    )
+                }
             } else {
                 val newRoom = RoomEntity(
                     jid = roomJid,
@@ -4825,12 +6030,13 @@ class XmppRepository(
                     myAffiliation = OccupantAffiliation.MEMBER,
                     colorHex = randomColorForRoom(roomJid),
                     isAutoJoin = true,
-                    isGroupChat = true
+                    isGroupChat = true,
+                    accountJid = acct
                 )
                 database.roomDao().insertOrUpdateRoom(newRoom)
             }
         } catch (e: Exception) {
-            Log.e("XmppRepository", "Failed to update room last message for whisper: ${e.message}")
+            Log.e("XmppRepository", "[$acct] Failed to update room last message for whisper: ${e.message}")
         }
 
         return if (isSentSuccessfully) {
@@ -4840,14 +6046,19 @@ class XmppRepository(
         }
     }
 
-    suspend fun updateRoomTopic(roomJid: String, newTopic: String, myNickname: String) {
-        database.roomDao().updateTopic(roomJid, newTopic)
+    suspend fun updateRoomTopic(roomJid: String, newTopic: String, myNickname: String, accountJid: String? = null) {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        if (acct.isNotBlank()) {
+            database.roomDao().updateTopicForAccount(acct, roomJid, newTopic)
+        } else {
+            database.roomDao().updateTopic(roomJid, newTopic)
+        }
 
-        if (smackConnectionManager.isConnected() && smackMucManager.isRoomJoined(roomJid)) {
+        if (session.smackConnectionManager.isConnected() && session.smackMucManager.isRoomJoined(roomJid)) {
             try {
-                smackMucManager.changeSubject(roomJid, newTopic)
-            } catch (e: Exception) {
-                // Handled gracefully
+                session.smackMucManager.changeSubject(roomJid, newTopic)
+            } catch (_: Exception) {
             }
         }
     }
@@ -4864,20 +6075,30 @@ class XmppRepository(
         replyToMessageId: String? = null,
         replyToSender: String? = null,
         replyToText: String? = null,
-        replyToTargetJid: String? = null
+        replyToTargetJid: String? = null,
+        accountJid: String? = null
     ): SendMessageOutcome = withContext(Dispatchers.IO) {
         val rawCleanJid = roomJid.trim()
         if (rawCleanJid.isBlank()) return@withContext SendMessageOutcome.Failed("JID tujuan kosong.", null)
-        val cleanJid = database.roomDao().getRoomByJid(rawCleanJid)?.jid ?: rawCleanJid
-        val isGroup = isMucJid(cleanJid) || smackMucManager.isRoomJoined(cleanJid)
+        val acct = resolveAccountForRoom(rawCleanJid, accountJid)
+        val session = resolveSession(acct, rawCleanJid)
+        val existingDbRoom = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, rawCleanJid)
+        } else {
+            database.roomDao().getRoomByJid(rawCleanJid)
+        }
+        val cleanJid = existingDbRoom?.jid ?: rawCleanJid
+        val isGroup = isMucJid(cleanJid, acct) || session.smackMucManager.isRoomJoined(cleanJid)
         val bareTargetJid = if (!isGroup) omemoEncryptionManager.toBareJid(cleanJid) else cleanJid
-        val isOmemoActive = !isGroup && !allowPlaintextOnce && omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid)
+        val isOmemoActive = !isGroup && !allowPlaintextOnce && omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid, acct)
 
         val stanzaId = "file_${java.util.UUID.randomUUID()}"
         val now = System.currentTimeMillis()
-        val myJidFallback = currentAccount.value.jid
+        val myJidFallback = acct.ifBlank { session.accountModel.jid.ifBlank { currentAccount.value.jid } }
         val displayNickFallback = myNickname.ifBlank {
-            currentAccount.value.nickname.ifBlank { currentAccount.value.username }
+            session.accountModel.nickname.ifBlank {
+                session.accountModel.username.ifBlank { myJidFallback.substringBefore("@") }
+            }
         }
 
         suspend fun recordFailedFileMessage(reason: String) {
@@ -4889,7 +6110,7 @@ class XmppRepository(
                 senderJid = myJidFallback,
                 senderNickname = displayNickFallback,
                 avatarKey = myJidFallback,
-                senderClientCaps = buildOwnClientCaps(),
+                senderClientCaps = buildOwnClientCaps(acct),
                 body = "$label\n⚠️ Gagal OMEMO: $reason",
                 timestamp = now,
                 isMine = true,
@@ -4898,20 +6119,29 @@ class XmppRepository(
                 fileName = fileName,
                 fileMimeType = mimeType,
                 fileSize = fileSize,
-                isEncrypted = false
+                isEncrypted = false,
+                accountJid = acct
             )
-            incomingMessageMutex.withLock {
-                database.messageDao().insertMessage(failedMsg.toEntity())
-                val existingRoom = database.roomDao().getRoomByJid(cleanJid)
+            session.incomingMessageMutex.withLock {
+                database.messageDao().insertMessage(failedMsg.toEntity(acct))
+                val existingRoom = if (acct.isNotBlank()) {
+                    database.roomDao().getRoomByJidForAccount(acct, cleanJid)
+                } else {
+                    database.roomDao().getRoomByJid(cleanJid)
+                }
                 if (existingRoom != null) {
-                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Berkas] $fileName", now, 0)
+                    if (acct.isNotBlank()) {
+                        database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Berkas] $fileName", now, 0)
+                    } else {
+                        database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Berkas] $fileName", now, 0)
+                    }
                 }
             }
         }
 
-        if (!smackConnectionManager.isConnected()) {
+        if (!session.smackConnectionManager.isConnected()) {
             val reason = "Tidak terhubung ke server XMPP."
-            Log.e("XmppRepository", "Gagal upload: $reason")
+            Log.e("XmppRepository", "[$acct] Gagal upload: $reason")
             if (isOmemoActive) {
                 recordFailedFileMessage(reason)
             } else {
@@ -4920,7 +6150,7 @@ class XmppRepository(
             return@withContext SendMessageOutcome.Failed(reason, if (isOmemoActive) stanzaId else null)
         }
 
-        val connection = smackConnectionManager.getRawConnection()
+        val connection = session.smackConnectionManager.getRawConnection()
         if (connection == null || !connection.isAuthenticated) {
             val reason = "Sesi XMPP belum terautentikasi."
             if (isOmemoActive) {
@@ -4933,7 +6163,7 @@ class XmppRepository(
 
         // Jalur ketat OMEMO: periksa perangkat OMEMO kontak SEBELUM mengunggah berkas agar berkas tidak diunggah/dikirim polos
         if (isOmemoActive) {
-            when (val support = omemoEncryptionManager.checkOmemoSupport(bareTargetJid, forceRefresh = true)) {
+            when (val support = omemoEncryptionManager.checkOmemoSupport(bareTargetJid, forceRefresh = true, accountJid = acct)) {
                 is OmemoSupportResult.Unsupported -> {
                     val reason = omemoEncryptionManager.resolveSupportMessage(support)
                     recordFailedFileMessage(reason)
@@ -4973,7 +6203,7 @@ class XmppRepository(
                         senderJid = myJid,
                         senderNickname = displayNick,
                         avatarKey = myJid,
-                        senderClientCaps = buildOwnClientCaps(),
+                        senderClientCaps = buildOwnClientCaps(acct),
                         body = bodyText,
                         timestamp = now,
                         isMine = true,
@@ -4987,7 +6217,8 @@ class XmppRepository(
                         fileMimeType = uploaded.mimeType,
                         fileSize = uploaded.fileSize,
                         isEncrypted = false,
-                        stanzaId = stanzaId
+                        stanzaId = stanzaId,
+                        accountJid = acct
                     )
 
                     val previewText = if (trimmedDesc.isNotBlank()) {
@@ -4996,11 +6227,19 @@ class XmppRepository(
                         "[Berkas] ${uploaded.fileName}"
                     }
 
-                    incomingMessageMutex.withLock {
-                        database.messageDao().insertMessage(msg.toEntity())
-                        val existingRoom = database.roomDao().getRoomByJid(cleanJid)
+                    session.incomingMessageMutex.withLock {
+                        database.messageDao().insertMessage(msg.toEntity(acct))
+                        val existingRoom = if (acct.isNotBlank()) {
+                            database.roomDao().getRoomByJidForAccount(acct, cleanJid)
+                        } else {
+                            database.roomDao().getRoomByJid(cleanJid)
+                        }
                         if (existingRoom != null) {
-                            database.roomDao().updateLastMessage(cleanJid, previewText, now, 0)
+                            if (acct.isNotBlank()) {
+                                database.roomDao().updateLastMessageForAccount(acct, cleanJid, previewText, now, 0)
+                            } else {
+                                database.roomDao().updateLastMessage(cleanJid, previewText, now, 0)
+                            }
                         } else {
                             database.roomDao().insertOrUpdateRoom(
                                 RoomEntity(
@@ -5012,13 +6251,14 @@ class XmppRepository(
                                     unreadCount = 0,
                                     lastMessageText = previewText,
                                     lastMessageTime = now,
-                                    isJoined = if (isGroup) smackMucManager.isRoomJoined(cleanJid) else true,
+                                    isJoined = if (isGroup) session.smackMucManager.isRoomJoined(cleanJid) else true,
                                     isBookmarked = false,
                                     myRole = if (isGroup) OccupantRole.PARTICIPANT else OccupantRole.MEMBER,
                                     myAffiliation = OccupantAffiliation.MEMBER,
                                     colorHex = randomColorForRoom(cleanJid),
                                     isAutoJoin = isGroup,
-                                    isGroupChat = isGroup
+                                    isGroupChat = isGroup,
+                                    accountJid = acct
                                 )
                             )
                         }
@@ -5028,32 +6268,57 @@ class XmppRepository(
                         val encRes = omemoEncryptionManager.encryptDirectMessage(
                             targetBareJidStr = bareTargetJid,
                             plaintext = bodyText,
-                            stanzaId = stanzaId
+                            stanzaId = stanzaId,
+                            accountJid = acct
                         )
                         if (encRes.isSuccess) {
                             try {
                                 connection.sendStanza(encRes.getOrNull()!!)
-                                database.messageDao().updateMessageStatusAndEncrypted(stanzaId, DeliveryStatus.SENT, true)
+                                if (acct.isNotBlank()) {
+                                    database.messageDao().updateMessageStatusAndEncryptedForAccount(acct, stanzaId, DeliveryStatus.SENT, true)
+                                } else {
+                                    database.messageDao().updateMessageStatusAndEncrypted(stanzaId, DeliveryStatus.SENT, true)
+                                }
                                 return@fold SendMessageOutcome.Sent
                             } catch (e: Exception) {
                                 val reason = "Gagal mengirim berkas OMEMO: ${e.message ?: "kesalahan jaringan"}"
+                                if (acct.isNotBlank()) {
+                                    database.messageDao().updateMessageFailureForAccount(
+                                        acct,
+                                        stanzaId,
+                                        DeliveryStatus.FAILED,
+                                        false,
+                                        "$bodyText\n⚠️ Gagal OMEMO: $reason"
+                                    )
+                                } else {
+                                    database.messageDao().updateMessageFailure(
+                                        stanzaId,
+                                        DeliveryStatus.FAILED,
+                                        false,
+                                        "$bodyText\n⚠️ Gagal OMEMO: $reason"
+                                    )
+                                }
+                                return@fold SendMessageOutcome.Failed(reason, stanzaId)
+                            }
+                        } else {
+                            val ex = encRes.exceptionOrNull()
+                            val reason = omemoEncryptionManager.resolveExceptionMessage(ex)
+                            if (acct.isNotBlank()) {
+                                database.messageDao().updateMessageFailureForAccount(
+                                    acct,
+                                    stanzaId,
+                                    DeliveryStatus.FAILED,
+                                    false,
+                                    "$bodyText\n⚠️ Gagal OMEMO: $reason"
+                                )
+                            } else {
                                 database.messageDao().updateMessageFailure(
                                     stanzaId,
                                     DeliveryStatus.FAILED,
                                     false,
                                     "$bodyText\n⚠️ Gagal OMEMO: $reason"
                                 )
-                                return@fold SendMessageOutcome.Failed(reason, stanzaId)
                             }
-                        } else {
-                            val ex = encRes.exceptionOrNull()
-                            val reason = omemoEncryptionManager.resolveExceptionMessage(ex)
-                            database.messageDao().updateMessageFailure(
-                                stanzaId,
-                                DeliveryStatus.FAILED,
-                                false,
-                                "$bodyText\n⚠️ Gagal OMEMO: $reason"
-                            )
                             return@fold when (ex) {
                                 is OmemoUnsupportedContactException -> SendMessageOutcome.OmemoUnsupported(reason, stanzaId)
                                 is OmemoUndecidedDevicesException -> SendMessageOutcome.OmemoUndecidedDevices(
@@ -5079,8 +6344,8 @@ class XmppRepository(
                         replyToText = replyToText,
                         useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
                     )
-                    if (smackMucManager.isRoomJoined(cleanJid)) {
-                        val sendRes = smackMucManager.sendMessage(
+                    if (session.smackMucManager.isRoomJoined(cleanJid)) {
+                        val sendRes = session.smackMucManager.sendMessage(
                             roomJid = cleanJid,
                             body = fileReplyWire.wireBody,
                             stanzaId = stanzaId,
@@ -5092,10 +6357,10 @@ class XmppRepository(
                         sentSuccessfully = sendRes.isSuccess
                         if (!sentSuccessfully) {
                             failureReason = sendRes.exceptionOrNull()?.message ?: "Gagal mengirim ke room"
-                            Log.e("XmppRepository", "Gagal mengirim URL file ke MUC: $failureReason")
+                            Log.e("XmppRepository", "[$acct] Gagal mengirim URL file ke MUC: $failureReason")
                             _autoJoinEvents.emit("Berkas terunggah, namun gagal dikirim ke room: $failureReason")
                         }
-                    } else if (!isMucJid(cleanJid)) {
+                    } else if (!isMucJid(cleanJid, acct)) {
                         try {
                             val targetJid = org.jxmpp.jid.impl.JidCreate.from(bareTargetJid)
                             val directMsg = org.jivesoftware.smack.packet.Message(
@@ -5122,7 +6387,7 @@ class XmppRepository(
                             sentSuccessfully = true
                         } catch (e: Exception) {
                             failureReason = e.localizedMessage ?: "Kesalahan tidak diketahui"
-                            Log.e("XmppRepository", "Gagal mengirim URL file ke kontak: ${e.message}")
+                            Log.e("XmppRepository", "[$acct] Gagal mengirim URL file ke kontak: ${e.message}")
                             _autoJoinEvents.emit("Gagal mengirim berkas ke kontak: $failureReason")
                         }
                     } else {
@@ -5130,15 +6395,23 @@ class XmppRepository(
                         _autoJoinEvents.emit("Berkas terunggah, tetapi Anda belum bergabung ke room $cleanJid.")
                     }
 
-                    database.messageDao().updateMessageStatusIfSending(
-                        stanzaId,
-                        if (sentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED
-                    )
+                    if (acct.isNotBlank()) {
+                        database.messageDao().updateMessageStatusIfSendingForAccount(
+                            acct,
+                            stanzaId,
+                            if (sentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED
+                        )
+                    } else {
+                        database.messageDao().updateMessageStatusIfSending(
+                            stanzaId,
+                            if (sentSuccessfully) DeliveryStatus.SENT else DeliveryStatus.FAILED
+                        )
+                    }
                     if (sentSuccessfully) SendMessageOutcome.Sent else SendMessageOutcome.Failed(failureReason, stanzaId)
                 },
                 onFailure = { error ->
                     val errMsg = error.localizedMessage ?: "Kesalahan tidak diketahui"
-                    Log.e("XmppRepository", "XEP-0363 Upload failed: $errMsg", error)
+                    Log.e("XmppRepository", "[$acct] XEP-0363 Upload failed: $errMsg", error)
                     if (isOmemoActive) {
                         recordFailedFileMessage("Gagal mengunggah berkas: $errMsg")
                     } else {
@@ -5157,20 +6430,28 @@ class XmppRepository(
         audioFile: java.io.File,
         durationSeconds: Int,
         myNickname: String,
-        allowPlaintextOnce: Boolean = false
+        allowPlaintextOnce: Boolean = false,
+        accountJid: String? = null
     ): SendMessageOutcome = withContext(Dispatchers.IO) {
         val rawCleanJid = roomJid.trim()
-        val cleanJid = database.roomDao().getRoomByJid(rawCleanJid)?.jid ?: rawCleanJid
-        val isGroup = isMucJid(cleanJid) || smackMucManager.isRoomJoined(cleanJid)
+        val acct = resolveAccountForRoom(rawCleanJid, accountJid)
+        val session = resolveSession(acct, rawCleanJid)
+        val existingDbRoom = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, rawCleanJid)
+        } else {
+            database.roomDao().getRoomByJid(rawCleanJid)
+        }
+        val cleanJid = existingDbRoom?.jid ?: rawCleanJid
+        val isGroup = isMucJid(cleanJid, acct) || session.smackMucManager.isRoomJoined(cleanJid)
         val bareTargetJid = if (!isGroup) omemoEncryptionManager.toBareJid(cleanJid) else cleanJid
-        val isOmemoActive = !isGroup && !allowPlaintextOnce && omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid)
+        val isOmemoActive = !isGroup && !allowPlaintextOnce && omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid, acct)
 
         val fileName = audioFile.name
         val fileSize = audioFile.length()
         val mimeType = "audio/mp4"
         val msgId = "voice_${java.util.UUID.randomUUID()}"
         val now = System.currentTimeMillis()
-        val myJidFallback = currentAccount.value.jid
+        val myJidFallback = acct.ifBlank { session.accountModel.jid.ifBlank { currentAccount.value.jid } }
 
         suspend fun insertFailedVoice(reason: String, url: String = "file://${audioFile.absolutePath}") {
             val baseLabel = "🎤 Pesan Suara (${durationSeconds}d)"
@@ -5180,7 +6461,7 @@ class XmppRepository(
                 senderJid = myJidFallback,
                 senderNickname = myNickname,
                 avatarKey = myJidFallback,
-                senderClientCaps = buildOwnClientCaps(),
+                senderClientCaps = buildOwnClientCaps(acct),
                 body = "$baseLabel\n⚠️ Gagal OMEMO: $reason",
                 timestamp = now,
                 isMine = true,
@@ -5191,16 +6472,21 @@ class XmppRepository(
                 fileMimeType = mimeType,
                 fileSize = fileSize,
                 voiceDurationSeconds = durationSeconds,
-                isEncrypted = false
+                isEncrypted = false,
+                accountJid = acct
             )
-            incomingMessageMutex.withLock {
-                database.messageDao().insertMessage(failedMsg.toEntity())
-                database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
+            session.incomingMessageMutex.withLock {
+                database.messageDao().insertMessage(failedMsg.toEntity(acct))
+                if (acct.isNotBlank()) {
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
+                } else {
+                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
+                }
             }
         }
 
-        val connection = if (smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
-            smackConnectionManager.getRawConnection()
+        val connection = if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+            session.smackConnectionManager.getRawConnection()
         } else null
 
         if (isOmemoActive) {
@@ -5209,7 +6495,7 @@ class XmppRepository(
                 insertFailedVoice(reason)
                 return@withContext SendMessageOutcome.Failed(reason, msgId)
             }
-            when (val support = omemoEncryptionManager.checkOmemoSupport(bareTargetJid, forceRefresh = true)) {
+            when (val support = omemoEncryptionManager.checkOmemoSupport(bareTargetJid, forceRefresh = true, accountJid = acct)) {
                 is OmemoSupportResult.Unsupported -> {
                     val reason = omemoEncryptionManager.resolveSupportMessage(support)
                     insertFailedVoice(reason)
@@ -5239,7 +6525,7 @@ class XmppRepository(
                 finalUrl = uploadedUrl
             }.onFailure {
                 uploadFailedReason = it.message ?: "Gagal mengunggah pesan suara"
-                Log.w("XmppRepository", "XEP-0363 voice upload fallback to local URI: ${it.message}")
+                Log.w("XmppRepository", "[$acct] XEP-0363 voice upload fallback to local URI: ${it.message}")
             }
         }
 
@@ -5251,7 +6537,7 @@ class XmppRepository(
         }
 
         val body = "🎤 Pesan Suara (${durationSeconds}d)\n$finalUrl"
-        val myJid = connection?.user?.asBareJid()?.toString() ?: "$cleanJid/$myNickname"
+        val myJid = connection?.user?.asBareJid()?.toString() ?: myJidFallback.ifBlank { "$cleanJid/$myNickname" }
 
         val msg = XmppMessage(
             id = msgId,
@@ -5259,7 +6545,7 @@ class XmppRepository(
             senderJid = myJid,
             senderNickname = myNickname,
             avatarKey = myJid,
-            senderClientCaps = buildOwnClientCaps(),
+            senderClientCaps = buildOwnClientCaps(acct),
             body = body,
             timestamp = now,
             isMine = true,
@@ -5271,39 +6557,61 @@ class XmppRepository(
             fileSize = fileSize,
             voiceDurationSeconds = durationSeconds,
             isEncrypted = false,
-            stanzaId = msgId
+            stanzaId = msgId,
+            accountJid = acct
         )
 
-        incomingMessageMutex.withLock {
-            database.messageDao().insertMessage(msg.toEntity())
-            database.roomDao().updateLastMessage(cleanJid, "[Pesan Suara]", now, 0)
+        session.incomingMessageMutex.withLock {
+            database.messageDao().insertMessage(msg.toEntity(acct))
+            if (acct.isNotBlank()) {
+                database.roomDao().updateLastMessageForAccount(acct, cleanJid, "[Pesan Suara]", now, 0)
+            } else {
+                database.roomDao().updateLastMessage(cleanJid, "[Pesan Suara]", now, 0)
+            }
         }
 
         if (isOmemoActive && !isGroup) {
             if (connection == null || !connection.isAuthenticated) {
                 val reason = "Koneksi XMPP terputus. Pesan suara OMEMO tidak dikirim."
-                database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                if (acct.isNotBlank()) {
+                    database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                } else {
+                    database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                }
                 return@withContext SendMessageOutcome.Failed(reason, msgId)
             }
             val encRes = omemoEncryptionManager.encryptDirectMessage(
                 targetBareJidStr = bareTargetJid,
                 plaintext = body,
-                stanzaId = msgId
+                stanzaId = msgId,
+                accountJid = acct
             )
             return@withContext if (encRes.isSuccess) {
                 try {
                     connection.sendStanza(encRes.getOrNull()!!)
-                    database.messageDao().updateMessageStatusAndEncrypted(msgId, DeliveryStatus.SENT, true)
+                    if (acct.isNotBlank()) {
+                        database.messageDao().updateMessageStatusAndEncryptedForAccount(acct, msgId, DeliveryStatus.SENT, true)
+                    } else {
+                        database.messageDao().updateMessageStatusAndEncrypted(msgId, DeliveryStatus.SENT, true)
+                    }
                     SendMessageOutcome.Sent
                 } catch (e: Exception) {
                     val reason = "Gagal mengirim pesan suara OMEMO: ${e.message ?: "kesalahan jaringan"}"
-                    database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                    if (acct.isNotBlank()) {
+                        database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                    } else {
+                        database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                    }
                     SendMessageOutcome.Failed(reason, msgId)
                 }
             } else {
                 val ex = encRes.exceptionOrNull()
                 val reason = omemoEncryptionManager.resolveExceptionMessage(ex)
-                database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                if (acct.isNotBlank()) {
+                    database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                } else {
+                    database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                }
                 when (ex) {
                     is OmemoUnsupportedContactException -> SendMessageOutcome.OmemoUnsupported(reason, msgId)
                     is OmemoUndecidedDevicesException -> SendMessageOutcome.OmemoUndecidedDevices(
@@ -5322,15 +6630,15 @@ class XmppRepository(
 
         var sentOk = false
         val oobHttpUrl = finalUrl.takeIf { it.startsWith("http", ignoreCase = true) }
-        if (smackMucManager.isRoomJoined(cleanJid)) {
-            val res = smackMucManager.sendMessage(
+        if (session.smackMucManager.isRoomJoined(cleanJid)) {
+            val res = session.smackMucManager.sendMessage(
                 roomJid = cleanJid,
                 body = body,
                 stanzaId = msgId,
                 oobUrl = oobHttpUrl
             )
             sentOk = res.isSuccess
-        } else if (!isMucJid(cleanJid) && connection != null && connection.isAuthenticated) {
+        } else if (!isMucJid(cleanJid, acct) && connection != null && connection.isAuthenticated) {
             try {
                 val targetJid = org.jxmpp.jid.impl.JidCreate.from(bareTargetJid)
                 val directMsg = org.jivesoftware.smack.packet.Message(targetJid, org.jivesoftware.smack.packet.Message.Type.chat).apply {
@@ -5349,13 +6657,21 @@ class XmppRepository(
                 connection.sendStanza(directMsg)
                 sentOk = true
             } catch (e: Exception) {
-                Log.e("XmppRepository", "Gagal mengirim voice message ke kontak: ${e.message}")
+                Log.e("XmppRepository", "[$acct] Gagal mengirim voice message ke kontak: ${e.message}")
             }
         }
-        database.messageDao().updateMessageStatusIfSending(
-            msgId,
-            if (sentOk) DeliveryStatus.SENT else DeliveryStatus.FAILED
-        )
+        if (acct.isNotBlank()) {
+            database.messageDao().updateMessageStatusIfSendingForAccount(
+                acct,
+                msgId,
+                if (sentOk) DeliveryStatus.SENT else DeliveryStatus.FAILED
+            )
+        } else {
+            database.messageDao().updateMessageStatusIfSending(
+                msgId,
+                if (sentOk) DeliveryStatus.SENT else DeliveryStatus.FAILED
+            )
+        }
         return@withContext if (sentOk) {
             SendMessageOutcome.Sent
         } else {
@@ -5367,41 +6683,54 @@ class XmppRepository(
         roomJid: String,
         callType: String,
         myNickname: String,
-        targetNickname: String? = null
+        targetNickname: String? = null,
+        accountJid: String? = null
     ): Result<Unit> {
-        if (!isMucJid(roomJid)) {
-            val room = database.roomDao().getRoomByJid(roomJid)
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        if (!isMucJid(roomJid, acct)) {
+            val room = if (acct.isNotBlank()) {
+                database.roomDao().getRoomByJidForAccount(acct, roomJid)
+            } else {
+                database.roomDao().getRoomByJid(roomJid)
+            }
             val contactName = room?.name?.takeIf { it.isNotBlank() } ?: roomJid.substringBefore("@")
-            return initiate1on1Call(roomJid, contactName, callType)
+            return initiate1on1Call(roomJid, contactName, callType, acct)
         }
 
-        if (!smackConnectionManager.isConnected()) {
+        if (!session.smackConnectionManager.isConnected()) {
             return Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
         }
 
         val normalizedLabel = if (callType.equals("Video", ignoreCase = true)) "Video" else "Audio"
         val targetJid = if (!targetNickname.isNullOrBlank()) "$roomJid/$targetNickname" else roomJid
-        val callResult = smackCallManager.initiateCall(targetJid, targetNickname ?: roomJid.substringBefore("@"), normalizedLabel)
+        val callResult = session.smackCallManager.initiateCall(targetJid, targetNickname ?: roomJid.substringBefore("@"), normalizedLabel)
 
-        if (callResult.isSuccess && smackMucManager.isRoomJoined(roomJid)) {
+        if (callResult.isSuccess && session.smackMucManager.isRoomJoined(roomJid)) {
             val msgBody = if (!targetNickname.isNullOrBlank()) {
                 "Memulai panggilan $normalizedLabel ke @$targetNickname..."
             } else {
                 "Memulai panggilan $normalizedLabel grup..."
             }
             try {
-                smackMucManager.sendMessage(roomJid, msgBody)
+                session.smackMucManager.sendMessage(roomJid, msgBody)
             } catch (_: Exception) {
             }
         }
         return callResult
     }
 
-    suspend fun initiate1on1Call(targetJid: String, nickname: String, callType: String): Result<Unit> {
-        if (!smackConnectionManager.isConnected()) {
+    suspend fun initiate1on1Call(
+        targetJid: String,
+        nickname: String,
+        callType: String,
+        accountJid: String? = null
+    ): Result<Unit> {
+        val session = resolveSession(accountJid, targetJid)
+        if (!session.smackConnectionManager.isConnected()) {
             return Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
         }
-        return smackCallManager.initiateCall(targetJid, nickname, callType)
+        return session.smackCallManager.initiateCall(targetJid, nickname, callType)
     }
 
     suspend fun sendFileToContact(
@@ -5411,21 +6740,27 @@ class XmppRepository(
         fileSize: Long = 0L,
         mimeType: String? = null,
         description: String = "",
-        allowPlaintextOnce: Boolean = false
+        allowPlaintextOnce: Boolean = false,
+        accountJid: String? = null
     ): SendMessageOutcome = withContext(Dispatchers.IO) {
         val cleanTarget = targetJid.trim().substringBefore("/")
         if (cleanTarget.isBlank()) return@withContext SendMessageOutcome.Failed("JID kontak kosong.", null)
-        val myNick = currentAccount.value.nickname.ifBlank {
-            currentAccount.value.username.ifBlank { "User" }
+        val acct = resolveAccountForRoom(cleanTarget, accountJid)
+        val session = resolveSession(acct, cleanTarget)
+        val myNick = session.accountModel.nickname.ifBlank {
+            session.accountModel.username.ifBlank { "User" }
         }
-        val contactName = rosterContacts.value.find {
+        val contactName = session.smackRosterManager.contacts.value.find {
+            it.jid.equals(cleanTarget, ignoreCase = true)
+        }?.displayName ?: rosterContacts.value.find {
             it.jid.equals(cleanTarget, ignoreCase = true)
         }?.displayName ?: cleanTarget.substringBefore("@")
 
         ensureDirectChatRoom(
             contactJid = cleanTarget,
             displayName = contactName,
-            myNickname = myNick
+            myNickname = myNick,
+            accountJid = acct
         )
 
         val meta = smackFileUploadManager.resolveUriMetadata(
@@ -5442,7 +6777,8 @@ class XmppRepository(
             mimeType = meta.mimeType,
             myNickname = myNick,
             description = description,
-            allowPlaintextOnce = allowPlaintextOnce
+            allowPlaintextOnce = allowPlaintextOnce,
+            accountJid = acct
         )
     }
 
@@ -5454,12 +6790,16 @@ class XmppRepository(
         return backupManager.importBackup(sourceUri, passphrase)
     }
 
-    suspend fun queryDirectory(): List<PublicDirectoryRoom> {
-        val discoRooms = smackDiscoManager.discoverRooms().getOrNull()
+    suspend fun queryDirectory(accountJid: String? = null): List<PublicDirectoryRoom> {
+        val discoRooms = resolveSession(accountJid).smackDiscoManager.discoverRooms().getOrNull()
         return discoRooms?.map { it.toPublicDirectoryRoom() } ?: emptyList()
     }
 
-    suspend fun discoverRooms(query: String = "", serviceJid: String? = null): List<DiscoveredRoom> {
+    suspend fun discoverRooms(
+        query: String = "",
+        serviceJid: String? = null,
+        accountJid: String? = null
+    ): List<DiscoveredRoom> {
         // 1. If a specific query is provided, or if we want global discovery, use search.jabber.network REST API
         if (query.isNotBlank() || serviceJid == null) {
             val searchResult = jabberSearchManager.searchRooms(query).getOrNull()
@@ -5469,90 +6809,140 @@ class XmppRepository(
         }
 
         // 2. Fallback to traditional XEP-0030 Service Discovery on the server
-        val result = smackDiscoManager.discoverRooms(serviceJid)
+        val result = resolveSession(accountJid).smackDiscoManager.discoverRooms(serviceJid)
         return result.getOrElse { emptyList() }
     }
 
-    suspend fun discoverServerRooms(serviceJid: String? = null): List<DiscoveredRoom> {
-        val result = smackDiscoManager.discoverRooms(serviceJid)
+    suspend fun discoverServerRooms(serviceJid: String? = null, accountJid: String? = null): List<DiscoveredRoom> {
+        val result = resolveSession(accountJid).smackDiscoManager.discoverRooms(serviceJid)
         return result.getOrElse { emptyList() }
     }
 
-    suspend fun discoServer(targetJid: String, node: String? = null): ServerDiscoResult {
-        return smackDiscoManager.discoServer(targetJid, node)
+    suspend fun discoServer(targetJid: String, node: String? = null, accountJid: String? = null): ServerDiscoResult {
+        return resolveSession(accountJid).smackDiscoManager.discoServer(targetJid, node)
     }
 
-    suspend fun loadRosterContacts(): List<RosterContact> {
-        return smackRosterManager.loadContacts(forceReload = true).getOrElse { smackRosterManager.contacts.value }
+    suspend fun loadRosterContacts(accountJid: String? = null): List<RosterContact> {
+        if (!accountJid.isNullOrBlank()) {
+            val session = resolveSession(accountJid)
+            val contacts = session.smackRosterManager.loadContacts(forceReload = true)
+                .getOrElse { session.smackRosterManager.contacts.value }
+            refreshAggregateRosters()
+            return contacts
+        }
+        val activeSessions = sessions.values.toList()
+        for (session in activeSessions) {
+            if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+                session.smackRosterManager.loadContacts(forceReload = true)
+            }
+        }
+        refreshAggregateRosters()
+        return rosterContacts.value
     }
 
-    suspend fun addRosterContact(jid: String, name: String, group: String? = null): Result<Unit> {
-        return smackRosterManager.addContact(
+    suspend fun addRosterContact(
+        jid: String,
+        name: String,
+        group: String? = null,
+        accountJid: String? = null
+    ): Result<Unit> {
+        val session = resolveSession(accountJid)
+        val result = session.smackRosterManager.addContact(
             jidString = jid,
             name = name,
             groupName = group
         )
+        refreshAggregateRosters()
+        return result
     }
 
-    suspend fun resendSubscriptionRequest(jid: String): Result<Unit> {
-        return smackRosterManager.sendSubscriptionRequest(jid)
+    suspend fun resendSubscriptionRequest(jid: String, accountJid: String? = null): Result<Unit> {
+        return resolveSession(accountJid, jid).smackRosterManager.sendSubscriptionRequest(jid)
     }
 
-    suspend fun removeRosterContact(jid: String): Result<Unit> {
-        val result = smackRosterManager.removeContact(jid)
+    suspend fun removeRosterContact(jid: String, accountJid: String? = null): Result<Unit> {
+        val session = resolveSession(accountJid, jid)
+        val acct = session.accountJid
+        val result = session.smackRosterManager.removeContact(jid)
         try {
             val bareJid = jid.trim().removePrefix("xmpp:").substringBefore("?").substringBefore("/")
-            database.contactDao().deleteContact(bareJid)
-            if (bareJid != jid.trim()) {
-                database.contactDao().deleteContact(jid.trim())
+            if (acct.isNotBlank()) {
+                database.contactDao().deleteContactForAccount(acct, bareJid)
+                if (bareJid != jid.trim()) {
+                    database.contactDao().deleteContactForAccount(acct, jid.trim())
+                }
+            } else {
+                database.contactDao().deleteContact(bareJid)
+                if (bareJid != jid.trim()) {
+                    database.contactDao().deleteContact(jid.trim())
+                }
             }
         } catch (e: Exception) {
             Log.w("XmppRepository", "Error deleting contact from database: ${e.message}")
         }
+        refreshAggregateRosters()
         return result
     }
 
-    suspend fun renameRosterContact(jid: String, newName: String): Result<Unit> {
-        return smackRosterManager.renameContact(jid, newName)
+    suspend fun renameRosterContact(jid: String, newName: String, accountJid: String? = null): Result<Unit> {
+        val result = resolveSession(accountJid, jid).smackRosterManager.renameContact(jid, newName)
+        refreshAggregateRosters()
+        return result
     }
 
-    suspend fun addRosterContactToGroup(jid: String, group: String): Result<Unit> {
-        return smackRosterManager.addContactToGroup(jid, group)
+    suspend fun addRosterContactToGroup(jid: String, group: String, accountJid: String? = null): Result<Unit> {
+        val result = resolveSession(accountJid, jid).smackRosterManager.addContactToGroup(jid, group)
+        refreshAggregateRosters()
+        return result
     }
 
-    suspend fun acceptSubscriptionRequest(jid: String): Result<Unit> {
-        return smackRosterManager.acceptSubscriptionRequest(jid)
+    suspend fun acceptSubscriptionRequest(jid: String, accountJid: String? = null): Result<Unit> {
+        val result = resolveSession(accountJid, jid).smackRosterManager.acceptSubscriptionRequest(jid)
+        refreshAggregateRosters()
+        return result
     }
 
-    suspend fun blockContact(jid: String): Result<Unit> {
-        return blockedContactsManager.blockContact(jid)
+    suspend fun blockContact(jid: String, accountJid: String? = null): Result<Unit> {
+        val result = resolveSession(accountJid, jid).blockedContactsManager.blockContact(jid)
+        refreshAggregateBlockedJids()
+        return result
     }
 
-    suspend fun unblockContact(jid: String): Result<Unit> {
-        return blockedContactsManager.unblockContact(jid)
+    suspend fun unblockContact(jid: String, accountJid: String? = null): Result<Unit> {
+        val result = resolveSession(accountJid, jid).blockedContactsManager.unblockContact(jid)
+        refreshAggregateBlockedJids()
+        return result
     }
 
-    fun isContactBlocked(jid: String): Boolean {
-        return blockedContactsManager.isBlocked(jid)
+    fun isContactBlocked(jid: String, accountJid: String? = null): Boolean {
+        return if (!accountJid.isNullOrBlank()) {
+            resolveSession(accountJid).blockedContactsManager.isBlocked(jid)
+        } else {
+            resolveSession(null, jid).blockedContactsManager.isBlocked(jid) ||
+                sessions.values.any { it.blockedContactsManager.isBlocked(jid) }
+        }
     }
 
     // --- STORIES / STATUS (WhatsApp-style ephemeral updates) ---
     val stories: Flow<List<com.ndregil.inchat.data.model.UserStory>> = combine(
         database.storyDao().getActiveStories(System.currentTimeMillis() - 24 * 60 * 60 * 1000L),
         database.storyDao().getAllStoryViewers(),
-        smackAvatarManager.avatarUpdates.onStart { emit("") }
+        allAvatarUpdates.onStart { emit("") }
     ) { entities, allViewers, _ ->
         val contacts = rosterContacts.value
         entities.map { entity ->
-            val avatar = smackAvatarManager.getAvatar(entity.senderJid)
+            val avatar = getAvatarForAccount(entity.accountJid, entity.senderJid)
             val viewers = allViewers
                 .asSequence()
                 .filter { it.storyId == entity.id }
                 .distinctBy { it.viewerJid.trim().substringBefore("/").lowercase() }
                 .map { viewerEntity ->
                     val cleanJid = viewerEntity.viewerJid.trim().substringBefore("/").lowercase()
-                    val viewerAvatar = smackAvatarManager.getAvatar(cleanJid)
+                    val viewerAvatar = getAvatarForAccount(entity.accountJid, cleanJid)
                     val contact = contacts.find {
+                        (entity.accountJid.isBlank() || it.accountJid.equals(entity.accountJid, ignoreCase = true)) &&
+                            it.jid.trim().substringBefore("/").equals(cleanJid, ignoreCase = true)
+                    } ?: contacts.find {
                         it.jid.trim().substringBefore("/").equals(cleanJid, ignoreCase = true)
                     }
                     val resolvedName = contact?.displayName?.takeIf { it.isNotBlank() }
@@ -5574,10 +6964,12 @@ class XmppRepository(
     suspend fun sendStoryViewedNotification(story: com.ndregil.inchat.data.model.UserStory) = withContext(Dispatchers.IO) {
         try {
             if (story.isMine) return@withContext
-            val conn = smackConnectionManager.getRawConnection() ?: return@withContext
-            if (!smackConnectionManager.isConnected()) return@withContext
+            val session = resolveSession(story.accountJid.takeIf { it.isNotBlank() }, story.senderJid)
+            val conn = session.smackConnectionManager.getRawConnection() ?: return@withContext
+            if (!session.smackConnectionManager.isConnected()) return@withContext
 
-            val myJid = currentAccount.value.jid
+            val myJid = session.accountJid
+                .ifBlank { session.accountModel.jid }
                 .ifBlank { conn.user?.asBareJid()?.toString() ?: "" }
                 .trim()
                 .substringBefore("/")
@@ -5591,7 +6983,7 @@ class XmppRepository(
                 return@withContext
             }
 
-            val myNick = currentAccount.value.nickname.ifBlank { myJid.substringBefore("@") }
+            val myNick = session.accountModel.nickname.ifBlank { myJid.substringBefore("@") }
 
             val viewJson = org.json.JSONObject().apply {
                 put("storyId", story.id)
@@ -5610,7 +7002,7 @@ class XmppRepository(
             }
             conn.sendStanza(msg)
             val logXml = try { msg.toXML().toString() } catch (_: Throwable) { "" }
-            Log.i("XmppRepository", "Sent story viewed notification to $targetBareJid for story ${story.id} with stanza: $logXml")
+            Log.i("XmppRepository", "[$myJid] Sent story viewed notification to $targetBareJid for story ${story.id} with stanza: $logXml")
         } catch (e: Exception) {
             Log.w("XmppRepository", "Failed to send story viewed notification: ${e.message}")
         }
@@ -5796,11 +7188,14 @@ class XmppRepository(
     suspend fun publishStory(
         text: String,
         mediaUri: android.net.Uri? = null,
-        backgroundColorHex: String = "#0284C7"
+        backgroundColorHex: String = "#0284C7",
+        accountJid: String? = null
     ): Result<com.ndregil.inchat.data.model.UserStory> = withContext(Dispatchers.IO) {
         try {
-            val myJid = currentAccount.value.jid
-            val myNick = currentAccount.value.nickname.ifBlank { myJid.substringBefore("@") }
+            val session = resolveSession(accountJid)
+            val acct = session.accountJid.ifBlank { normalizeBareJid(session.accountModel.jid) }
+            val myJid = acct.ifBlank { currentAccount.value.jid }
+            val myNick = session.accountModel.nickname.ifBlank { myJid.substringBefore("@") }
             val storyId = java.util.UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
 
@@ -5842,13 +7237,13 @@ class XmppRepository(
                 }
                 Log.i(
                     "XmppRepository",
-                    "Saved local story ${mediaType.name} to: ${localFile.absolutePath} (${localFile.length()} bytes)"
+                    "[$acct] Saved local story ${mediaType.name} to: ${localFile.absolutePath} (${localFile.length()} bytes)"
                 )
 
                 // 2. Try uploading prepared localFile via XEP-0363 HTTP File Upload so remote contacts can view it
                 try {
-                    val conn = smackConnectionManager.getRawConnection()
-                    if (conn != null && smackConnectionManager.isConnected()) {
+                    val conn = session.smackConnectionManager.getRawConnection()
+                    if (conn != null && session.smackConnectionManager.isConnected()) {
                         val uploadUri = android.net.Uri.fromFile(localFile)
                         val uploadResult = smackFileUploadManager.uploadFile(
                             conn,
@@ -5861,13 +7256,13 @@ class XmppRepository(
                         if (!uploadedUrl.isNullOrBlank()) {
                             mediaUrl = uploadedUrl
                             remoteMediaUrl = uploadedUrl
-                            Log.i("XmppRepository", "Uploaded story ${mediaType.name} via XEP-0363: $uploadedUrl")
+                            Log.i("XmppRepository", "[$acct] Uploaded story ${mediaType.name} via XEP-0363: $uploadedUrl")
                         } else {
-                            Log.w("XmppRepository", "XEP-0363 story upload failed: ${uploadResult.exceptionOrNull()?.message}")
+                            Log.w("XmppRepository", "[$acct] XEP-0363 story upload failed: ${uploadResult.exceptionOrNull()?.message}")
                         }
                     }
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "XEP-0363 remote upload for story failed or not supported: ${e.message}")
+                    Log.w("XmppRepository", "[$acct] XEP-0363 remote upload for story failed or not supported: ${e.message}")
                 }
             }
 
@@ -5881,22 +7276,23 @@ class XmppRepository(
                 backgroundColorHex = backgroundColorHex,
                 timestamp = now,
                 isMine = true,
-                isViewed = true
+                isViewed = true,
+                accountJid = acct
             )
 
             // Save to local database
             database.storyDao().insertOrUpdateStory(
-                com.ndregil.inchat.data.local.entity.StoryEntity.fromModel(story)
+                com.ndregil.inchat.data.local.entity.StoryEntity.fromModel(story, accountJid = acct)
             )
 
             // Also broadcast presence status message if text is present
             if (text.isNotBlank()) {
-                updateUserPresence(userPresence.value, text)
+                updateUserPresence(session.userPresence.value, text, accountJid = acct)
             }
 
             // Broadcast story announcement to online roster contacts via XMPP Message
-            val conn = smackConnectionManager.getRawConnection()
-            if (conn != null && smackConnectionManager.isConnected() &&
+            val conn = session.smackConnectionManager.getRawConnection()
+            if (conn != null && session.smackConnectionManager.isConnected() &&
                 (mediaType == com.ndregil.inchat.data.model.StoryMediaType.TEXT || remoteMediaUrl != null || text.isNotBlank())
             ) {
                 val broadcastType = if (
@@ -5918,7 +7314,9 @@ class XmppRepository(
                     put("timestamp", now)
                 }.toString()
 
-                val contacts = rosterContacts.value
+                val contacts = session.smackRosterManager.contacts.value.ifEmpty {
+                    rosterContacts.value.filter { it.accountJid.equals(acct, ignoreCase = true) }
+                }
                 contacts.forEach { contact ->
                     try {
                         val msg = org.jivesoftware.smack.packet.Message(
@@ -5930,7 +7328,7 @@ class XmppRepository(
                         attachInternalControlHints(msg)
                         conn.sendStanza(msg)
                     } catch (e: Exception) {
-                        Log.w("XmppRepository", "Could not send story to ${contact.jid}: ${e.message}")
+                        Log.w("XmppRepository", "[$acct] Could not send story to ${contact.jid}: ${e.message}")
                     }
                 }
             }
@@ -5952,7 +7350,7 @@ class XmppRepository(
                 source = com.ndregil.inchat.ui.model.FeedSource.STORY
             )
             _pepFeedPosts.value = (listOf(pepFeedPost) + _pepFeedPosts.value).distinctBy { it.id }.sortedByDescending { it.timestamp }
-            if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
+            if (conn != null && session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
                 scope.launch(Dispatchers.IO) {
                     val pepUrl = if (mediaType == com.ndregil.inchat.data.model.StoryMediaType.TEXT) null else remoteMediaUrl
                     pubSubFeedManager.publishToPersonalPep(conn, pepFeedPost.copy(mediaUrl = pepUrl))
@@ -5966,12 +7364,22 @@ class XmppRepository(
         }
     }
 
-    suspend fun markStoryViewed(storyId: String) {
-        database.storyDao().markStoryViewed(storyId)
+    suspend fun markStoryViewed(storyId: String, accountJid: String? = null) {
+        val cleanAcct = normalizeBareJid(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            database.storyDao().markStoryViewedForAccount(cleanAcct, storyId)
+        } else {
+            database.storyDao().markStoryViewed(storyId)
+        }
     }
 
-    suspend fun deleteStory(storyId: String) {
-        database.storyDao().deleteStory(storyId)
+    suspend fun deleteStory(storyId: String, accountJid: String? = null) {
+        val cleanAcct = normalizeBareJid(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            database.storyDao().deleteStoryForAccount(cleanAcct, storyId)
+        } else {
+            database.storyDao().deleteStory(storyId)
+        }
         database.storyDao().deleteViewersForStory(storyId)
         _pepFeedPosts.value = _pepFeedPosts.value.filterNot { it.id == storyId }
     }
@@ -5984,17 +7392,30 @@ class XmppRepository(
         _feedInteractions.value = pubSubFeedManager.loadInteractions(cleanJid)
     }
 
-    suspend fun ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh: Boolean = false) = withContext(Dispatchers.IO) {
-        jelajahJoinMutex.withLock {
+    suspend fun ensureJelajahMucJoinedAndAutoJoin(
+        forceMamRefresh: Boolean = false,
+        accountJid: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val session = resolveSession(accountJid, JELAJAH_MUC_JID)
+        val acct = session.accountJid
+        session.jelajahJoinMutex.withLock {
             try {
                 val roomJid = JELAJAH_MUC_JID
-                val account = currentAccount.value
+                val account = session.accountModel.takeIf { it.jid.isNotBlank() } ?: currentAccount.value
                 val resolvedNick = account.nickname.ifBlank {
                     account.username.ifBlank { account.jid.substringBefore("@").ifBlank { "InChatUser" } }
                 }
 
-                val existingRoom = database.roomDao().getRoomByJid(roomJid)
-                val existingConfig = database.roomConfigDao().getRoomConfigSync(roomJid)
+                val existingRoom = if (acct.isNotBlank()) {
+                    database.roomDao().getRoomByJidForAccount(acct, roomJid)
+                } else {
+                    database.roomDao().getRoomByJid(roomJid)
+                }
+                val existingConfig = if (acct.isNotBlank()) {
+                    database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+                } else {
+                    database.roomConfigDao().getRoomConfigSync(roomJid)
+                }
                 val needBookmarkSync = existingConfig?.isAutoJoin != true || existingRoom?.isAutoJoin != true
 
                 if (existingConfig == null) {
@@ -6009,7 +7430,8 @@ class XmppRepository(
                             subject = existingRoom?.topic.orEmpty(),
                             isBookmarked = true,
                             colorHex = randomColorForRoom(roomJid),
-                            isGroupChat = true
+                            isGroupChat = true,
+                            accountJid = acct
                         )
                     )
                 } else {
@@ -6044,7 +7466,8 @@ class XmppRepository(
                             myAffiliation = OccupantAffiliation.MEMBER,
                             colorHex = randomColorForRoom(roomJid),
                             isAutoJoin = true,
-                            isGroupChat = true
+                            isGroupChat = true,
+                            accountJid = acct
                         )
                     )
                 } else if (!existingRoom.isAutoJoin || !existingRoom.isBookmarked || !existingRoom.isGroupChat) {
@@ -6057,16 +7480,16 @@ class XmppRepository(
                     )
                 }
 
-                val normRoom = roomJid.lowercase()
-                roomGroupChatCache[normRoom] = true
-                roomConfigGroupChatCache[normRoom] = true
+                val cacheKey = compositeRoomKey(acct, roomJid)
+                roomGroupChatCache[cacheKey] = true
+                roomConfigGroupChatCache[cacheKey] = true
 
-                if (!smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
                     return@withLock
                 }
 
                 if (needBookmarkSync) {
-                    smackMucManager.saveBookmark(
+                    session.smackMucManager.saveBookmark(
                         roomJid = roomJid,
                         name = existingConfig?.roomName ?: existingRoom?.name ?: "# inchat",
                         nickname = existingConfig?.nickname?.takeIf { it.isNotBlank() } ?: resolvedNick,
@@ -6075,7 +7498,7 @@ class XmppRepository(
                     )
                 }
 
-                val wasJoined = smackMucManager.isRoomJoined(roomJid)
+                val wasJoined = session.smackMucManager.isRoomJoined(roomJid)
                 if (!wasJoined) {
                     val targetNick = existingConfig?.nickname?.takeIf { it.isNotBlank() }
                         ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
@@ -6087,65 +7510,81 @@ class XmppRepository(
                         nickname = targetNick,
                         topic = existingRoom?.topic.orEmpty(),
                         password = targetPass,
-                        isAutoRejoin = false
+                        isAutoRejoin = false,
+                        accountJid = acct
                     )
                     if (joinRes.isFailure) {
                         _exploreFeedStatus.value = "Tidak dapat memuat feed Jelajah saat ini."
                         return@withLock
                     }
-                    database.roomConfigDao().updateAutoJoin(roomJid, true)
-                    database.roomDao().updateAutoJoin(roomJid, true)
+                    if (acct.isNotBlank()) {
+                        database.roomConfigDao().updateAutoJoinForAccount(acct, roomJid, true)
+                        database.roomDao().updateAutoJoinForAccount(acct, roomJid, true)
+                    } else {
+                        database.roomConfigDao().updateAutoJoin(roomJid, true)
+                        database.roomDao().updateAutoJoin(roomJid, true)
+                    }
                 }
 
                 _exploreFeedStatus.value = null
 
-                var topic = smackMucManager.getRoomSubject(roomJid)
+                var topic = session.smackMucManager.getRoomSubject(roomJid)
                 if (topic.isNullOrBlank()) {
-                    val info = smackMucManager.getRoomInfo(roomJid).getOrNull()
+                    val info = session.smackMucManager.getRoomInfo(roomJid).getOrNull()
                     topic = info?.subject?.trim()?.takeIf { it.isNotBlank() }
                         ?: info?.description?.trim()?.takeIf { it.isNotBlank() }
                 }
                 if (!topic.isNullOrBlank()) {
-                    database.roomDao().updateTopic(roomJid, topic)
-                    database.roomConfigDao().updateSubject(roomJid, topic)
+                    if (acct.isNotBlank()) {
+                        database.roomDao().updateTopicForAccount(acct, roomJid, topic)
+                        database.roomConfigDao().updateSubjectForAccount(acct, roomJid, topic)
+                    } else {
+                        database.roomDao().updateTopic(roomJid, topic)
+                        database.roomConfigDao().updateSubject(roomJid, topic)
+                    }
                 }
 
-                if (wasJoined && forceMamRefresh && smackMucManager.isMucMamSupported(roomJid)) {
-                    syncMamHistory(roomJid, limit = 100)
+                if (wasJoined && forceMamRefresh && session.smackMucManager.isMucMamSupported(roomJid)) {
+                    syncMamHistory(roomJid, limit = 100, accountJid = acct)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("XmppRepository", "ensureJelajahMucJoinedAndAutoJoin error: ${e.message}")
+                Log.w("XmppRepository", "[$acct] ensureJelajahMucJoinedAndAutoJoin error: ${e.message}")
                 _exploreFeedStatus.value = "Tidak dapat memuat feed Jelajah saat ini."
             }
         }
     }
 
-    suspend fun refreshJelajahMuc() = withContext(Dispatchers.IO) {
-        val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+    suspend fun refreshJelajahMuc(accountJid: String? = null) = withContext(Dispatchers.IO) {
+        val session = resolveSession(accountJid, JELAJAH_MUC_JID)
+        val myJid = session.accountJid.ifBlank { currentAccount.value.jid.trim().substringBefore("/").lowercase() }
         loadFeedStateForAccount(myJid)
         _isRefreshingFeed.value = true
         try {
-            ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = true)
+            ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = true, accountJid = myJid)
         } finally {
             _isRefreshingFeed.value = false
         }
     }
 
-    suspend fun refreshFeed() = withContext(Dispatchers.IO) {
-        val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+    suspend fun refreshFeed(accountJid: String? = null) = withContext(Dispatchers.IO) {
+        val session = resolveSession(accountJid)
+        val myJid = session.accountJid.ifBlank { currentAccount.value.jid.trim().substringBefore("/").lowercase() }
         loadFeedStateForAccount(myJid)
 
-        val conn = smackConnectionManager.getRawConnection()
-        if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+        val conn = session.smackConnectionManager.getRawConnection()
+        if (conn == null || !session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
             return@withContext
         }
 
         _isRefreshingFeed.value = true
         try {
             // 1. Fetch real PEP posts from self + roster contacts + followed authors (no fake/demo items)
-            val targetJids = (rosterContacts.value.map { it.jid } + _followedFeedJids.value).distinct()
+            val contactsForAccount = session.smackRosterManager.contacts.value.ifEmpty {
+                rosterContacts.value.filter { it.accountJid.equals(myJid, ignoreCase = true) }
+            }
+            val targetJids = (contactsForAccount.map { it.jid } + _followedFeedJids.value).distinct()
             val fetchedPepPosts = pubSubFeedManager.fetchContactsAndMyPepPosts(
                 connection = conn,
                 myBareJid = myJid,
@@ -6153,7 +7592,11 @@ class XmppRepository(
             )
             if (fetchedPepPosts.isNotEmpty()) {
                 val cutoff24h = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-                val existingStories = database.storyDao().getAllStories().first().associateBy { it.id }
+                val existingStories = if (myJid.isNotBlank()) {
+                    database.storyDao().getAllStoriesForAccount(myJid).first().associateBy { it.id }
+                } else {
+                    database.storyDao().getAllStories().first().associateBy { it.id }
+                }
                 fetchedPepPosts.forEach { post ->
                     if (post.timestamp >= cutoff24h && !existingStories.containsKey(post.id)) {
                         val storyType = when (post.mediaType) {
@@ -6162,7 +7605,7 @@ class XmppRepository(
                             else -> com.ndregil.inchat.data.model.StoryMediaType.TEXT
                         }
                         val cleanAuthor = post.authorJid.trim().substringBefore("/").lowercase()
-                        val contact = rosterContacts.value.find {
+                        val contact = contactsForAccount.find {
                             it.jid.trim().substringBefore("/").equals(cleanAuthor, ignoreCase = true)
                         }
                         val resolvedName = contact?.displayName?.takeIf { it.isNotBlank() } ?: post.authorName
@@ -6178,7 +7621,8 @@ class XmppRepository(
                                 backgroundColorHex = post.backgroundColorHex ?: "#0284C7",
                                 timestamp = post.timestamp,
                                 isMine = isMine,
-                                isViewed = isMine
+                                isViewed = isMine,
+                                accountJid = myJid
                             )
                         )
                     }
@@ -6189,13 +7633,21 @@ class XmppRepository(
             }
 
             // 2. Refresh Jelajah public MUC room only if user has already joined / enabled auto-join for it
-            val jelajahCfg = database.roomConfigDao().getRoomConfigSync(JELAJAH_MUC_JID)
-            val jelajahDb = database.roomDao().getRoomByJid(JELAJAH_MUC_JID)
-            if (smackMucManager.isRoomJoined(JELAJAH_MUC_JID) || jelajahCfg?.isAutoJoin == true || jelajahDb?.isAutoJoin == true) {
-                ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = true)
+            val jelajahCfg = if (myJid.isNotBlank()) {
+                database.roomConfigDao().getRoomConfigSyncForAccount(myJid, JELAJAH_MUC_JID)
+            } else {
+                database.roomConfigDao().getRoomConfigSync(JELAJAH_MUC_JID)
+            }
+            val jelajahDb = if (myJid.isNotBlank()) {
+                database.roomDao().getRoomByJidForAccount(myJid, JELAJAH_MUC_JID)
+            } else {
+                database.roomDao().getRoomByJid(JELAJAH_MUC_JID)
+            }
+            if (session.smackMucManager.isRoomJoined(JELAJAH_MUC_JID) || jelajahCfg?.isAutoJoin == true || jelajahDb?.isAutoJoin == true) {
+                ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = true, accountJid = myJid)
             }
         } catch (e: Exception) {
-            Log.w("XmppRepository", "refreshFeed error: ${e.message}")
+            Log.w("XmppRepository", "[$myJid] refreshFeed error: ${e.message}")
         } finally {
             _isRefreshingFeed.value = false
         }
@@ -6568,7 +8020,7 @@ class XmppRepository(
                                     } catch (_: Exception) { null }
                                 }
 
-                                val avatarBytes = smackAvatarManager.getAvatar(authorJid)
+                                val avatarBytes = getAvatarForAccount(null, authorJid)
 
                                 com.ndregil.inchat.ui.model.FeedPost(
                                     id = id,
@@ -6602,7 +8054,8 @@ class XmppRepository(
 
     suspend fun publishJelajahMucPost(
         text: String,
-        mediaUri: android.net.Uri? = null
+        mediaUri: android.net.Uri? = null,
+        accountJid: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isBlank() && mediaUri == null) {
@@ -6619,9 +8072,12 @@ class XmppRepository(
                     Exception("Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }}).")
                 )
             }
-            val account = currentAccount.value
-            val rawJid = account.jid.ifBlank {
-                if (account.username.isNotBlank() && account.domain.isNotBlank()) "${account.username}@${account.domain}" else ""
+            val session = resolveSession(accountJid)
+            val account = session.accountModel.takeIf { it.jid.isNotBlank() } ?: currentAccount.value
+            val rawJid = session.accountJid.ifBlank {
+                account.jid.ifBlank {
+                    if (account.username.isNotBlank() && account.domain.isNotBlank()) "${account.username}@${account.domain}" else ""
+                }
             }
             val myJid = rawJid.trim().substringBefore("/").lowercase()
             if (myJid.isBlank()) {
@@ -6636,8 +8092,8 @@ class XmppRepository(
             var uploadedUrl: String? = null
             var mediaTypeStr = "TEXT"
             if (mediaUri != null) {
-                val conn = smackConnectionManager.getRawConnection()
-                if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                val conn = session.smackConnectionManager.getRawConnection()
+                if (conn == null || !session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
                     return@withContext Result.failure(
                         Exception("Harus terhubung ke server XMPP untuk mengunggah media Jelajah.")
                     )
@@ -6659,7 +8115,7 @@ class XmppRepository(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w("XmppRepository", "Upload media for Firestore jelajah post failed: ${e.message}")
+                    Log.w("XmppRepository", "[$myJid] Upload media for Firestore jelajah post failed: ${e.message}")
                     return@withContext Result.failure(
                         Exception(e.message ?: "Gagal mengunggah media postingan Jelajah.")
                     )
@@ -6700,9 +8156,10 @@ class XmppRepository(
         }
     }
 
-    fun toggleLikeFeedPost(post: com.ndregil.inchat.ui.model.FeedPost) {
+    fun toggleLikeFeedPost(post: com.ndregil.inchat.ui.model.FeedPost, accountJid: String? = null) {
         scope.launch(Dispatchers.IO) {
-            val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+            val session = resolveSession(accountJid, post.roomJid)
+            val myJid = session.accountJid.ifBlank { currentAccount.value.jid.trim().substringBefore("/").lowercase() }
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
@@ -6718,8 +8175,8 @@ class XmppRepository(
                         transaction.update(docRef, "likes", newLikes)
                     }.await()
 
-                    val conn = smackConnectionManager.getRawConnection()
-                    if (conn != null && smackConnectionManager.isConnected() &&
+                    val conn = session.smackConnectionManager.getRawConnection()
+                    if (conn != null && session.smackConnectionManager.isConnected() &&
                         targetAuthorBare.isNotBlank() && targetAuthorBare.contains("@") &&
                         !targetAuthorBare.equals(myJid, ignoreCase = true)
                     ) {
@@ -6757,12 +8214,12 @@ class XmppRepository(
 
             // Notify author via XMPP stanza if not own post and target is a real user JID (not a MUC room JID)
             val targetBare = post.authorJid.trim().substringBefore("/").lowercase()
-            val conn = smackConnectionManager.getRawConnection()
-            if (conn != null && smackConnectionManager.isConnected() &&
+            val conn = session.smackConnectionManager.getRawConnection()
+            if (conn != null && session.smackConnectionManager.isConnected() &&
                 targetBare.isNotBlank() && targetBare.contains("@") &&
                 !targetBare.equals(myJid, ignoreCase = true) &&
                 !targetBare.equals(JELAJAH_MUC_JID, ignoreCase = true) &&
-                !isMucJid(targetBare)
+                !isMucJid(targetBare, myJid)
             ) {
                 try {
                     val payload = org.json.JSONObject().apply {
@@ -6793,7 +8250,8 @@ class XmppRepository(
         replyToAuthorName: String? = null,
         replyTargetJid: String? = null,
         replyTargetMessageId: String? = null,
-        replyToTargetNick: String? = null
+        replyToTargetNick: String? = null,
+        accountJid: String? = null
     ) {
         val cleanText = text.trim()
         if (cleanText.isBlank() && mediaUri == null) return
@@ -6809,9 +8267,12 @@ class XmppRepository(
                         _feedCommentError.value = "Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }})."
                         return@launch
                     }
-                    val account = currentAccount.value
-                    val rawJid = account.jid.ifBlank {
-                        if (account.username.isNotBlank() && account.domain.isNotBlank()) "${account.username}@${account.domain}" else ""
+                    val session = resolveSession(accountJid)
+                    val account = session.accountModel.takeIf { it.jid.isNotBlank() } ?: currentAccount.value
+                    val rawJid = session.accountJid.ifBlank {
+                        account.jid.ifBlank {
+                            if (account.username.isNotBlank() && account.domain.isNotBlank()) "${account.username}@${account.domain}" else ""
+                        }
                     }
                     val myJid = rawJid.trim().substringBefore("/").lowercase()
                     if (myJid.isBlank()) {
@@ -6828,8 +8289,8 @@ class XmppRepository(
                     var commentMime: String? = null
 
                     if (mediaUri != null) {
-                        val conn = smackConnectionManager.getRawConnection()
-                        if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                        val conn = session.smackConnectionManager.getRawConnection()
+                        if (conn == null || !session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
                             _feedCommentError.value = "Harus terhubung ke server XMPP untuk mengirim lampiran komentar."
                             return@launch
                         }
@@ -6849,7 +8310,7 @@ class XmppRepository(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            Log.w("XmppRepository", "Upload comment media failed: ${e.message}")
+                            Log.w("XmppRepository", "[$myJid] Upload comment media failed: ${e.message}")
                             _feedCommentError.value = e.message ?: "Gagal mengunggah lampiran komentar."
                             return@launch
                         }
@@ -6905,8 +8366,8 @@ class XmppRepository(
                         transaction.update(docRef, "comments", comments + commentMap)
                     }.await()
 
-                    val conn = smackConnectionManager.getRawConnection()
-                    if (conn != null && smackConnectionManager.isConnected() &&
+                    val conn = session.smackConnectionManager.getRawConnection()
+                    if (conn != null && session.smackConnectionManager.isConnected() &&
                         targetAuthorBare.isNotBlank() && targetAuthorBare.contains("@") &&
                         !targetAuthorBare.equals(myJid, ignoreCase = true)
                     ) {
@@ -6953,21 +8414,32 @@ class XmppRepository(
                 _isSendingFeedComment.value = true
                 _feedCommentError.value = null
                 try {
-                    if (targetRoomJid.equals(JELAJAH_MUC_JID, ignoreCase = true) && !smackMucManager.isRoomJoined(targetRoomJid)) {
-                        ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = false)
+                    val acct = resolveAccountForRoom(targetRoomJid, accountJid)
+                    val session = resolveSession(acct, targetRoomJid)
+                    if (targetRoomJid.equals(JELAJAH_MUC_JID, ignoreCase = true) && !session.smackMucManager.isRoomJoined(targetRoomJid)) {
+                        ensureJelajahMucJoinedAndAutoJoin(forceMamRefresh = false, accountJid = acct)
                     }
-                    if (!smackMucManager.isRoomJoined(targetRoomJid)) {
+                    if (!session.smackMucManager.isRoomJoined(targetRoomJid)) {
                         _feedCommentError.value = _exploreFeedStatus.value ?: "Gagal mengirim komentar ke Jelajah. Pastikan koneksi terhubung."
                         return@launch
                     }
 
-                    val roomCfg = database.roomConfigDao().getRoomConfigSync(targetRoomJid)
-                    val roomEntity = database.roomDao().getRoomByJid(targetRoomJid)
+                    val roomCfg = if (acct.isNotBlank()) {
+                        database.roomConfigDao().getRoomConfigSyncForAccount(acct, targetRoomJid)
+                    } else {
+                        database.roomConfigDao().getRoomConfigSync(targetRoomJid)
+                    }
+                    val roomEntity = if (acct.isNotBlank()) {
+                        database.roomDao().getRoomByJidForAccount(acct, targetRoomJid)
+                    } else {
+                        database.roomDao().getRoomByJid(targetRoomJid)
+                    }
+                    val acctModel = session.accountModel.takeIf { it.jid.isNotBlank() } ?: currentAccount.value
                     val myNick = roomCfg?.nickname?.takeIf { it.isNotBlank() }
                         ?: roomEntity?.myNickname?.takeIf { it.isNotBlank() }
-                        ?: currentAccount.value.nickname.ifBlank {
-                            currentAccount.value.username.ifBlank {
-                                currentAccount.value.jid.substringBefore("@").ifBlank { "InChatUser" }
+                        ?: acctModel.nickname.ifBlank {
+                            acctModel.username.ifBlank {
+                                acctModel.jid.substringBefore("@").ifBlank { "InChatUser" }
                             }
                         }
 
@@ -7012,7 +8484,8 @@ class XmppRepository(
                             replyToMessageId = exactReplyId,
                             replyToSender = targetSenderName,
                             replyToText = targetSnippet,
-                            replyToTargetJid = targetOccupantOrJid
+                            replyToTargetJid = targetOccupantOrJid,
+                            accountJid = acct
                         )
                     } else {
                         sendMessage(
@@ -7022,7 +8495,8 @@ class XmppRepository(
                             replyToMessageId = exactReplyId,
                             replyToSender = targetSenderName,
                             replyToText = targetSnippet,
-                            replyToTargetJid = targetOccupantOrJid
+                            replyToTargetJid = targetOccupantOrJid,
+                            accountJid = acct
                         )
                     }
 
@@ -7042,21 +8516,24 @@ class XmppRepository(
             _isSendingFeedComment.value = true
             _feedCommentError.value = null
             try {
-                val account = currentAccount.value
-                val myJid = account.jid.ifBlank { "${account.username}@${account.domain}" }
-                    .trim().substringBefore("/").lowercase()
+                val session = resolveSession(accountJid)
+                val account = session.accountModel.takeIf { it.jid.isNotBlank() } ?: currentAccount.value
+                val myJid = session.accountJid.ifBlank {
+                    account.jid.ifBlank { "${account.username}@${account.domain}" }
+                        .trim().substringBefore("/").lowercase()
+                }
                 val myNick = account.nickname.ifBlank {
                     account.username.ifBlank { myJid.substringBefore("@") }
                 }
 
-                val conn = smackConnectionManager.getRawConnection()
+                val conn = session.smackConnectionManager.getRawConnection()
                 var remoteUrl: String? = null
                 var uploadedFileName: String? = null
                 var uploadedMime: String? = null
                 var commentMediaType = com.ndregil.inchat.ui.model.FeedMediaType.TEXT
 
                 if (mediaUri != null) {
-                    if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+                    if (conn == null || !session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
                         _feedCommentError.value = "Harus terhubung ke server XMPP untuk mengirim lampiran komentar."
                         return@launch
                     }
@@ -7108,7 +8585,7 @@ class XmppRepository(
                 _feedInteractions.value = currentMap
                 pubSubFeedManager.saveInteractions(myJid, currentMap)
 
-                if (conn != null && smackConnectionManager.isConnected()) {
+                if (conn != null && session.smackConnectionManager.isConnected()) {
                     val recipients = listOfNotNull(
                         post.authorJid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() && it.contains("@") },
                         replyTargetJid?.trim()?.substringBefore("/")?.lowercase()?.takeIf { it.isNotBlank() && it.contains("@") }
@@ -7153,10 +8630,12 @@ class XmppRepository(
 
     fun toggleLikeFeedComment(
         post: com.ndregil.inchat.ui.model.FeedPost,
-        comment: com.ndregil.inchat.ui.model.FeedComment
+        comment: com.ndregil.inchat.ui.model.FeedComment,
+        accountJid: String? = null
     ) {
         scope.launch(Dispatchers.IO) {
-            val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+            val session = resolveSession(accountJid, post.roomJid)
+            val myJid = session.accountJid.ifBlank { currentAccount.value.jid.trim().substringBefore("/").lowercase() }
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
@@ -7201,8 +8680,8 @@ class XmppRepository(
             _feedInteractions.value = currentMap
             pubSubFeedManager.saveInteractions(myJid, currentMap)
 
-            val conn = smackConnectionManager.getRawConnection()
-            if (conn != null && smackConnectionManager.isConnected()) {
+            val conn = session.smackConnectionManager.getRawConnection()
+            if (conn != null && session.smackConnectionManager.isConnected()) {
                 val recipients = listOf(
                     comment.authorJid.trim().substringBefore("/").lowercase(),
                     post.authorJid.trim().substringBefore("/").lowercase()
@@ -7211,7 +8690,7 @@ class XmppRepository(
                         it.contains("@") &&
                         !it.equals(myJid, ignoreCase = true) &&
                         !it.equals(JELAJAH_MUC_JID, ignoreCase = true) &&
-                        !isMucJid(it)
+                        !isMucJid(it, myJid)
                 }
 
                 if (recipients.isNotEmpty()) {
@@ -7474,14 +8953,15 @@ class XmppRepository(
         }
     }
 
-    fun toggleFollowFeedAuthor(authorJid: String) {
+    fun toggleFollowFeedAuthor(authorJid: String, accountJid: String? = null) {
         val cleanTarget = authorJid.trim().substringBefore("/").lowercase()
+        val session = resolveSession(accountJid)
+        val myJid = session.accountJid.ifBlank { currentAccount.value.jid.trim().substringBefore("/").lowercase() }
         if (cleanTarget.isBlank() ||
             cleanTarget.equals(JELAJAH_MUC_JID, ignoreCase = true) ||
-            isMucJid(cleanTarget)
+            isMucJid(cleanTarget, myJid)
         ) return
         scope.launch(Dispatchers.IO) {
-            val myJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
             val current = _followedFeedJids.value.toMutableSet()
             val nowFollowing = if (current.contains(cleanTarget)) {
                 current.remove(cleanTarget)
@@ -7494,8 +8974,8 @@ class XmppRepository(
             pubSubFeedManager.saveFollowedJids(myJid, current)
 
             if (nowFollowing) {
-                val conn = smackConnectionManager.getRawConnection()
-                if (conn != null && smackConnectionManager.isConnected() && smackConnectionManager.isAuthenticated()) {
+                val conn = session.smackConnectionManager.getRawConnection()
+                if (conn != null && session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
                     val pepPosts = pubSubFeedManager.fetchContactsAndMyPepPosts(conn, myJid, listOf(cleanTarget))
                     if (pepPosts.isNotEmpty()) {
                         _pepFeedPosts.value = (_pepFeedPosts.value + pepPosts)
@@ -7509,9 +8989,10 @@ class XmppRepository(
 
     // --- XEP-0055 Jabber User Search (Temukan Tab) ---
 
-    suspend fun discoverXep0055Services() = withContext(Dispatchers.IO) {
-        val conn = smackConnectionManager.getRawConnection()
-        if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+    suspend fun discoverXep0055Services(accountJid: String? = null) = withContext(Dispatchers.IO) {
+        val session = resolveSession(accountJid)
+        val conn = session.smackConnectionManager.getRawConnection()
+        if (conn == null || !session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
             _xep0055State.value = _xep0055State.value.copy(
                 isDiscoveringServices = false,
                 hasCompletedDiscovery = false,
@@ -7555,10 +9036,15 @@ class XmppRepository(
         }
     }
 
-    suspend fun searchUsersXep0055(query: String, serviceDomain: String? = null) = withContext(Dispatchers.IO) {
+    suspend fun searchUsersXep0055(
+        query: String,
+        serviceDomain: String? = null,
+        accountJid: String? = null
+    ) = withContext(Dispatchers.IO) {
         val trimmedQuery = query.trim()
-        val conn = smackConnectionManager.getRawConnection()
-        if (conn == null || !smackConnectionManager.isConnected() || !smackConnectionManager.isAuthenticated()) {
+        val session = resolveSession(accountJid)
+        val conn = session.smackConnectionManager.getRawConnection()
+        if (conn == null || !session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
             _xep0055State.value = _xep0055State.value.copy(
                 isSearching = false,
                 errorMessage = "Belum terhubung ke server XMPP."
@@ -7584,7 +9070,7 @@ class XmppRepository(
         )
 
         result.onSuccess { (usedService, detectedFormat, users) ->
-            val myBareJid = currentAccount.value.jid.trim().substringBefore("/").lowercase()
+            val myBareJid = session.accountJid.ifBlank { currentAccount.value.jid.trim().substringBefore("/").lowercase() }
             val filtered = users.filterNot { myBareJid.isNotBlank() && it.jid.equals(myBareJid, ignoreCase = true) }
             val updatedServices = (_xep0055State.value.discoveredServices + usedService)
                 .map { it.trim().lowercase() }
@@ -7625,35 +9111,59 @@ class XmppRepository(
         _xep0055State.value = _xep0055State.value.copy(errorMessage = null)
     }
 
-    suspend fun rejectSubscriptionRequest(jid: String): Result<Unit> {
-        return smackRosterManager.rejectSubscriptionRequest(jid)
+    suspend fun rejectSubscriptionRequest(jid: String, accountJid: String? = null): Result<Unit> {
+        val res = resolveSession(accountJid, jid).smackRosterManager.rejectSubscriptionRequest(jid)
+        refreshAggregateRosters()
+        return res
     }
 
-    fun getContactPresence(jid: String): UserPresence {
-        return smackRosterManager.getContactPresence(jid)
+    fun getContactPresence(jid: String, accountJid: String? = null): UserPresence {
+        return resolveSession(accountJid, jid).smackRosterManager.getContactPresence(jid)
     }
 
-    fun refreshRoomOccupants(roomJid: String) {
-        smackMucManager.refreshOccupants(roomJid)
-        val liveCount = smackMucManager.getRoomOccupantsCount(roomJid)
+    fun refreshRoomOccupants(roomJid: String, accountJid: String? = null) {
+        val session = resolveSession(accountJid, roomJid)
+        session.smackMucManager.refreshOccupants(roomJid)
+        val liveCount = session.smackMucManager.getRoomOccupantsCount(roomJid)
         if (liveCount > 0) {
+            val acct = session.accountJid
             scope.launch(Dispatchers.IO) {
-                database.roomDao().updateOccupantCount(roomJid, liveCount)
+                if (acct.isNotBlank()) {
+                    database.roomDao().updateOccupantCountForAccount(acct, roomJid, liveCount)
+                } else {
+                    database.roomDao().updateOccupantCount(roomJid, liveCount)
+                }
             }
         }
     }
 
-    suspend fun refreshAllRoomOccupantCounts() = withContext(Dispatchers.IO) {
+    suspend fun refreshAllRoomOccupantCounts(accountJid: String? = null) = withContext(Dispatchers.IO) {
         try {
-            val rooms = database.roomDao().getAllRoomsList().filter { it.isGroupChat }
+            val cleanAcct = normalizeBareJid(accountJid)
+            val rooms = if (cleanAcct.isNotBlank()) {
+                database.roomDao().getAllRoomsListForAccount(cleanAcct)
+            } else {
+                database.roomDao().getAllRoomsList()
+            }.filter { it.isGroupChat }
             for (room in rooms) {
-                val liveCount = smackMucManager.getRoomOccupantsCount(room.jid)
+                val acct = normalizeBareJid(room.accountJid)
+                val session = if (acct.isNotBlank()) sessions[acct] else resolveSession(null, room.jid)
+                if (session == null) continue
+                val liveCount = session.smackMucManager.getRoomOccupantsCount(room.jid)
                 if (liveCount > 0) {
-                    database.roomDao().updateOccupantCount(room.jid, liveCount)
-                } else if (smackConnectionManager.isConnected()) {
-                    val queried = smackMucManager.queryRoomOccupantsCount(room.jid)
+                    if (acct.isNotBlank()) {
+                        database.roomDao().updateOccupantCountForAccount(acct, room.jid, liveCount)
+                    } else {
+                        database.roomDao().updateOccupantCount(room.jid, liveCount)
+                    }
+                } else if (session.smackConnectionManager.isConnected()) {
+                    val queried = session.smackMucManager.queryRoomOccupantsCount(room.jid)
                     if (queried > 0) {
-                        database.roomDao().updateOccupantCount(room.jid, queried)
+                        if (acct.isNotBlank()) {
+                            database.roomDao().updateOccupantCountForAccount(acct, room.jid, queried)
+                        } else {
+                            database.roomDao().updateOccupantCount(room.jid, queried)
+                        }
                     }
                 }
             }
@@ -7662,48 +9172,70 @@ class XmppRepository(
         }
     }
 
-    suspend fun updateUserPresence(presence: UserPresence, statusMessage: String) {
+    suspend fun updateUserPresence(presence: UserPresence, statusMessage: String, accountJid: String? = null) {
+        val targets = if (!accountJid.isNullOrBlank()) {
+            listOf(resolveSession(accountJid))
+        } else {
+            sessions.values.toList().ifEmpty { listOf(focusedSession()) }
+        }
+        targets.forEach { session ->
+            session.userPresence.value = presence
+            session.userStatusMessage.value = statusMessage
+            try {
+                session.smackConnectionManager.updatePresence(presence, statusMessage)
+            } catch (_: Exception) {
+            }
+            try {
+                session.smackMucManager.updatePresenceInRooms(presence, statusMessage)
+            } catch (_: Exception) {
+            }
+        }
         _userPresence.value = presence
         _userStatusMessage.value = statusMessage
-
-        // 1. Update Smack TCP Connection presence (broadcasts to all roster contacts via XMPP server)
-        try {
-            smackConnectionManager.updatePresence(presence, statusMessage)
-        } catch (e: Exception) {
-            // Handled safely
-        }
-
-        // 2. Broadcast presence to all joined MUC rooms in Smack
-        try {
-            smackMucManager.updatePresenceInRooms(presence, statusMessage)
-        } catch (e: Exception) {
-            // Handled safely
-        }
+        refreshAggregateConnectionStates()
     }
 
-    fun sendRawStanza(xml: String) {
-        smackConnectionManager.sendRawStanza(xml)
+    fun sendRawStanza(xml: String, accountJid: String? = null) {
+        resolveSession(accountJid).smackConnectionManager.sendRawStanza(xml)
     }
 
-    suspend fun grantNone(roomJid: String, jid: String) = smackMucManager.grantNone(roomJid, jid)
-    suspend fun grantModerator(roomJid: String, nickname: String) = smackMucManager.grantModerator(roomJid, nickname)
-    suspend fun revokeModerator(roomJid: String, nickname: String) = smackMucManager.revokeModerator(roomJid, nickname)
-    suspend fun grantMembership(roomJid: String, jid: String) = smackMucManager.grantMembership(roomJid, jid)
-    suspend fun revokeMembership(roomJid: String, jid: String) = smackMucManager.revokeMembership(roomJid, jid)
-    suspend fun grantAdmin(roomJid: String, jid: String) = smackMucManager.grantAdmin(roomJid, jid)
-    suspend fun revokeAdmin(roomJid: String, jid: String) = smackMucManager.revokeAdmin(roomJid, jid)
-    suspend fun grantOwnership(roomJid: String, jid: String) = smackMucManager.grantOwnership(roomJid, jid)
-    suspend fun revokeOwnership(roomJid: String, jid: String) = smackMucManager.revokeOwnership(roomJid, jid)
-    suspend fun grantVoice(roomJid: String, nickname: String) = smackMucManager.grantVoice(roomJid, nickname)
-    suspend fun revokeVoice(roomJid: String, nickname: String) = smackMucManager.revokeVoice(roomJid, nickname)
-    suspend fun banUser(roomJid: String, jid: String, reason: String?) = smackMucManager.banUser(roomJid, jid, reason)
-    suspend fun unbanUser(roomJid: String, jid: String) = smackMucManager.unbanUser(roomJid, jid)
-    suspend fun kickParticipant(roomJid: String, nickname: String, reason: String?) = smackMucManager.kickParticipant(roomJid, nickname, reason)
+    suspend fun grantNone(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.grantNone(roomJid, jid)
+    suspend fun grantModerator(roomJid: String, nickname: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.grantModerator(roomJid, nickname)
+    suspend fun revokeModerator(roomJid: String, nickname: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.revokeModerator(roomJid, nickname)
+    suspend fun grantMembership(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.grantMembership(roomJid, jid)
+    suspend fun revokeMembership(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.revokeMembership(roomJid, jid)
+    suspend fun grantAdmin(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.grantAdmin(roomJid, jid)
+    suspend fun revokeAdmin(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.revokeAdmin(roomJid, jid)
+    suspend fun grantOwnership(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.grantOwnership(roomJid, jid)
+    suspend fun revokeOwnership(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.revokeOwnership(roomJid, jid)
+    suspend fun grantVoice(roomJid: String, nickname: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.grantVoice(roomJid, nickname)
+    suspend fun revokeVoice(roomJid: String, nickname: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.revokeVoice(roomJid, nickname)
+    suspend fun banUser(roomJid: String, jid: String, reason: String?, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.banUser(roomJid, jid, reason)
+    suspend fun unbanUser(roomJid: String, jid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.unbanUser(roomJid, jid)
+    suspend fun kickParticipant(roomJid: String, nickname: String, reason: String?, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.kickParticipant(roomJid, nickname, reason)
 
-    suspend fun getOwners(roomJid: String) = smackMucManager.getOwners(roomJid)
-    suspend fun getAdmins(roomJid: String) = smackMucManager.getAdmins(roomJid)
-    suspend fun getMembers(roomJid: String) = smackMucManager.getMembers(roomJid)
-    suspend fun getOutcasts(roomJid: String) = smackMucManager.getOutcasts(roomJid)
+    suspend fun getOwners(roomJid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.getOwners(roomJid)
+    suspend fun getAdmins(roomJid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.getAdmins(roomJid)
+    suspend fun getMembers(roomJid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.getMembers(roomJid)
+    suspend fun getOutcasts(roomJid: String, accountJid: String? = null) =
+        resolveSession(accountJid, roomJid).smackMucManager.getOutcasts(roomJid)
 
     private fun isMucDomainHeuristic(domain: String): Boolean {
         return domain.contains("conference", ignoreCase = true) ||
@@ -7730,27 +9262,45 @@ class XmppRepository(
 
     private suspend fun detectMucJidWithSource(
         jid: String,
-        allowNetworkDisco: Boolean = true
+        allowNetworkDisco: Boolean = true,
+        accountJid: String? = null
     ): Pair<Boolean, String> {
         val cleanBare = jid.trim().substringBefore("/").lowercase()
         if (cleanBare.isBlank() || !cleanBare.contains("@")) {
             return false to "invalid_jid"
         }
+        val acct = normalizeBareJid(accountJid)
         // (a) Room ada di activeMucs / smackMucManager.isRoomJoined
-        if (smackMucManager.isRoomInActiveMucs(cleanBare) || smackMucManager.isRoomJoined(cleanBare)) {
+        val inActiveMucs = if (acct.isNotBlank()) {
+            val s = sessions[acct]
+            s != null && (s.smackMucManager.isRoomInActiveMucs(cleanBare) || s.smackMucManager.isRoomJoined(cleanBare))
+        } else {
+            sessions.values.any { it.smackMucManager.isRoomInActiveMucs(cleanBare) || it.smackMucManager.isRoomJoined(cleanBare) }
+        }
+        if (inActiveMucs) {
             return true to "activeMucs/isRoomJoined"
         }
         // (b) RoomEntity.isGroupChat / RoomConfigEntity.isGroupChat tersimpan
-        val roomEntity = database.roomDao().getRoomByJid(cleanBare)
+        val roomEntity = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, cleanBare)
+        } else {
+            database.roomDao().getRoomByJid(cleanBare)
+        }
         if (roomEntity != null) {
-            roomGroupChatCache[cleanBare] = roomEntity.isGroupChat
+            val resolvedAcct = acct.ifBlank { normalizeBareJid(roomEntity.accountJid) }
+            roomGroupChatCache[compositeRoomKey(resolvedAcct, cleanBare)] = roomEntity.isGroupChat
             if (roomEntity.isGroupChat) {
                 return true to "RoomEntity(isGroupChat=true)"
             }
         }
-        val roomConfig = database.roomConfigDao().getRoomConfigSync(cleanBare)
+        val roomConfig = if (acct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigSyncForAccount(acct, cleanBare)
+        } else {
+            database.roomConfigDao().getRoomConfigSync(cleanBare)
+        }
         if (roomConfig != null) {
-            roomConfigGroupChatCache[cleanBare] = roomConfig.isGroupChat
+            val resolvedAcct = acct.ifBlank { normalizeBareJid(roomConfig.accountJid) }
+            roomConfigGroupChatCache[compositeRoomKey(resolvedAcct, cleanBare)] = roomConfig.isGroupChat
             if (roomConfig.isGroupChat) {
                 return true to "RoomConfigEntity(isGroupChat=true)"
             }
@@ -7768,7 +9318,13 @@ class XmppRepository(
                 return cached to "discoCache($domain=$cached)"
             }
             if (allowNetworkDisco) {
-                val conn = smackConnectionManager.getRawConnection()
+                val conn = if (acct.isNotBlank()) {
+                    sessions[acct]?.smackConnectionManager?.getRawConnection()
+                } else {
+                    sessions.values.firstOrNull {
+                        it.smackConnectionManager.isConnected() && it.smackConnectionManager.isAuthenticated()
+                    }?.smackConnectionManager?.getRawConnection()
+                }
                 if (conn != null && conn.isConnected && conn.isAuthenticated) {
                     val discoResult = queryDomainIsConference(conn, domain)
                     if (discoResult != null) {
@@ -7783,20 +9339,37 @@ class XmppRepository(
         return heuristic to "domainHeuristicFallback($domain -> $heuristic)"
     }
 
-    fun isMucJid(jid: String): Boolean {
+    fun isMucJid(jid: String, accountJid: String? = null): Boolean {
         val cleanBare = jid.trim().substringBefore("/").lowercase()
         if (cleanBare.isBlank() || !cleanBare.contains("@")) return false
+        val acct = normalizeBareJid(accountJid)
         // (a) Room ada di activeMucs / smackMucManager.isRoomJoined
-        if (smackMucManager.isRoomInActiveMucs(cleanBare) || smackMucManager.isRoomJoined(cleanBare)) {
+        val inActiveMucs = if (acct.isNotBlank()) {
+            val s = sessions[acct]
+            s != null && (s.smackMucManager.isRoomInActiveMucs(cleanBare) || s.smackMucManager.isRoomJoined(cleanBare))
+        } else {
+            sessions.values.any { it.smackMucManager.isRoomInActiveMucs(cleanBare) || it.smackMucManager.isRoomJoined(cleanBare) }
+        }
+        if (inActiveMucs) {
             return true
         }
         // (b) RoomEntity.isGroupChat / RoomConfigEntity.isGroupChat tersimpan di cache DB
-        roomGroupChatCache[cleanBare]?.let { isGroup ->
+        val cachedGroup = if (acct.isNotBlank()) {
+            roomGroupChatCache[compositeRoomKey(acct, cleanBare)]
+        } else {
+            roomGroupChatCache.entries.firstOrNull { it.key.endsWith("|$cleanBare") }?.value
+        }
+        val cachedConfigGroup = if (acct.isNotBlank()) {
+            roomConfigGroupChatCache[compositeRoomKey(acct, cleanBare)]
+        } else {
+            roomConfigGroupChatCache.entries.firstOrNull { it.key.endsWith("|$cleanBare") }?.value
+        }
+        cachedGroup?.let { isGroup ->
             if (isGroup) return true
-            if (roomConfigGroupChatCache[cleanBare] == true) return true
+            if (cachedConfigGroup == true) return true
             return false
         }
-        roomConfigGroupChatCache[cleanBare]?.let { return it }
+        cachedConfigGroup?.let { return it }
         // (c) Service Discovery identity category "conference" per domain (cache + async refresh)
         val domain = cleanBare.substringAfter("@", "")
         if (domain.isNotBlank()) {
@@ -7804,7 +9377,13 @@ class XmppRepository(
             if (mucDomainDiscoInFlight.add(domain)) {
                 scope.launch(Dispatchers.IO) {
                     try {
-                        val conn = smackConnectionManager.getRawConnection()
+                        val conn = if (acct.isNotBlank()) {
+                            sessions[acct]?.smackConnectionManager?.getRawConnection()
+                        } else {
+                            sessions.values.firstOrNull {
+                                it.smackConnectionManager.isConnected() && it.smackConnectionManager.isAuthenticated()
+                            }?.smackConnectionManager?.getRawConnection()
+                        }
                         if (conn != null && conn.isConnected && conn.isAuthenticated) {
                             queryDomainIsConference(conn, domain)?.let { res ->
                                 mucDomainDiscoCache[domain] = res
@@ -7818,6 +9397,31 @@ class XmppRepository(
         }
         // (d) Fallback terakhir: heuristik nama domain
         return isMucDomainHeuristic(domain)
+    }
+
+    fun isRoomJoined(roomJid: String, accountJid: String? = null): Boolean {
+        val cleanRoom = normalizeBareJid(roomJid)
+        if (cleanRoom.isBlank()) return false
+        val cleanAcct = normalizeBareJid(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            return sessions[cleanAcct]?.smackMucManager?.isRoomJoined(cleanRoom) == true
+        }
+        return resolveSession(null, cleanRoom).smackMucManager.isRoomJoined(cleanRoom)
+    }
+
+    fun hookMucMessageListener(
+        roomJid: String,
+        accountJid: String? = null,
+        onMessage: (XmppMessage) -> Unit
+    ): com.ndregil.inchat.data.network.MucMessageListener? {
+        return resolveSession(accountJid, roomJid).smackMucManager.hookMessageListener(roomJid, onMessage)
+    }
+
+    suspend fun discoverItems(
+        domain: String,
+        accountJid: String? = null
+    ): Result<List<com.ndregil.inchat.data.model.DiscoveredItem>> {
+        return resolveSession(accountJid).smackDiscoManager.discoverItems(domain)
     }
 
     private fun attachInternalControlHints(message: org.jivesoftware.smack.packet.Message) {
@@ -7843,18 +9447,11 @@ class XmppRepository(
     }
 }
 
-private fun AccountEntity.toModel(): XmppAccount = XmppAccount(
-    jid = jid,
-    username = username,
-    domain = domain,
-    nickname = nickname,
-    host = host,
-    port = port,
-    useTls = useTls,
-    statusMessage = statusMessage
-)
-
-private fun XmppAccount.toEntity(password: String = ""): AccountEntity = AccountEntity(
+private fun XmppAccount.toEntity(
+    password: String = "",
+    isActive: Boolean = this.isActive,
+    lastActiveTime: Long = this.lastActiveTime
+): AccountEntity = AccountEntity(
     jid = jid,
     username = username,
     domain = domain,
@@ -7864,7 +9461,8 @@ private fun XmppAccount.toEntity(password: String = ""): AccountEntity = Account
     useTls = useTls,
     statusMessage = statusMessage,
     password = password,
-    isActive = true
+    isActive = isActive,
+    lastActiveTime = lastActiveTime
 )
 
 private fun RoomEntity.toModel(): XmppRoom = XmppRoom(
@@ -7885,7 +9483,8 @@ private fun RoomEntity.toModel(): XmppRoom = XmppRoom(
     bubbleTheme = bubbleTheme,
     wallpaperStyle = wallpaperStyle,
     isGroupChat = isGroupChat,
-    password = password
+    password = password,
+    accountJid = accountJid
 )
 
 private fun MessageEntity.toModel(): XmppMessage = XmppMessage(
@@ -7910,10 +9509,11 @@ private fun MessageEntity.toModel(): XmppMessage = XmppMessage(
     translatedBody = translatedBody,
     translationLanguage = translationLanguage,
     isEncrypted = isEncrypted,
-    serverMsgId = serverMsgId
+    serverMsgId = serverMsgId,
+    accountJid = accountJid
 )
 
-private fun XmppMessage.toEntity(): MessageEntity = MessageEntity(
+private fun XmppMessage.toEntity(overrideAccountJid: String = accountJid): MessageEntity = MessageEntity(
     id = id,
     roomJid = roomJid,
     senderJid = senderJid,
@@ -7935,5 +9535,6 @@ private fun XmppMessage.toEntity(): MessageEntity = MessageEntity(
     translatedBody = translatedBody,
     translationLanguage = translationLanguage,
     isEncrypted = isEncrypted,
-    serverMsgId = serverMsgId
+    serverMsgId = serverMsgId,
+    accountJid = overrideAccountJid
 )

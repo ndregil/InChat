@@ -140,6 +140,8 @@ import com.ndregil.inchat.R
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.OccupantAffiliation
 import com.ndregil.inchat.data.model.XmppMessage
+import com.ndregil.inchat.ui.components.groupItemsByAccountJid
+import com.ndregil.inchat.ui.components.jidAccordionSections
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.AssistChip
@@ -278,6 +280,14 @@ fun MultiRoomMainScreen(
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
     val connectionError by viewModel.connectionError.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
+    val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
+    val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
+    val accountConnectionErrors by viewModel.accountConnectionErrors.collectAsStateWithLifecycle()
+    val blockedJidsByAccount by viewModel.blockedJidsByAccount.collectAsStateWithLifecycle()
+    val focusedConnectionStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
+        val key = currentAccount.jid.trim().substringBefore("/").lowercase()
+        if (key.isNotBlank()) accountConnectionStatuses[key] ?: connectionStatus else connectionStatus
+    }
     val registrationState by viewModel.registrationState.collectAsStateWithLifecycle()
     val allRooms by viewModel.allRooms.collectAsStateWithLifecycle()
     val filteredRooms by viewModel.filteredRooms.collectAsStateWithLifecycle()
@@ -289,6 +299,8 @@ fun MultiRoomMainScreen(
     val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var showOnlySavedRooms by rememberSaveable { mutableStateOf(false) }
+    var expandedRoomAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
+    var expandedDirectAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
     val messages by viewModel.activeRoomMessages.collectAsStateWithLifecycle()
     val stanzaLogs by viewModel.stanzaLogs.collectAsStateWithLifecycle()
@@ -315,6 +327,7 @@ fun MultiRoomMainScreen(
     val isLoadingOlder by viewModel.isLoadingOlderMessages.collectAsStateWithLifecycle()
     val translationPrefs by viewModel.translationPreferences.collectAsStateWithLifecycle()
     var showTopicDetailDialog by remember { mutableStateOf(false) }
+    var showAddAccountDialog by remember { mutableStateOf(false) }
     var editTopicText by remember(isTopicModalOpen) { mutableStateOf(activeRoom?.topic ?: "") }
     var isWhisperBubbleExpanded by remember { mutableStateOf(false) }
     var showOmemoSecurityDialog by remember { mutableStateOf(false) }
@@ -332,17 +345,23 @@ fun MultiRoomMainScreen(
     val displayedRooms = remember(showOnlySavedRooms, activeSavedRooms, filteredRooms) {
         if (showOnlySavedRooms) activeSavedRooms else filteredRooms.filter { it.isJoined }
     }
-    val activeWindows = remember(showOnlySavedRooms, savedRooms, groupRoomsList, activeRoom?.jid, activeRoom?.isGroupChat) {
+    val activeWindows = remember(showOnlySavedRooms, savedRooms, groupRoomsList, activeRoom?.jid, activeRoom?.accountJid, activeRoom?.isGroupChat) {
         val base = if (showOnlySavedRooms) savedRooms else groupRoomsList
         val activeGroup = activeRoom?.takeIf { it.isGroupChat }
+        val sameRoom: (XmppRoom, XmppRoom) -> Boolean = { a, b ->
+            a.jid.equals(b.jid, ignoreCase = true) &&
+                (a.accountJid.isBlank() || b.accountJid.isBlank() || a.accountJid.equals(b.accountJid, ignoreCase = true))
+        }
         val combined = base.filter {
-            it.isJoined || (activeGroup != null && it.jid.equals(activeGroup.jid, ignoreCase = true))
+            it.isJoined || (activeGroup != null && sameRoom(it, activeGroup))
         }.toMutableList()
-        if (activeGroup != null && combined.none { it.jid.equals(activeGroup.jid, ignoreCase = true) }) {
-            val fromAll = groupRoomsList.find { it.jid.equals(activeGroup.jid, ignoreCase = true) } ?: activeGroup
+        if (activeGroup != null && combined.none { sameRoom(it, activeGroup) }) {
+            val fromAll = groupRoomsList.find { sameRoom(it, activeGroup) } ?: activeGroup
             combined.add(fromAll)
         }
-        combined.distinctBy { it.jid.lowercase() }.sortedBy { it.jid.lowercase() }
+        combined
+            .distinctBy { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }
+            .sortedWith(compareBy({ it.accountJid.lowercase() }, { it.jid.lowercase() }))
     }
     var selectedOccupantForMenu by remember { mutableStateOf<RoomOccupant?>(null) }
     var selectedProfileOccupant by remember { mutableStateOf<Pair<RoomOccupant, org.jivesoftware.smackx.vcardtemp.packet.VCard?>?>(null) }
@@ -559,7 +578,7 @@ fun MultiRoomMainScreen(
         }
     }
 
-    LaunchedEffect(activeRoom?.jid, activeRoom?.isGroupChat) {
+    LaunchedEffect(activeRoom?.jid, activeRoom?.accountJid, activeRoom?.isGroupChat) {
         val room = activeRoom ?: return@LaunchedEffect
         if (room.isGroupChat) {
             if (activeNavIndex != 0) {
@@ -668,17 +687,21 @@ fun MultiRoomMainScreen(
                         .navigationBarsPadding()
                         .padding(bottom = 12.dp)
                 ) {
+                    val myAvatar by viewModel.myAvatar.collectAsStateWithLifecycle()
+                    val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
+                    val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
+                    val stories by viewModel.stories.collectAsStateWithLifecycle()
                     DrawerAccountHeader(
                         currentAccount = currentAccount,
-                        connectionStatus = connectionStatus,
-                        myAvatar = viewModel.myAvatar.collectAsStateWithLifecycle().value,
+                        connectionStatus = focusedConnectionStatus,
+                        myAvatar = myAvatar,
                         onUpdateAvatar = {
                             profileAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        myPresence = viewModel.myPresence.collectAsStateWithLifecycle().value,
-                        myStatusMessage = viewModel.myStatusMessage.collectAsStateWithLifecycle().value,
-                        stories = viewModel.stories.collectAsStateWithLifecycle().value,
-                        onPresenceChange = { viewModel.updateMyPresence(it, viewModel.myStatusMessage.value) },
+                        myPresence = myPresence,
+                        myStatusMessage = myStatusMessage,
+                        stories = stories,
+                        onPresenceChange = { viewModel.updateMyPresence(it, myStatusMessage) },
                         onOpenStories = {
                             rosterSubTabRequest = 0
                             rosterSubTabToken++
@@ -692,6 +715,29 @@ fun MultiRoomMainScreen(
                         onAddStory = {
                             viewModel.openTextStoryComposer()
                             coroutineScope.launch { drawerState.close() }
+                        },
+                        savedAccounts = savedAccounts,
+                        onSwitchAccount = { jid ->
+                            viewModel.switchToSavedAccount(jid)
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onAddAccount = {
+                            showAddAccountDialog = true
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onRemoveAccount = { jid ->
+                            viewModel.removeSavedAccount(jid)
+                        },
+                        accountConnectionStatuses = accountConnectionStatuses,
+                        accountConnectionErrors = accountConnectionErrors,
+                        onSetAccountEnabled = { jid, enabled ->
+                            viewModel.setAccountEnabled(jid, enabled)
+                        },
+                        onReconnectAccount = { jid ->
+                            viewModel.reconnectAccount(jid)
+                        },
+                        getAccountAvatar = { jid ->
+                            viewModel.getAccountAvatar(jid)
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
@@ -1002,6 +1048,10 @@ fun MultiRoomMainScreen(
                                         .testTag("top_bar_room_header")
                                 ) {
                                     if (currentRoom != null) {
+                                        val roomAcctStatus = remember(currentRoom.accountJid, accountConnectionStatuses, focusedConnectionStatus) {
+                                            val key = currentRoom.accountJid.trim().substringBefore("/").lowercase()
+                                            if (key.isNotBlank()) accountConnectionStatuses[key] ?: focusedConnectionStatus else focusedConnectionStatus
+                                        }
                                         // Room Avatar with Connection Status Badge
                                         Box(
                                             modifier = Modifier.size(32.dp),
@@ -1046,7 +1096,7 @@ fun MultiRoomMainScreen(
                                                         .fillMaxSize()
                                                         .clip(CircleShape)
                                                         .background(
-                                                            when (connectionStatus) {
+                                                            when (roomAcctStatus) {
                                                                 ConnectionStatus.CONNECTED -> OnlineGreen
                                                                 ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
                                                                 ConnectionStatus.ERROR -> DndRed
@@ -1059,10 +1109,17 @@ fun MultiRoomMainScreen(
 
                                         Spacer(modifier = Modifier.width(8.dp))
 
-                                        if (connectionStatus == ConnectionStatus.ERROR || connectionStatus == ConnectionStatus.DISCONNECTED) {
+                                        if (roomAcctStatus == ConnectionStatus.ERROR || roomAcctStatus == ConnectionStatus.DISCONNECTED) {
                                             OutlinedButton(
-                                                onClick = { viewModel.reconnect() },
-                                                enabled = connectionStatus != ConnectionStatus.CONNECTING && connectionStatus != ConnectionStatus.AUTHENTICATING,
+                                                onClick = {
+                                                    val targetAcct = currentRoom.accountJid.trim()
+                                                    if (targetAcct.isNotBlank()) {
+                                                        viewModel.reconnectAccount(targetAcct)
+                                                    } else {
+                                                        viewModel.reconnect()
+                                                    }
+                                                },
+                                                enabled = roomAcctStatus != ConnectionStatus.CONNECTING && roomAcctStatus != ConnectionStatus.AUTHENTICATING,
                                                 modifier = Modifier.height(28.dp).padding(end = 6.dp),
                                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -1102,7 +1159,7 @@ fun MultiRoomMainScreen(
                                                 .size(9.dp)
                                                 .clip(CircleShape)
                                                 .background(
-                                                    when (connectionStatus) {
+                                                    when (focusedConnectionStatus) {
                                                         ConnectionStatus.CONNECTED -> OnlineGreen
                                                         ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
                                                         ConnectionStatus.ERROR -> DndRed
@@ -1113,10 +1170,10 @@ fun MultiRoomMainScreen(
 
                                         Spacer(modifier = Modifier.width(6.dp))
 
-                                        if (connectionStatus == ConnectionStatus.ERROR || connectionStatus == ConnectionStatus.DISCONNECTED) {
+                                        if (focusedConnectionStatus == ConnectionStatus.ERROR || focusedConnectionStatus == ConnectionStatus.DISCONNECTED) {
                                             OutlinedButton(
                                                 onClick = { viewModel.reconnect() },
-                                                enabled = connectionStatus != ConnectionStatus.CONNECTING && connectionStatus != ConnectionStatus.AUTHENTICATING,
+                                                enabled = focusedConnectionStatus != ConnectionStatus.CONNECTING && focusedConnectionStatus != ConnectionStatus.AUTHENTICATING,
                                                 modifier = Modifier.height(28.dp).padding(end = 8.dp),
                                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -1441,14 +1498,21 @@ fun MultiRoomMainScreen(
                     // Multi-Room Chat View with dynamic horizontal multi-room switcher tabs
                     // Page 0 = Room List, Page 1..N = Active Rooms
                     
-                    val activeWindowKeys = remember(activeWindows) { activeWindows.map { it.jid.lowercase() } }
+                    val activeWindowKeys = remember(activeWindows) {
+                        activeWindows.map { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }
+                    }
 
-                    LaunchedEffect(activeRoom?.jid, activeRoom?.isGroupChat, activeWindowKeys) {
+                    LaunchedEffect(activeRoom?.jid, activeRoom?.accountJid, activeRoom?.isGroupChat, activeWindowKeys) {
                         val currentActive = activeRoom
                         val targetPage = if (currentActive == null || !currentActive.isGroupChat) {
                             0
                         } else {
-                            val index = activeWindows.indexOfFirst { it.jid.equals(currentActive.jid, ignoreCase = true) }
+                            val index = activeWindows.indexOfFirst {
+                                it.jid.equals(currentActive.jid, ignoreCase = true) &&
+                                    (currentActive.accountJid.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(currentActive.accountJid, ignoreCase = true))
+                            }.let { exact ->
+                                if (exact >= 0) exact else activeWindows.indexOfFirst { it.jid.equals(currentActive.jid, ignoreCase = true) }
+                            }
                             if (index >= 0) index + 1 else 0
                         }
                         if (roomPagerState.currentPage != targetPage) {
@@ -1465,7 +1529,10 @@ fun MultiRoomMainScreen(
                             userScrollEnabled = false,
                             key = { page ->
                                 if (page == 0) "room_list"
-                                else "room_" + (activeWindows.getOrNull(page - 1)?.jid?.lowercase() ?: page.toString())
+                                else {
+                                    val w = activeWindows.getOrNull(page - 1)
+                                    if (w != null) "room_${w.accountJid.lowercase()}|${w.jid.lowercase()}" else "room_$page"
+                                }
                             }
                         ) { page ->
                             if (page == 0) {
@@ -1539,23 +1606,54 @@ fun MultiRoomMainScreen(
                                 } else {
                                     val roomListAvatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
                                     val uniqueDisplayedRooms = remember(displayedRooms) {
-                                        displayedRooms.distinctBy { it.jid.lowercase() }
+                                        displayedRooms.distinctBy {
+                                            "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
+                                        }
+                                    }
+                                    val groupedRooms = remember(uniqueDisplayedRooms, savedAccounts, currentAccount.jid, showOnlySavedRooms, searchQuery) {
+                                        groupItemsByAccountJid(
+                                            items = uniqueDisplayedRooms,
+                                            accountJidSelector = { it.accountJid },
+                                            savedAccounts = savedAccounts,
+                                            fallbackAccountJid = currentAccount.jid,
+                                            includeEmptySavedAccounts = !showOnlySavedRooms && searchQuery.isBlank() && savedAccounts.size > 1,
+                                            defaultGroupLabel = strings.activeAccountBadge
+                                        )
                                     }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        verticalArrangement = Arrangement.spacedBy(0.dp)
                                     ) {
-                                        items(uniqueDisplayedRooms, key = { it.jid.lowercase() }) { room ->
-                                            val roomAvatar = remember(room.jid, roomListAvatarRevision) { viewModel.getRoomAvatar(room.jid) }
+                                        jidAccordionSections(
+                                            groups = groupedRooms,
+                                            expandedKeys = expandedRoomAccounts,
+                                            onToggleGroup = { key, expanded ->
+                                                expandedRoomAccounts = expandedRoomAccounts + (key to expanded)
+                                            },
+                                            sectionTagPrefix = "rooms",
+                                            accountConnectionStatuses = accountConnectionStatuses,
+                                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                                            avatarRevision = roomListAvatarRevision,
+                                            unreadCountForGroup = { g -> g.items.sumOf { it.unreadCount } },
+                                            forceExpandMatching = searchQuery.isNotBlank() || showOnlySavedRooms,
+                                            emptySectionText = strings.emptyAccountSectionLabel,
+                                            itemKey = { _, room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
+                                        ) { room ->
+                                            val roomAvatar = remember(room.jid, room.accountJid, roomListAvatarRevision) {
+                                                viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
+                                            }
+                                            val isSelectedRoom = activeRoom?.jid.equals(room.jid, ignoreCase = true) &&
+                                                (activeRoom?.accountJid.isNullOrBlank() || room.accountJid.isBlank() || activeRoom?.accountJid.equals(room.accountJid, ignoreCase = true))
                                             RoomItemCard(
                                                 room = room,
-                                                isSelected = activeRoom?.jid == room.jid,
-                                                onClick = { 
-                                                    viewModel.selectRoom(room.jid)
+                                                isSelected = isSelectedRoom,
+                                                onClick = {
+                                                    viewModel.selectRoom(room.jid, room.accountJid.ifBlank { null })
                                                 },
                                                 roomAvatar = roomAvatar,
-                                                themePrefs = themePrefs
+                                                themePrefs = themePrefs,
+                                                showAccountBadge = false
                                             )
                                         }
                                     }
@@ -1578,6 +1676,10 @@ fun MultiRoomMainScreen(
                                         },
                                         onAddRoomClick = {
                                             viewModel.clearSelectedRoom()
+                                        },
+                                        selectedRoomAccountJid = room.accountJid,
+                                        onSelectRoomWithAccount = { jid, acct ->
+                                            viewModel.selectRoom(jid, acct)
                                         }
                                     )
 
@@ -2064,24 +2166,55 @@ fun MultiRoomMainScreen(
                                 } else {
                                     val directListAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
                                     val uniqueDisplayedDirects = remember(displayedList) {
-                                        displayedList.distinctBy { it.jid.lowercase() }
+                                        displayedList.distinctBy {
+                                            "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
+                                        }
+                                    }
+                                    val groupedDirects = remember(uniqueDisplayedDirects, savedAccounts, currentAccount.jid, showOnlySavedDirects, searchDirectQuery) {
+                                        groupItemsByAccountJid(
+                                            items = uniqueDisplayedDirects,
+                                            accountJidSelector = { it.accountJid },
+                                            savedAccounts = savedAccounts,
+                                            fallbackAccountJid = currentAccount.jid,
+                                            includeEmptySavedAccounts = !showOnlySavedDirects && searchDirectQuery.isBlank() && savedAccounts.size > 1,
+                                            defaultGroupLabel = strings.activeAccountBadge
+                                        )
                                     }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp, horizontal = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        verticalArrangement = Arrangement.spacedBy(0.dp)
                                     ) {
-                                        items(uniqueDisplayedDirects, key = { it.jid.lowercase() }) { room ->
-                                            val avatar = remember(room.jid, directListAvatarRev) { viewModel.getRoomAvatar(room.jid) }
+                                        jidAccordionSections(
+                                            groups = groupedDirects,
+                                            expandedKeys = expandedDirectAccounts,
+                                            onToggleGroup = { key, expanded ->
+                                                expandedDirectAccounts = expandedDirectAccounts + (key to expanded)
+                                            },
+                                            sectionTagPrefix = "direct",
+                                            accountConnectionStatuses = accountConnectionStatuses,
+                                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                                            avatarRevision = directListAvatarRev,
+                                            unreadCountForGroup = { g -> g.items.sumOf { it.unreadCount } },
+                                            forceExpandMatching = searchDirectQuery.isNotBlank() || showOnlySavedDirects,
+                                            emptySectionText = strings.emptyAccountSectionLabel,
+                                            itemKey = { _, room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
+                                        ) { room ->
+                                            val avatar = remember(room.jid, room.accountJid, directListAvatarRev) {
+                                                viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
+                                            }
+                                            val isSelectedDirect = activeRoom?.jid.equals(room.jid, ignoreCase = true) &&
+                                                (activeRoom?.accountJid.isNullOrBlank() || room.accountJid.isBlank() || activeRoom?.accountJid.equals(room.accountJid, ignoreCase = true))
                                             RoomItemCard(
                                                 room = room,
-                                                isSelected = activeRoom?.jid == room.jid,
+                                                isSelected = isSelectedDirect,
                                                 onClick = {
-                                                    viewModel.selectRoom(room.jid)
+                                                    viewModel.selectRoom(room.jid, room.accountJid.ifBlank { null })
                                                     isDirectConversationOpen = true
                                                 },
                                                 roomAvatar = avatar,
-                                                themePrefs = themePrefs
+                                                themePrefs = themePrefs,
+                                                showAccountBadge = false
                                             )
                                         }
                                     }
@@ -2090,14 +2223,21 @@ fun MultiRoomMainScreen(
                         } else if (activeRoom != null && !activeRoom!!.isGroupChat) {
                             // MODE B: Active Direct Conversation Screen
                             val activeBareJid = activeRoom?.jid?.substringBefore("/")?.trim().orEmpty()
-                            val activeContact = viewModel.rosterContacts.collectAsStateWithLifecycle().value.find {
+                            val activeAcct = activeRoom?.accountJid?.trim().orEmpty()
+                            val allRosterContacts = viewModel.rosterContacts.collectAsStateWithLifecycle().value
+                            val activeContact = allRosterContacts.find {
+                                it.jid.substringBefore("/").trim().equals(activeBareJid, ignoreCase = true) &&
+                                    (activeAcct.isBlank() || it.accountJid.equals(activeAcct, ignoreCase = true))
+                            } ?: allRosterContacts.find {
                                 it.jid.substringBefore("/").trim().equals(activeBareJid, ignoreCase = true)
                             }
                             val directDisplayName = activeContact?.displayName?.takeIf { it.isNotBlank() }
                                 ?: activeRoom?.name
                                 ?: ""
                             val directHeaderAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-                            val roomAvatar = remember(activeRoom?.jid, directHeaderAvatarRev) { activeRoom?.let { viewModel.getRoomAvatar(it.jid) } }
+                            val roomAvatar = remember(activeRoom?.jid, activeRoom?.accountJid, directHeaderAvatarRev) {
+                                activeRoom?.let { viewModel.getRoomAvatar(it.jid, it.accountJid.ifBlank { null }) }
+                            }
                             var showDirectMenu by remember { mutableStateOf(false) }
 
                             Column(modifier = Modifier.fillMaxSize()) {
@@ -2670,7 +2810,11 @@ fun MultiRoomMainScreen(
                         themePrefs = themePrefs,
                         onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                         initialSubTab = rosterSubTabRequest,
-                        subTabRequestToken = rosterSubTabToken
+                        subTabRequestToken = rosterSubTabToken,
+                        onStartDirectChatWithAccount = { jid, name, acct ->
+                            viewModel.startDirectChat(jid, name, acct)
+                            activeNavIndex = 1
+                        }
                     )
                 }
 
@@ -2745,22 +2889,26 @@ fun MultiRoomMainScreen(
 
                 4 -> {
                     if (showBookmarksScreen) {
+                        val bookmarksAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
                         ManageBookmarksScreen(
                             savedRooms = savedRooms,
                             onToggleAutoJoin = { jid, autoJoin -> viewModel.updateRoomAutoJoin(jid, autoJoin) },
                             onRemoveBookmark = { jid -> viewModel.removeSavedRoom(jid) },
                             onUpdateRoomColor = { jid, color -> viewModel.updateRoomColor(jid, color) },
                             onJoinRoom = { room ->
-                                val nick = room.myNickname.ifBlank { currentAccount.nickname }
+                                val acctArg = room.accountJid.ifBlank { null }
+                                val acctObj = savedAccounts.find { it.jid.equals(room.accountJid, ignoreCase = true) } ?: currentAccount
+                                val nick = room.myNickname.ifBlank { acctObj.nickname }
                                 viewModel.joinOrCreateRoom(
                                     roomJid = room.jid,
                                     roomName = room.name,
                                     nickname = nick,
-                                    topic = room.topic
+                                    topic = room.topic,
+                                    accountJid = acctArg
                                 )
                                 showBookmarksScreen = false
                                 activeNavIndex = if (isMucJid(room.jid)) 0 else 1
-                                viewModel.selectRoom(room.jid)
+                                viewModel.selectRoom(room.jid, acctArg)
                             },
                             onUpdateBookmarkDetails = { jid, name, nick ->
                                 viewModel.updateBookmarkDetails(jid, name, nick)
@@ -2784,8 +2932,39 @@ fun MultiRoomMainScreen(
                                 showBookmarksScreen = false
                                 activeNavIndex = 0
                             },
-                            avatarRevision = viewModel.avatarRevision.collectAsStateWithLifecycle().value,
-                            getRoomAvatar = { jid -> viewModel.getRoomAvatar(jid) }
+                            avatarRevision = bookmarksAvatarRev,
+                            getRoomAvatar = { jid -> viewModel.getRoomAvatar(jid) },
+                            onToggleAutoJoinForRoom = { room, autoJoin ->
+                                viewModel.updateRoomAutoJoin(room.jid, autoJoin, room.accountJid.ifBlank { null })
+                            },
+                            onRemoveBookmarkForRoom = { room ->
+                                viewModel.removeSavedRoom(room.jid, room.accountJid.ifBlank { null })
+                            },
+                            onUpdateRoomColorForRoom = { room, color ->
+                                viewModel.updateRoomColor(room.jid, color, room.accountJid.ifBlank { null })
+                            },
+                            onUpdateBookmarkDetailsForRoom = { room, name, nick ->
+                                viewModel.updateBookmarkDetails(room.jid, name, nick, room.accountJid.ifBlank { null })
+                            },
+                            onOpenRoomConfigForRoom = { room ->
+                                viewModel.openRoomManagementForBookmark(room.jid, "config", room.accountJid.ifBlank { null })
+                            },
+                            getRoomAvatarForRoom = { room ->
+                                viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
+                            },
+                            availableAccounts = savedAccounts,
+                            onAddBookmarkWithAccount = { jid, name, nick, password, acct ->
+                                viewModel.saveRoom(
+                                    roomJid = jid,
+                                    roomName = name,
+                                    nickname = nick,
+                                    password = password,
+                                    accountJid = acct
+                                )
+                            },
+                            currentAccountJid = currentAccount.jid,
+                            accountConnectionStatuses = accountConnectionStatuses,
+                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) }
                         )
                     } else if (showCustomThemeScreen) {
                         CustomThemeScreen(
@@ -2796,9 +2975,9 @@ fun MultiRoomMainScreen(
                     } else if (!showAccountSettingsDirectly) {
                         SettingsScreen(
                             currentAccount = currentAccount,
-                            connectionStatus = connectionStatus,
+                            connectionStatus = focusedConnectionStatus,
                             onConnect = { acc, pwd -> viewModel.connectAccount(acc, pwd) },
-                            onDisconnect = { viewModel.disconnect() },
+                            onDisconnect = { viewModel.disconnectAccount(currentAccount.jid) },
                             backupStatus = backupStatus,
                             isBackupLoading = isBackupLoading,
                             onExportBackup = { uri, pwd -> viewModel.exportBackup(uri, pwd) },
@@ -2844,8 +3023,8 @@ fun MultiRoomMainScreen(
                             onUnknownAppsSettingsReturned = { viewModel.onUnknownAppsSettingsReturned() },
                             onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                             autoTrustOmemo = viewModel.autoTrustOmemo.collectAsStateWithLifecycle().value,
-                            ownOmemoFingerprint = remember(connectionStatus, currentAccount.jid) { viewModel.getOwnOmemoFingerprint() },
-                            ownOmemoDeviceId = remember(connectionStatus, currentAccount.jid) { viewModel.getOwnOmemoDeviceId() },
+                            ownOmemoFingerprint = remember(focusedConnectionStatus, currentAccount.jid) { viewModel.getOwnOmemoFingerprint() },
+                            ownOmemoDeviceId = remember(focusedConnectionStatus, currentAccount.jid) { viewModel.getOwnOmemoDeviceId() },
                             onToggleAutoTrustOmemo = { viewModel.setAutoTrustOmemo(it) },
                             onOpenStanzaDebug = { viewModel.isStanzaConsoleOpen.value = true },
                             googleAdminState = viewModel.googleAdminState.collectAsStateWithLifecycle().value,
@@ -2858,7 +3037,27 @@ fun MultiRoomMainScreen(
                             onRemoveJelajahAdmin = { docId -> viewModel.removeJelajahAdmin(docId) },
                             blockedJids = blockedJids,
                             rosterContacts = rosterContactsList,
-                            onUnblockContact = { jid -> viewModel.unblockContact(jid) }
+                            onUnblockContact = { jid -> viewModel.unblockContact(jid) },
+                            savedAccounts = viewModel.savedAccounts.collectAsStateWithLifecycle().value,
+                            onSwitchAccount = { jid -> viewModel.switchToSavedAccount(jid) },
+                            onAddAccount = {
+                                showAddAccountDialog = true
+                            },
+                            onRemoveAccount = { jid -> viewModel.removeSavedAccount(jid) },
+                            accountConnectionStatuses = accountConnectionStatuses,
+                            accountConnectionErrors = accountConnectionErrors,
+                            onSetAccountEnabled = { jid, enabled -> viewModel.setAccountEnabled(jid, enabled) },
+                            onReconnectAccount = { jid -> viewModel.reconnectAccount(jid) },
+                            onEditAccount = { jid ->
+                                viewModel.focusAccount(jid)
+                                initialAccountTabSet = 1
+                                showAccountSettingsDirectly = true
+                            },
+                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                            blockedJidsByAccount = blockedJidsByAccount,
+                            onUnblockContactWithAccount = { blockedJid, acctJid ->
+                                viewModel.unblockContact(blockedJid, acctJid)
+                            }
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
@@ -2893,11 +3092,11 @@ fun MultiRoomMainScreen(
                             }
                             AccountConnectionScreen(
                                 currentAccount = currentAccount,
-                                connectionStatus = connectionStatus,
+                                connectionStatus = focusedConnectionStatus,
                                 registrationState = registrationState,
                                 initialTab = initialAccountTabSet,
                                 onConnect = { acc, pwd -> viewModel.connectAccount(acc, pwd) },
-                                onDisconnect = { viewModel.disconnect() },
+                                onDisconnect = { viewModel.disconnectAccount(currentAccount.jid) },
                                 onRegisterAccount = { user, pass, dom, host, port, nick, email, tls ->
                                     viewModel.registerAccount(
                                         username = user,
@@ -2922,8 +3121,11 @@ fun MultiRoomMainScreen(
                                 onClearBackupStatus = { viewModel.clearBackupStatus() },
                                 onUpdateAvatar = { viewModel.updateAvatar(it) },
                                 onSwitchAccount = { viewModel.switchAccount() },
+                                savedAccounts = viewModel.savedAccounts.collectAsStateWithLifecycle().value,
                                 myAvatar = viewModel.myAvatar.collectAsStateWithLifecycle().value,
-                                lastErrorMessage = connectionError
+                                lastErrorMessage = connectionError,
+                                accountConnectionStatuses = accountConnectionStatuses,
+                                accountConnectionErrors = accountConnectionErrors
                             )
                         }
                     }
@@ -3312,6 +3514,16 @@ fun MultiRoomMainScreen(
                 }
             },
             onDismiss = { viewModel.isThemeWallpaperDialogOpen.value = false }
+        )
+    }
+
+    if (showAddAccountDialog) {
+        com.ndregil.inchat.ui.components.AddAccountDialog(
+            onDismiss = { showAddAccountDialog = false },
+            onAddAccount = { jid, pwd, host, port, useTls ->
+                viewModel.addAndConnectAccount(jid, pwd, host, port, useTls)
+                showAddAccountDialog = false
+            }
         )
     }
 
@@ -4320,15 +4532,26 @@ fun MultiRoomTabHeader(
     showOnlySavedRooms: Boolean,
     onToggleSavedOnly: () -> Unit,
     onSelectRoom: (String) -> Unit,
-    onAddRoomClick: () -> Unit
+    onAddRoomClick: () -> Unit,
+    selectedRoomAccountJid: String? = null,
+    onSelectRoomWithAccount: ((String, String?) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val tabListState = rememberLazyListState()
-    val uniqueRooms = remember(rooms) { rooms.distinctBy { it.jid.lowercase() } }
+    val uniqueRooms = remember(rooms) {
+        rooms.distinctBy { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }
+    }
 
-    val tabKeys = remember(uniqueRooms) { uniqueRooms.map { it.jid.lowercase() } }
-    androidx.compose.runtime.LaunchedEffect(selectedRoomJid, tabKeys) {
-        val index = uniqueRooms.indexOfFirst { it.jid.equals(selectedRoomJid, ignoreCase = true) }
+    val tabKeys = remember(uniqueRooms) {
+        uniqueRooms.map { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }
+    }
+    androidx.compose.runtime.LaunchedEffect(selectedRoomJid, selectedRoomAccountJid, tabKeys) {
+        val index = uniqueRooms.indexOfFirst {
+            it.jid.equals(selectedRoomJid, ignoreCase = true) &&
+                (selectedRoomAccountJid.isNullOrBlank() || it.accountJid.isBlank() || it.accountJid.equals(selectedRoomAccountJid, ignoreCase = true))
+        }.let { exact ->
+            if (exact >= 0) exact else uniqueRooms.indexOfFirst { it.jid.equals(selectedRoomJid, ignoreCase = true) }
+        }
         if (index >= 0) {
             tabListState.animateScrollToItem(index)
         }
@@ -4383,8 +4606,9 @@ fun MultiRoomTabHeader(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(uniqueRooms, key = { it.jid.lowercase() }) { room ->
-                        val isSelected = room.jid.equals(selectedRoomJid, ignoreCase = true)
+                    items(uniqueRooms, key = { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }) { room ->
+                        val isSelected = room.jid.equals(selectedRoomJid, ignoreCase = true) &&
+                            (selectedRoomAccountJid.isNullOrBlank() || room.accountJid.isBlank() || room.accountJid.equals(selectedRoomAccountJid, ignoreCase = true))
                         val tabColor = try {
                             Color(android.graphics.Color.parseColor(room.colorHex))
                         } catch (e: Exception) {
@@ -4395,7 +4619,13 @@ fun MultiRoomTabHeader(
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { onSelectRoom(room.jid) }
+                                .clickable {
+                                    if (onSelectRoomWithAccount != null) {
+                                        onSelectRoomWithAccount(room.jid, room.accountJid.ifBlank { null })
+                                    } else {
+                                        onSelectRoom(room.jid)
+                                    }
+                                }
                                 .testTag("tab_room_${room.jid}"),
                             contentAlignment = Alignment.Center
                         ) {

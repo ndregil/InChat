@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,10 +81,22 @@ fun AccountConnectionScreen(
     myAvatar: ByteArray? = null,
     lastErrorMessage: String? = null,
     initialTab: Int = -1,
+    savedAccounts: List<XmppAccount> = emptyList(),
     modifier: Modifier = Modifier,
-    onSaveProfile: ((XmppAccount) -> Unit)? = null
+    onSaveProfile: ((XmppAccount) -> Unit)? = null,
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    accountConnectionErrors: Map<String, String?> = emptyMap()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val focusedKey = remember(currentAccount.jid) {
+        currentAccount.jid.trim().substringBefore("/").lowercase()
+    }
+    val focusedStatus = remember(focusedKey, accountConnectionStatuses, connectionStatus) {
+        if (focusedKey.isNotBlank()) accountConnectionStatuses[focusedKey] ?: connectionStatus else connectionStatus
+    }
+    val focusedErrorMessage = remember(focusedKey, accountConnectionErrors, lastErrorMessage) {
+        if (focusedKey.isNotBlank()) accountConnectionErrors[focusedKey] ?: lastErrorMessage else lastErrorMessage
+    }
     var activeTabMode by remember(initialTab) {
         mutableIntStateOf(if (initialTab == 2) 2 else 1)
     }
@@ -205,7 +218,7 @@ fun AccountConnectionScreen(
             Spacer(modifier = Modifier.height(4.dp))
 
             // Unified Account & Status Card when connected, or compact Status Card when disconnected
-            if (connectionStatus == ConnectionStatus.CONNECTED) {
+            if (focusedStatus == ConnectionStatus.CONNECTED) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -339,7 +352,7 @@ fun AccountConnectionScreen(
                         .fillMaxWidth()
                         .padding(vertical = 3.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = when (connectionStatus) {
+                        containerColor = when (focusedStatus) {
                             ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber.copy(alpha = 0.08f)
                             ConnectionStatus.ERROR -> DndRed.copy(alpha = 0.08f)
                             else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
@@ -348,7 +361,7 @@ fun AccountConnectionScreen(
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(
                         1.dp,
-                        when (connectionStatus) {
+                        when (focusedStatus) {
                             ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber.copy(alpha = 0.4f)
                             ConnectionStatus.ERROR -> DndRed.copy(alpha = 0.4f)
                             else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
@@ -364,7 +377,7 @@ fun AccountConnectionScreen(
                                 .size(36.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    when (connectionStatus) {
+                                    when (focusedStatus) {
                                         ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber.copy(alpha = 0.2f)
                                         ConnectionStatus.ERROR -> DndRed.copy(alpha = 0.2f)
                                         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
@@ -372,7 +385,7 @@ fun AccountConnectionScreen(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            when (connectionStatus) {
+                            when (focusedStatus) {
                                 ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     color = AwayAmber,
@@ -392,7 +405,7 @@ fun AccountConnectionScreen(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = when (connectionStatus) {
+                                text = when (focusedStatus) {
                                     ConnectionStatus.CONNECTING -> strings.statusConnecting
                                     ConnectionStatus.AUTHENTICATING -> strings.authenticating
                                     ConnectionStatus.ERROR -> strings.statusError
@@ -400,17 +413,17 @@ fun AccountConnectionScreen(
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (connectionStatus == ConnectionStatus.ERROR) DndRed else MaterialTheme.colorScheme.onSurface
+                                color = if (focusedStatus == ConnectionStatus.ERROR) DndRed else MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (connectionStatus == ConnectionStatus.ERROR && !lastErrorMessage.isNullOrBlank()) {
-                                    lastErrorMessage
+                                text = if (focusedStatus == ConnectionStatus.ERROR && !focusedErrorMessage.isNullOrBlank()) {
+                                    focusedErrorMessage
                                 } else {
                                     strings.readyToConnect
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontSize = 12.sp,
-                                color = if (connectionStatus == ConnectionStatus.ERROR) DndRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (focusedStatus == ConnectionStatus.ERROR) DndRed else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -488,7 +501,7 @@ fun AccountConnectionScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SettingsCategoryHeader(strings.accountCredentials, Icons.Default.Security)
-                    if (jidInput.isNotBlank() || hostInput.isNotBlank() || connectionStatus == ConnectionStatus.CONNECTED) {
+                    if (jidInput.isNotBlank() || hostInput.isNotBlank() || focusedStatus == ConnectionStatus.CONNECTED) {
                         TextButton(
                             onClick = {
                                 jidInput = ""
@@ -510,6 +523,81 @@ fun AccountConnectionScreen(
                         }
                     }
                 }
+
+                if (savedAccounts.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                    ) {
+                        Text(
+                            text = strings.savedAccountsHeader,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            savedAccounts.forEach { acc ->
+                                val isSelected = acc.jid.equals(jidInput, ignoreCase = true)
+                                val chipKey = acc.jid.trim().substringBefore("/").lowercase()
+                                val chipStatus = accountConnectionStatuses[chipKey]
+                                    ?: if (acc.jid.equals(currentAccount.jid, ignoreCase = true)) focusedStatus else ConnectionStatus.DISCONNECTED
+                                val dotColor = when {
+                                    !acc.isActive -> MaterialTheme.colorScheme.outline
+                                    chipStatus == ConnectionStatus.CONNECTED -> OnlineGreen
+                                    chipStatus == ConnectionStatus.CONNECTING || chipStatus == ConnectionStatus.AUTHENTICATING -> AwayAmber
+                                    chipStatus == ConnectionStatus.ERROR -> DndRed
+                                    else -> MaterialTheme.colorScheme.outline
+                                }
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        jidInput = acc.jid
+                                        nicknameInput = acc.nickname
+                                        hostInput = acc.host
+                                        portInput = acc.port.toString()
+                                        useTls = acc.useTls
+                                        loginValidationError = null
+                                    },
+                                    label = {
+                                        Text(
+                                            text = acc.nickname.ifBlank { acc.username.ifBlank { acc.jid } },
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor)
+                                            )
+                                            if (isSelected) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val compactFieldStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp)
                 Card(
                     modifier = Modifier
@@ -685,8 +773,19 @@ fun AccountConnectionScreen(
                 }
 
                 Spacer(Modifier.height(6.dp))
+                val normalizedInputJid = remember(jidInput) {
+                    com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeJid(jidInput.trim()).lowercase()
+                }
+                val inputAccountStatus = remember(normalizedInputJid, accountConnectionStatuses, currentAccount.jid, focusedStatus) {
+                    if (normalizedInputJid.isBlank()) ConnectionStatus.DISCONNECTED
+                    else accountConnectionStatuses[normalizedInputJid]
+                        ?: if (normalizedInputJid.equals(currentAccount.jid.trim(), ignoreCase = true)) focusedStatus else ConnectionStatus.DISCONNECTED
+                }
+                val isEditingConnectedAccount = normalizedInputJid.isNotBlank() &&
+                    normalizedInputJid.equals(currentAccount.jid.trim(), ignoreCase = true) &&
+                    inputAccountStatus == ConnectionStatus.CONNECTED
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (connectionStatus == ConnectionStatus.CONNECTED) {
+                    if (jidInput.isNotBlank() || focusedStatus == ConnectionStatus.CONNECTED) {
                         OutlinedButton(
                             onClick = {
                                 jidInput = ""
@@ -705,7 +804,7 @@ fun AccountConnectionScreen(
                                 .testTag("btn_switch_account"),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
                         ) {
                             Icon(Icons.Default.SwitchAccount, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -738,10 +837,11 @@ fun AccountConnectionScreen(
                                 host = cleanHost,
                                 port = port,
                                 useTls = useTls,
-                                statusMessage = statusMsgInput.trim()
+                                statusMessage = statusMsgInput.trim(),
+                                isActive = true
                             )
 
-                            if (connectionStatus == ConnectionStatus.CONNECTED && passwordInput.isBlank()) {
+                            if (isEditingConnectedAccount && passwordInput.isBlank()) {
                                 val connectionChanged = !cleanJid.equals(currentAccount.jid, ignoreCase = true) ||
                                     !cleanHost.equals(currentAccount.host, ignoreCase = true) ||
                                     port != currentAccount.port ||
@@ -759,6 +859,14 @@ fun AccountConnectionScreen(
                                 return@Button
                             }
 
+                            if (!isEditingConnectedAccount && passwordInput.isBlank()) {
+                                val savedAcc = savedAccounts.find { it.jid.equals(cleanJid, ignoreCase = true) }
+                                if (savedAcc == null || !savedAcc.hasSavedPassword) {
+                                    loginValidationError = "Password tidak boleh kosong untuk masuk ke akun"
+                                    return@Button
+                                }
+                            }
+
                             loginValidationError = null
                             onConnect(accountPayload, passwordInput)
                         },
@@ -766,14 +874,14 @@ fun AccountConnectionScreen(
                             .weight(1f)
                             .height(40.dp)
                             .testTag("btn_login_connect"),
-                        enabled = connectionStatus != ConnectionStatus.CONNECTING && connectionStatus != ConnectionStatus.AUTHENTICATING,
+                        enabled = inputAccountStatus != ConnectionStatus.CONNECTING && inputAccountStatus != ConnectionStatus.AUTHENTICATING,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Default.Link, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (connectionStatus == ConnectionStatus.CONNECTED) strings.save else strings.login,
+                            text = if (isEditingConnectedAccount) strings.save else strings.login,
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

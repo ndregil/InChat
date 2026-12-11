@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,8 +32,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.XmppRoom
 import com.ndregil.inchat.ui.components.RoomAvatarBadge
+import com.ndregil.inchat.ui.components.groupItemsByAccountJid
+import com.ndregil.inchat.ui.components.jidAccordionSections
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
 
 val ROOM_PRESET_COLORS = listOf(
@@ -63,17 +67,31 @@ fun ManageBookmarksScreen(
     onBack: () -> Unit,
     avatarRevision: Int = 0,
     getRoomAvatar: ((String) -> ByteArray?)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showAccountBadge: Boolean = false,
+    onToggleAutoJoinForRoom: ((XmppRoom, Boolean) -> Unit)? = null,
+    onRemoveBookmarkForRoom: ((XmppRoom) -> Unit)? = null,
+    onUpdateRoomColorForRoom: ((XmppRoom, String) -> Unit)? = null,
+    onUpdateBookmarkDetailsForRoom: ((XmppRoom, String, String) -> Unit)? = null,
+    onOpenRoomConfigForRoom: ((XmppRoom) -> Unit)? = null,
+    getRoomAvatarForRoom: ((XmppRoom) -> ByteArray?)? = null,
+    availableAccounts: List<com.ndregil.inchat.data.model.XmppAccount> = emptyList(),
+    onAddBookmarkWithAccount: ((roomJid: String, roomName: String, nickname: String, password: String?, accountJid: String?) -> Unit)? = null,
+    currentAccountJid: String = "",
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    getAccountAvatar: ((String) -> ByteArray?)? = null
 ) {
     val strings = LocalAppStrings.current
     var colorPickerRoom by remember { mutableStateOf<XmppRoom?>(null) }
-    var menuExpandedRoomJid by remember { mutableStateOf<String?>(null) }
+    var menuExpandedRoomKey by remember { mutableStateOf<String?>(null) }
     var renameBookmarkRoom by remember { mutableStateOf<XmppRoom?>(null) }
     var editNickBookmarkRoom by remember { mutableStateOf<XmppRoom?>(null) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var topMenuExpanded by remember { mutableStateOf(false) }
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
+    var expandedAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
+    val roomKeyOf: (XmppRoom) -> String = { "${it.accountJid.lowercase()}|${it.jid.lowercase()}" }
 
     BackHandler(enabled = isSearchActive) {
         isSearchActive = false
@@ -86,8 +104,20 @@ fun ManageBookmarksScreen(
         else savedRooms.filter {
             it.name.contains(q, ignoreCase = true) ||
                 it.jid.contains(q, ignoreCase = true) ||
-                it.myNickname.contains(q, ignoreCase = true)
+                it.myNickname.contains(q, ignoreCase = true) ||
+                it.accountJid.contains(q, ignoreCase = true)
         }
+    }
+
+    val groupedBookmarks = remember(filteredRooms, availableAccounts, currentAccountJid, searchQuery) {
+        groupItemsByAccountJid(
+            items = filteredRooms,
+            accountJidSelector = { it.accountJid },
+            savedAccounts = availableAccounts,
+            fallbackAccountJid = currentAccountJid,
+            includeEmptySavedAccounts = searchQuery.isBlank() && availableAccounts.size > 1,
+            defaultGroupLabel = strings.activeAccountBadge
+        )
     }
 
     Scaffold(
@@ -272,18 +302,32 @@ fun ManageBookmarksScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
                     .padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
             ) {
-                items(filteredRooms, key = { it.jid }) { room ->
+                jidAccordionSections(
+                    groups = groupedBookmarks,
+                    expandedKeys = expandedAccounts,
+                    onToggleGroup = { key, expanded ->
+                        expandedAccounts = expandedAccounts + (key to expanded)
+                    },
+                    sectionTagPrefix = "bookmark",
+                    accountConnectionStatuses = accountConnectionStatuses,
+                    getAccountAvatar = getAccountAvatar,
+                    avatarRevision = avatarRevision,
+                    forceExpandMatching = searchQuery.isNotBlank(),
+                    emptySectionText = strings.emptyAccountSectionLabel,
+                    itemKey = { _, room -> roomKeyOf(room) }
+                ) { room ->
+                    val roomKey = roomKeyOf(room)
                     val roomColor = try {
                         Color(android.graphics.Color.parseColor(room.colorHex))
                     } catch (e: Exception) {
                         MaterialTheme.colorScheme.primary
                     }
 
-                    val avatarBytes = remember(room.jid, avatarRevision) {
-                        getRoomAvatar?.invoke(room.jid)
+                    val avatarBytes = remember(roomKey, avatarRevision) {
+                        getRoomAvatarForRoom?.invoke(room) ?: getRoomAvatar?.invoke(room.jid)
                     }
 
                     Card(
@@ -291,7 +335,7 @@ fun ManageBookmarksScreen(
                             .fillMaxWidth()
                             .combinedClickable(
                                 onClick = { onJoinRoom(room) },
-                                onLongClick = { menuExpandedRoomJid = room.jid }
+                                onLongClick = { menuExpandedRoomKey = roomKey }
                             )
                             .testTag("bookmark_card_${room.jid}"),
                         shape = RoundedCornerShape(12.dp),
@@ -368,10 +412,19 @@ fun ManageBookmarksScreen(
                                             .background(roomColor)
                                     )
                                 }
+                                if (showAccountBadge && room.accountJid.isNotBlank()) {
+                                    Text(
+                                        text = String.format(strings.viaAccountPrefix, room.accountJid),
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             Box {
                                 IconButton(
-                                    onClick = { menuExpandedRoomJid = room.jid },
+                                    onClick = { menuExpandedRoomKey = roomKey },
                                     modifier = Modifier
                                         .size(36.dp)
                                         .testTag("bookmark_menu_${room.jid}")
@@ -384,13 +437,13 @@ fun ManageBookmarksScreen(
                                     )
                                 }
                                 DropdownMenu(
-                                    expanded = menuExpandedRoomJid == room.jid,
-                                    onDismissRequest = { menuExpandedRoomJid = null }
+                                    expanded = menuExpandedRoomKey == roomKey,
+                                    onDismissRequest = { menuExpandedRoomKey = null }
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text(strings.joinAndOpenRoom) },
                                         onClick = {
-                                            menuExpandedRoomJid = null
+                                            menuExpandedRoomKey = null
                                             onJoinRoom(room)
                                         },
                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) }
@@ -398,7 +451,7 @@ fun ManageBookmarksScreen(
                                     DropdownMenuItem(
                                         text = { Text(strings.editRoomNameMenu) },
                                         onClick = {
-                                            menuExpandedRoomJid = null
+                                            menuExpandedRoomKey = null
                                             renameBookmarkRoom = room
                                         },
                                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
@@ -406,7 +459,7 @@ fun ManageBookmarksScreen(
                                     DropdownMenuItem(
                                         text = { Text(strings.editNickMenu) },
                                         onClick = {
-                                            menuExpandedRoomJid = null
+                                            menuExpandedRoomKey = null
                                             editNickBookmarkRoom = room
                                         },
                                         leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) }
@@ -414,7 +467,7 @@ fun ManageBookmarksScreen(
                                     DropdownMenuItem(
                                         text = { Text(strings.changeRoomColor) },
                                         onClick = {
-                                            menuExpandedRoomJid = null
+                                            menuExpandedRoomKey = null
                                             colorPickerRoom = room
                                         },
                                         leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) }
@@ -422,8 +475,12 @@ fun ManageBookmarksScreen(
                                     DropdownMenuItem(
                                         text = { Text(if (room.isAutoJoin) "Matikan Auto-Join" else "Aktifkan Auto-Join") },
                                         onClick = {
-                                            menuExpandedRoomJid = null
-                                            onToggleAutoJoin(room.jid, !room.isAutoJoin)
+                                            menuExpandedRoomKey = null
+                                            if (onToggleAutoJoinForRoom != null) {
+                                                onToggleAutoJoinForRoom(room, !room.isAutoJoin)
+                                            } else {
+                                                onToggleAutoJoin(room.jid, !room.isAutoJoin)
+                                            }
                                         },
                                         leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) }
                                     )
@@ -431,8 +488,12 @@ fun ManageBookmarksScreen(
                                     DropdownMenuItem(
                                         text = { Text(strings.roomConfigurationMenu) },
                                         onClick = {
-                                            menuExpandedRoomJid = null
-                                            onOpenRoomConfig(room.jid)
+                                            menuExpandedRoomKey = null
+                                            if (onOpenRoomConfigForRoom != null) {
+                                                onOpenRoomConfigForRoom(room)
+                                            } else {
+                                                onOpenRoomConfig(room.jid)
+                                            }
                                         },
                                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) }
                                     )
@@ -440,8 +501,12 @@ fun ManageBookmarksScreen(
                                     DropdownMenuItem(
                                         text = { Text(strings.delete, color = MaterialTheme.colorScheme.error) },
                                         onClick = {
-                                            menuExpandedRoomJid = null
-                                            onRemoveBookmark(room.jid)
+                                            menuExpandedRoomKey = null
+                                            if (onRemoveBookmarkForRoom != null) {
+                                                onRemoveBookmarkForRoom(room)
+                                            } else {
+                                                onRemoveBookmark(room.jid)
+                                            }
                                         },
                                         leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
                                     )
@@ -487,7 +552,11 @@ fun ManageBookmarksScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onUpdateBookmarkDetails(targetRoom.jid, editName, targetRoom.myNickname)
+                        if (onUpdateBookmarkDetailsForRoom != null) {
+                            onUpdateBookmarkDetailsForRoom(targetRoom, editName, targetRoom.myNickname)
+                        } else {
+                            onUpdateBookmarkDetails(targetRoom.jid, editName, targetRoom.myNickname)
+                        }
                         renameBookmarkRoom = null
                     },
                     modifier = Modifier.testTag("btn_save_edit_room_name")
@@ -537,7 +606,11 @@ fun ManageBookmarksScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onUpdateBookmarkDetails(targetRoom.jid, targetRoom.name, editNick)
+                        if (onUpdateBookmarkDetailsForRoom != null) {
+                            onUpdateBookmarkDetailsForRoom(targetRoom, targetRoom.name, editNick)
+                        } else {
+                            onUpdateBookmarkDetails(targetRoom.jid, targetRoom.name, editNick)
+                        }
                         editNickBookmarkRoom = null
                     },
                     modifier = Modifier.testTag("btn_save_edit_room_nick")
@@ -561,7 +634,11 @@ fun ManageBookmarksScreen(
             initialColor = initialRoomColor,
             onDismiss = { colorPickerRoom = null },
             onColorSelected = { hexColor ->
-                onUpdateRoomColor(targetRoom.jid, hexColor)
+                if (onUpdateRoomColorForRoom != null) {
+                    onUpdateRoomColorForRoom(targetRoom, hexColor)
+                } else {
+                    onUpdateRoomColor(targetRoom.jid, hexColor)
+                }
                 colorPickerRoom = null
             }
         )
@@ -569,14 +646,33 @@ fun ManageBookmarksScreen(
 
     // Add Bookmark Dialog
     if (showAddBookmarkDialog) {
+        var chosenAccountJid by remember(availableAccounts) {
+            mutableStateOf(
+                availableAccounts.firstOrNull { it.isActive }?.jid
+                    ?: availableAccounts.firstOrNull()?.jid.orEmpty()
+            )
+        }
+        val chosenAccount = remember(availableAccounts, chosenAccountJid) {
+            availableAccounts.find { it.jid.equals(chosenAccountJid, ignoreCase = true) }
+        }
+        val effectiveNick = chosenAccount?.nickname?.ifBlank { chosenAccount.username } ?: defaultNickname
+        val effectiveMucDomain = chosenAccount?.domain?.trim()?.takeIf { it.isNotBlank() }?.let { "conference.$it" }
+            ?: defaultMucDomain
         var newRoomJid by remember { mutableStateOf("") }
         var newRoomName by remember { mutableStateOf("") }
-        var newNickname by remember { mutableStateOf(defaultNickname) }
+        var lastAutoNick by remember { mutableStateOf(effectiveNick) }
+        var newNickname by remember { mutableStateOf(effectiveNick) }
+        LaunchedEffect(effectiveNick) {
+            if (newNickname == lastAutoNick || newNickname.isBlank()) {
+                newNickname = effectiveNick
+            }
+            lastAutoNick = effectiveNick
+        }
         var newPassword by remember { mutableStateOf("") }
         var showPassword by remember { mutableStateOf(false) }
 
-        val jidPlaceholder = if (defaultMucDomain.isNotBlank()) {
-            "room@$defaultMucDomain"
+        val jidPlaceholder = if (effectiveMucDomain.isNotBlank()) {
+            "room@$effectiveMucDomain"
         } else {
             strings.bookmarkRoomJidPlaceholder
         }
@@ -592,6 +688,32 @@ fun ManageBookmarksScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (availableAccounts.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = strings.selectAccountLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(availableAccounts, key = { it.jid.lowercase() }) { acc ->
+                                    FilterChip(
+                                        selected = acc.jid.equals(chosenAccountJid, ignoreCase = true),
+                                        onClick = { chosenAccountJid = acc.jid },
+                                        label = {
+                                            Text(
+                                                text = acc.jid,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = newRoomJid,
                         onValueChange = { newRoomJid = it },
@@ -641,12 +763,23 @@ fun ManageBookmarksScreen(
                     onClick = {
                         val cleanJid = newRoomJid.trim()
                         if (cleanJid.isNotBlank()) {
-                            onAddBookmark(
-                                cleanJid,
-                                newRoomName.trim(),
-                                newNickname.trim(),
-                                newPassword.ifBlank { null }
-                            )
+                            val targetAcct = chosenAccountJid.ifBlank { null }
+                            if (onAddBookmarkWithAccount != null) {
+                                onAddBookmarkWithAccount(
+                                    cleanJid,
+                                    newRoomName.trim(),
+                                    newNickname.trim(),
+                                    newPassword.ifBlank { null },
+                                    targetAcct
+                                )
+                            } else {
+                                onAddBookmark(
+                                    cleanJid,
+                                    newRoomName.trim(),
+                                    newNickname.trim(),
+                                    newPassword.ifBlank { null }
+                                )
+                            }
                             showAddBookmarkDialog = false
                         }
                     },
