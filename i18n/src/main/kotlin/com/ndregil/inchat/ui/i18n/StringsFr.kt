@@ -1086,6 +1086,8 @@ object FrenchStrings : AppStrings {
     override val bookmarkRoomJidLabel = "JID du salon"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "Plus d'options"
+    override val turnOnAutoJoin = "Activer la reconnexion auto"
+    override val turnOffAutoJoin = "Désactiver la reconnexion auto"
     override val privacyPolicyLabel = "Politique de confidentialité"
     override val privacyPolicyContent = "POLITIQUE DE CONFIDENTIALITÉ\n\n" +
         "InChat est un client XMPP pouvant se connecter à presque n'importe quel serveur XMPP. Cette application n'enverra jamais de données au développeur automatiquement. La seule exception concerne les données collectées après un plantage de l'application, et votre accord vous sera demandé avant d'envoyer ces informations. Ces données sont envoyées via votre propre compte XMPP, jamais automatiquement sans votre consentement. Ni InChat ni ses développeurs n'ont de contrôle sur les données que vous envoyez via l'application. Toutefois, les données suivantes peuvent être envoyées à votre fournisseur XMPP :\n\n" +
@@ -1138,4 +1140,19 @@ object FrenchStrings : AppStrings {
     override val testNotifFeedBlockedToast = "Les notifications du Fil sont désactivées."
     override val notifChannelActiveLabel = "Actif"
     override val notifChannelPausedLabel = "Désactivé"
+    override val savedAccountsHeader = "Comptes enregistrés"
+    override val addAccountBtn = "Ajouter un compte"
+    override val activeAccountBadge = "Actif"
+    override val switchToAccountAction = "Changer de compte"
+    override val switchingAccountStatus = "Basculement vers %1\$s..."
+    override val removeAccountAction = "Supprimer le compte"
+    override val removeAccountConfirmTitle = "Supprimer le compte de l'appareil ?"
+    override val removeAccountConfirmDesc = "Le compte %1\$s ainsi que son historique de discussion, ses contacts et ses paramètres locaux seront supprimés de cet appareil."
+    override val noSavedPasswordHint = "Mot de passe non enregistré — saisir manuellement pour se connecter"
+    override val manageAccountsLabel = "Gérer les comptes"
+    override val accountCountFormat = "%1\$d comptes enregistrés"
+    override val addNewAccountTitle = "Ajouter un nouveau compte"
+    override val addNewAccountDesc = "Connectez ou créez un autre compte XMPP sans supprimer les comptes existants."
+    override val accountRemovedToast = "Compte %1\$s supprimé."
+    override val multiAccountSubtitle = "Basculer ou gérer plusieurs comptes XMPP sur cet appareil"
 }

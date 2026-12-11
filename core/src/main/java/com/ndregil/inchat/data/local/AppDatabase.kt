@@ -87,7 +87,7 @@ class Converters {
         com.ndregil.inchat.data.local.entity.StoryViewerEntity::class,
         com.ndregil.inchat.data.local.entity.ClientCapabilityEntity::class
     ],
-    version = 25,
+    version = 26,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -339,6 +339,248 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_25_26 = object : androidx.room.migration.Migration(25, 26) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // Normalize stored account JIDs to bare lowercase JIDs so multi-account keys match consistently
+                database.execSQL("""
+                    UPDATE `accounts`
+                    SET `jid` = CASE
+                        WHEN instr(TRIM(`jid`), '/') > 0 THEN substr(LOWER(TRIM(`jid`)), 1, instr(TRIM(`jid`), '/') - 1)
+                        ELSE LOWER(TRIM(`jid`))
+                    END
+                """)
+
+                val legacyAccountSubquery = """
+                    COALESCE(
+                        (SELECT `jid` FROM `accounts` WHERE `isActive` = 1 ORDER BY `lastActiveTime` DESC LIMIT 1),
+                        (SELECT `jid` FROM `accounts` ORDER BY `lastActiveTime` DESC LIMIT 1),
+                        ''
+                    )
+                """.trimIndent()
+
+                // 1. Rebuild rooms with composite PK (accountJid, jid)
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `rooms_new` (
+                        `jid` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `topic` TEXT NOT NULL,
+                        `myNickname` TEXT NOT NULL,
+                        `occupantCount` INTEGER NOT NULL,
+                        `unreadCount` INTEGER NOT NULL,
+                        `lastMessageText` TEXT NOT NULL,
+                        `lastMessageTime` INTEGER NOT NULL,
+                        `isJoined` INTEGER NOT NULL,
+                        `isBookmarked` INTEGER NOT NULL,
+                        `myRole` TEXT NOT NULL,
+                        `myAffiliation` TEXT NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `password` TEXT,
+                        `isAutoJoin` INTEGER NOT NULL,
+                        `bubbleTheme` TEXT NOT NULL,
+                        `wallpaperStyle` TEXT NOT NULL,
+                        `isGroupChat` INTEGER NOT NULL,
+                        `accountJid` TEXT NOT NULL,
+                        PRIMARY KEY(`accountJid`, `jid`)
+                    )
+                """)
+                database.execSQL("""
+                    INSERT OR REPLACE INTO `rooms_new` (
+                        `jid`, `name`, `topic`, `myNickname`, `occupantCount`, `unreadCount`,
+                        `lastMessageText`, `lastMessageTime`, `isJoined`, `isBookmarked`,
+                        `myRole`, `myAffiliation`, `colorHex`, `password`, `isAutoJoin`,
+                        `bubbleTheme`, `wallpaperStyle`, `isGroupChat`, `accountJid`
+                    )
+                    SELECT
+                        `jid`, `name`, `topic`, `myNickname`, `occupantCount`, `unreadCount`,
+                        `lastMessageText`, `lastMessageTime`, `isJoined`, `isBookmarked`,
+                        `myRole`, `myAffiliation`, `colorHex`, `password`, `isAutoJoin`,
+                        `bubbleTheme`, `wallpaperStyle`, `isGroupChat`, $legacyAccountSubquery
+                    FROM `rooms`
+                """)
+                database.execSQL("DROP TABLE `rooms`")
+                database.execSQL("ALTER TABLE `rooms_new` RENAME TO `rooms`")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_rooms_accountJid` ON `rooms` (`accountJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_rooms_isJoined` ON `rooms` (`isJoined`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_rooms_lastMessageTime` ON `rooms` (`lastMessageTime`)")
+
+                // 2. Rebuild messages with composite PK (accountJid, id)
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `messages_new` (
+                        `id` TEXT NOT NULL,
+                        `roomJid` TEXT NOT NULL,
+                        `senderJid` TEXT NOT NULL,
+                        `senderNickname` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `isMine` INTEGER NOT NULL,
+                        `messageType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `recipientNickname` TEXT,
+                        `serverMsgId` TEXT,
+                        `fileUrl` TEXT,
+                        `fileMimeType` TEXT,
+                        `fileName` TEXT,
+                        `fileSize` INTEGER,
+                        `replyToMessageId` TEXT,
+                        `replyToSender` TEXT,
+                        `replyToText` TEXT,
+                        `voiceDurationSeconds` INTEGER,
+                        `translatedBody` TEXT,
+                        `translationLanguage` TEXT,
+                        `isEncrypted` INTEGER NOT NULL,
+                        `accountJid` TEXT NOT NULL,
+                        PRIMARY KEY(`accountJid`, `id`)
+                    )
+                """)
+                database.execSQL("""
+                    INSERT OR REPLACE INTO `messages_new` (
+                        `id`, `roomJid`, `senderJid`, `senderNickname`, `body`, `timestamp`,
+                        `isMine`, `messageType`, `status`, `recipientNickname`, `serverMsgId`,
+                        `fileUrl`, `fileMimeType`, `fileName`, `fileSize`, `replyToMessageId`,
+                        `replyToSender`, `replyToText`, `voiceDurationSeconds`, `translatedBody`,
+                        `translationLanguage`, `isEncrypted`, `accountJid`
+                    )
+                    SELECT
+                        `id`, `roomJid`, `senderJid`, `senderNickname`, `body`, `timestamp`,
+                        `isMine`, `messageType`, `status`, `recipientNickname`, `serverMsgId`,
+                        `fileUrl`, `fileMimeType`, `fileName`, `fileSize`, `replyToMessageId`,
+                        `replyToSender`, `replyToText`, `voiceDurationSeconds`, `translatedBody`,
+                        `translationLanguage`, `isEncrypted`, $legacyAccountSubquery
+                    FROM `messages`
+                """)
+                database.execSQL("DROP TABLE `messages`")
+                database.execSQL("ALTER TABLE `messages_new` RENAME TO `messages`")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_accountJid` ON `messages` (`accountJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_accountJid_roomJid` ON `messages` (`accountJid`, `roomJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_roomJid` ON `messages` (`roomJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_roomJid_timestamp` ON `messages` (`roomJid`, `timestamp`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_timestamp` ON `messages` (`timestamp`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_serverMsgId` ON `messages` (`serverMsgId`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_roomJid_serverMsgId` ON `messages` (`roomJid`, `serverMsgId`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_id` ON `messages` (`id`)")
+
+                // 3. Rebuild room_configs with composite PK (accountJid, roomJid)
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `room_configs_new` (
+                        `roomJid` TEXT NOT NULL,
+                        `roomName` TEXT NOT NULL,
+                        `nickname` TEXT NOT NULL,
+                        `password` TEXT,
+                        `isAutoJoin` INTEGER NOT NULL,
+                        `notificationsEnabled` INTEGER NOT NULL,
+                        `notificationMode` INTEGER NOT NULL,
+                        `subject` TEXT NOT NULL,
+                        `isBookmarked` INTEGER NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `lastJoinedAt` INTEGER NOT NULL,
+                        `bubbleTheme` TEXT NOT NULL,
+                        `wallpaperStyle` TEXT NOT NULL,
+                        `isGroupChat` INTEGER NOT NULL,
+                        `accountJid` TEXT NOT NULL,
+                        PRIMARY KEY(`accountJid`, `roomJid`)
+                    )
+                """)
+                database.execSQL("""
+                    INSERT OR REPLACE INTO `room_configs_new` (
+                        `roomJid`, `roomName`, `nickname`, `password`, `isAutoJoin`,
+                        `notificationsEnabled`, `notificationMode`, `subject`, `isBookmarked`,
+                        `colorHex`, `createdAt`, `lastJoinedAt`, `bubbleTheme`, `wallpaperStyle`,
+                        `isGroupChat`, `accountJid`
+                    )
+                    SELECT
+                        `roomJid`, `roomName`, `nickname`, `password`, `isAutoJoin`,
+                        `notificationsEnabled`, `notificationMode`, `subject`, `isBookmarked`,
+                        `colorHex`, `createdAt`, `lastJoinedAt`, `bubbleTheme`, `wallpaperStyle`,
+                        `isGroupChat`, $legacyAccountSubquery
+                    FROM `room_configs`
+                """)
+                database.execSQL("DROP TABLE `room_configs`")
+                database.execSQL("ALTER TABLE `room_configs_new` RENAME TO `room_configs`")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_room_configs_accountJid` ON `room_configs` (`accountJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_room_configs_isAutoJoin` ON `room_configs` (`isAutoJoin`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_room_configs_isBookmarked` ON `room_configs` (`isBookmarked`)")
+
+                // 4. Rebuild contacts with composite PK (accountJid, jid)
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `contacts_new` (
+                        `jid` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `nickname` TEXT,
+                        `presence` TEXT NOT NULL,
+                        `statusMessage` TEXT NOT NULL,
+                        `groups` TEXT NOT NULL,
+                        `subscriptionType` TEXT NOT NULL,
+                        `isPendingApproval` INTEGER NOT NULL,
+                        `avatar` BLOB,
+                        `clientCapsNode` TEXT NOT NULL,
+                        `clientCapsVer` TEXT NOT NULL,
+                        `clientCapsName` TEXT NOT NULL,
+                        `pepActivity` TEXT,
+                        `pepMood` TEXT,
+                        `pepTune` TEXT,
+                        `pepStatus` TEXT,
+                        `updatedAt` INTEGER NOT NULL,
+                        `accountJid` TEXT NOT NULL,
+                        PRIMARY KEY(`accountJid`, `jid`)
+                    )
+                """)
+                database.execSQL("""
+                    INSERT OR REPLACE INTO `contacts_new` (
+                        `jid`, `name`, `nickname`, `presence`, `statusMessage`, `groups`,
+                        `subscriptionType`, `isPendingApproval`, `avatar`, `clientCapsNode`,
+                        `clientCapsVer`, `clientCapsName`, `pepActivity`, `pepMood`, `pepTune`,
+                        `pepStatus`, `updatedAt`, `accountJid`
+                    )
+                    SELECT
+                        `jid`, `name`, `nickname`, `presence`, `statusMessage`, `groups`,
+                        `subscriptionType`, `isPendingApproval`, `avatar`, `clientCapsNode`,
+                        `clientCapsVer`, `clientCapsName`, `pepActivity`, `pepMood`, `pepTune`,
+                        `pepStatus`, `updatedAt`, $legacyAccountSubquery
+                    FROM `contacts`
+                """)
+                database.execSQL("DROP TABLE `contacts`")
+                database.execSQL("ALTER TABLE `contacts_new` RENAME TO `contacts`")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_accountJid` ON `contacts` (`accountJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_subscriptionType` ON `contacts` (`subscriptionType`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_isPendingApproval` ON `contacts` (`isPendingApproval`)")
+
+                // 5. Rebuild stories with composite PK (accountJid, id)
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `stories_new` (
+                        `id` TEXT NOT NULL,
+                        `senderJid` TEXT NOT NULL,
+                        `senderName` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `mediaUrl` TEXT,
+                        `mediaType` TEXT NOT NULL,
+                        `backgroundColorHex` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `isMine` INTEGER NOT NULL,
+                        `isViewed` INTEGER NOT NULL,
+                        `accountJid` TEXT NOT NULL,
+                        PRIMARY KEY(`accountJid`, `id`)
+                    )
+                """)
+                database.execSQL("""
+                    INSERT OR REPLACE INTO `stories_new` (
+                        `id`, `senderJid`, `senderName`, `text`, `mediaUrl`, `mediaType`,
+                        `backgroundColorHex`, `timestamp`, `isMine`, `isViewed`, `accountJid`
+                    )
+                    SELECT
+                        `id`, `senderJid`, `senderName`, `text`, `mediaUrl`, `mediaType`,
+                        `backgroundColorHex`, `timestamp`, `isMine`, `isViewed`, $legacyAccountSubquery
+                    FROM `stories`
+                """)
+                database.execSQL("DROP TABLE `stories`")
+                database.execSQL("ALTER TABLE `stories_new` RENAME TO `stories`")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_stories_accountJid` ON `stories` (`accountJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_stories_senderJid` ON `stories` (`senderJid`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_stories_timestamp` ON `stories` (`timestamp`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_stories_id` ON `stories` (`id`)")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -357,7 +599,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_21_22,
                         MIGRATION_22_23,
                         MIGRATION_23_24,
-                        MIGRATION_24_25
+                        MIGRATION_24_25,
+                        MIGRATION_25_26
                     )
                     .build()
                 INSTANCE = instance

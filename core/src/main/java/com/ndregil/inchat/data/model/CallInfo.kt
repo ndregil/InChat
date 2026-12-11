@@ -20,5 +20,6 @@ data class CallInfo(
     val isAudioMuted: Boolean = false,
     val isSpeakerOn: Boolean = false,
     val isFrontCamera: Boolean = true,
-    val statusDetail: String = ""
+    val statusDetail: String = "",
+    val accountJid: String = ""
 )

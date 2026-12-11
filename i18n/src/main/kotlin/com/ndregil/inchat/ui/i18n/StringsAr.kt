@@ -1086,6 +1086,8 @@ object ArabicStrings : AppStrings {
     override val bookmarkRoomJidLabel = "معرف الغرفة (JID)"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "المزيد من الخيارات"
+    override val turnOnAutoJoin = "تفعيل الانضمام التلقائي"
+    override val turnOffAutoJoin = "إيقاف الانضمام التلقائي"
     override val privacyPolicyLabel = "سياسة الخصوصية"
     override val privacyPolicyContent = "سياسة الخصوصية\n\n" +
         "InChat هو عميل XMPP يمكنه الاتصال بأي خادم XMPP تقريباً. لن يقوم هذا التطبيق أبداً برفع البيانات إلى المطور تلقائياً. الاستثناء الوحيد هو البيانات التي يتم جمعها بعد تعطل التطبيق، وسيُطلب منك إرسال تلك المعلومات. يتم إرسال هذه البيانات عبر حساب XMPP الخاص بك، وليس تلقائياً أبداً دون موافقتك. لا يملك InChat ولا مطوروه أي سيطرة على البيانات التي ترسلها عبر التطبيق. ومع ذلك، قد يتم رفع البيانات التالية إلى مزود XMPP الخاص بك:\n\n" +
@@ -1138,4 +1140,19 @@ object ArabicStrings : AppStrings {
     override val testNotifFeedBlockedToast = "إشعارات الخلاصة متوقفة حالياً."
     override val notifChannelActiveLabel = "مفعّل"
     override val notifChannelPausedLabel = "متوقف"
+    override val savedAccountsHeader = "الحسابات المحفوظة"
+    override val addAccountBtn = "إضافة حساب"
+    override val activeAccountBadge = "نشط"
+    override val switchToAccountAction = "التبديل إلى الحساب"
+    override val switchingAccountStatus = "جارٍ التبديل إلى %1\$s..."
+    override val removeAccountAction = "إزالة الحساب"
+    override val removeAccountConfirmTitle = "إزالة الحساب من الجهاز؟"
+    override val removeAccountConfirmDesc = "سيتم حذف الحساب %1\$s وسجل الدردشة وجهات الاتصال والإعدادات المحلية الخاصة به من هذا الجهاز."
+    override val noSavedPasswordHint = "كلمة المرور غير محفوظة — أدخلها يدوياً للاتصال"
+    override val manageAccountsLabel = "إدارة الحسابات"
+    override val accountCountFormat = "%1\$d حسابات محفوظة"
+    override val addNewAccountTitle = "إضافة حساب جديد"
+    override val addNewAccountDesc = "سجّل الدخول أو أنشئ حساب XMPP آخر دون إزالة الحسابات الحالية."
+    override val accountRemovedToast = "تمت إزالة الحساب %1\$s."
+    override val multiAccountSubtitle = "التبديل بين عدة حسابات XMPP أو إدارتها على هذا الجهاز"
 }

@@ -1,0 +1,136 @@
+package com.ndregil.inchat.data.repository
+
+import android.content.Context
+import com.ndregil.inchat.data.local.AppDatabase
+import com.ndregil.inchat.data.model.UserPresence
+import com.ndregil.inchat.data.model.XmppAccount
+import com.ndregil.inchat.data.network.BlockedContactsManager
+import com.ndregil.inchat.data.network.JingleCallManager
+import com.ndregil.inchat.data.network.MultiUserChatManager
+import com.ndregil.inchat.data.network.RosterManager
+import com.ndregil.inchat.data.network.ServiceDiscoveryManager
+import com.ndregil.inchat.data.network.XmppAvatarManager
+import com.ndregil.inchat.data.network.XmppConnectionManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import org.jivesoftware.smack.XMPPConnection
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Isolated XMPP session container for a single saved/enabled account.
+ * Multiple [XmppAccountSession] instances run concurrently in [XmppRepository]
+ * so all enabled accounts stay online and process messages independently.
+ */
+class XmppAccountSession(
+    val accountJid: String,
+    context: Context,
+    database: AppDatabase,
+    scope: CoroutineScope,
+    initialAccount: XmppAccount = XmppAccount(jid = accountJid)
+) {
+    @Volatile
+    var accountModel: XmppAccount = initialAccount
+
+    val smackConnectionManager = XmppConnectionManager()
+    val smackAvatarManager = XmppAvatarManager(smackConnectionManager, database.avatarDao(), scope)
+    val smackMucManager = MultiUserChatManager(smackConnectionManager, smackAvatarManager, scope)
+    val smackDiscoManager = ServiceDiscoveryManager(smackConnectionManager)
+    val smackRosterManager = RosterManager(smackConnectionManager, smackAvatarManager, scope)
+    val smackCallManager = JingleCallManager(context, smackConnectionManager, scope).apply {
+        accountJid = this@XmppAccountSession.accountJid
+    }
+    val blockedContactsManager = BlockedContactsManager(context, smackConnectionManager).apply {
+        setActiveAccount(this@XmppAccountSession.accountJid)
+    }
+
+    val connectionMutex = Mutex()
+    val incomingMessageMutex = Mutex()
+    val autoJoinMutex = Mutex()
+    val verifyMembershipMutex = Mutex()
+    val reconnectCheckMutex = Mutex()
+    val pushRegistrationMutex = Mutex()
+    val jelajahJoinMutex = Mutex()
+    val listenerAttachLock = Any()
+
+    @Volatile
+    var lastAutoJoinCompletedAtMs: Long = 0L
+
+    @Volatile
+    var lastConnectCompletedAtMs: Long = 0L
+
+    @Volatile
+    var lastConnectSucceeded: Boolean = false
+
+    @Volatile
+    var omemoReadyForSession: Boolean = false
+
+    @Volatile
+    var lastAttachedConnection: XMPPConnection? = null
+
+    @Volatile
+    var lastAttachedReceiptConnection: XMPPConnection? = null
+
+    val mamSyncJobs = ConcurrentHashMap<String, Job>()
+    val mamSyncMutexes = ConcurrentHashMap<String, Mutex>()
+    val activeMamSyncRooms = ConcurrentHashMap.newKeySet<String>()
+    val pendingPostOmemoMamSync = ConcurrentHashMap.newKeySet<String>()
+    val postOmemoSyncedRoomsForSession = ConcurrentHashMap.newKeySet<String>()
+    val postOmemoSyncAttemptsForSession = ConcurrentHashMap<String, Int>()
+    val omemoDecryptFailureCounts = ConcurrentHashMap<String, Int>()
+
+    val processedStanzaIdsLock = Any()
+    val processedStanzaIds = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean {
+            return size > 500
+        }
+    }
+
+    val userPresence = MutableStateFlow(UserPresence.ONLINE)
+    val userStatusMessage = MutableStateFlow(
+        initialAccount.statusMessage.ifBlank { "Active on InChat" }
+    )
+
+    @Volatile
+    var isAttached: Boolean = false
+
+    @Volatile
+    var isReleased: Boolean = false
+
+    init {
+        smackCallManager.isBlockedChecker = { jid ->
+            blockedContactsManager.isBlocked(jid)
+        }
+    }
+
+    fun resetSessionTracking() {
+        omemoReadyForSession = false
+        postOmemoSyncedRoomsForSession.clear()
+        postOmemoSyncAttemptsForSession.clear()
+        omemoDecryptFailureCounts.clear()
+        activeMamSyncRooms.clear()
+        pendingPostOmemoMamSync.clear()
+        synchronized(processedStanzaIdsLock) {
+            processedStanzaIds.clear()
+        }
+        synchronized(listenerAttachLock) {
+            lastAttachedConnection = null
+            lastAttachedReceiptConnection = null
+        }
+    }
+
+    suspend fun disconnectAndRelease(leaveRooms: Boolean = true) {
+        isReleased = true
+        resetSessionTracking()
+        mamSyncJobs.values.forEach { runCatching { it.cancel() } }
+        mamSyncJobs.clear()
+        if (leaveRooms) {
+            runCatching { smackMucManager.leaveAllRooms() }
+        } else {
+            runCatching { smackMucManager.resetMucSession() }
+        }
+        runCatching { smackRosterManager.release() }
+        runCatching { smackConnectionManager.disconnect() }
+    }
+}

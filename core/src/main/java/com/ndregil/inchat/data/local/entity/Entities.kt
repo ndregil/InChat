@@ -23,17 +23,33 @@ data class AccountEntity(
     val password: String = "",
     val isActive: Boolean = true,
     val lastActiveTime: Long = System.currentTimeMillis()
-)
+) {
+    fun toModel() = com.ndregil.inchat.data.model.XmppAccount(
+        jid = jid,
+        username = username,
+        domain = domain,
+        nickname = nickname,
+        host = host,
+        port = port,
+        useTls = useTls,
+        statusMessage = statusMessage,
+        isActive = isActive,
+        lastActiveTime = lastActiveTime,
+        hasSavedPassword = password.isNotBlank()
+    )
+}
 
 @Entity(
     tableName = "rooms",
+    primaryKeys = ["accountJid", "jid"],
     indices = [
+        Index(value = ["accountJid"]),
         Index(value = ["isJoined"]),
         Index(value = ["lastMessageTime"])
     ]
 )
 data class RoomEntity(
-    @PrimaryKey val jid: String,
+    val jid: String,
     val name: String,
     val topic: String,
     val myNickname: String,
@@ -50,21 +66,26 @@ data class RoomEntity(
     val isAutoJoin: Boolean = true,
     val bubbleTheme: String = "dregil-theme",
     val wallpaperStyle: String = "default",
-    val isGroupChat: Boolean = true
+    val isGroupChat: Boolean = true,
+    val accountJid: String = ""
 )
 
 @Entity(
     tableName = "messages",
+    primaryKeys = ["accountJid", "id"],
     indices = [
+        Index(value = ["accountJid"]),
+        Index(value = ["accountJid", "roomJid"]),
         Index(value = ["roomJid"]),
         Index(value = ["roomJid", "timestamp"]),
         Index(value = ["timestamp"]),
         Index(value = ["serverMsgId"]),
-        Index(value = ["roomJid", "serverMsgId"])
+        Index(value = ["roomJid", "serverMsgId"]),
+        Index(value = ["id"])
     ]
 )
 data class MessageEntity(
-    @PrimaryKey val id: String,
+    val id: String,
     val roomJid: String,
     val senderJid: String,
     val senderNickname: String,
@@ -85,20 +106,23 @@ data class MessageEntity(
     val voiceDurationSeconds: Int? = null,
     val translatedBody: String? = null,
     val translationLanguage: String? = null,
-    val isEncrypted: Boolean = false
+    val isEncrypted: Boolean = false,
+    val accountJid: String = ""
 )
 
 typealias ChatMessageEntity = MessageEntity
 
 @Entity(
     tableName = "room_configs",
+    primaryKeys = ["accountJid", "roomJid"],
     indices = [
+        Index(value = ["accountJid"]),
         Index(value = ["isAutoJoin"]),
         Index(value = ["isBookmarked"])
     ]
 )
 data class RoomConfigEntity(
-    @PrimaryKey val roomJid: String,
+    val roomJid: String,
     val roomName: String,
     val nickname: String,
     val password: String? = null,
@@ -112,18 +136,21 @@ data class RoomConfigEntity(
     val lastJoinedAt: Long = 0L,
     val bubbleTheme: String = "dregil-theme",
     val wallpaperStyle: String = "default",
-    val isGroupChat: Boolean = true
+    val isGroupChat: Boolean = true,
+    val accountJid: String = ""
 )
 
 @Entity(
     tableName = "contacts",
+    primaryKeys = ["accountJid", "jid"],
     indices = [
+        Index(value = ["accountJid"]),
         Index(value = ["subscriptionType"]),
         Index(value = ["isPendingApproval"])
     ]
 )
 data class ContactEntity(
-    @PrimaryKey val jid: String,
+    val jid: String,
     val name: String,
     val nickname: String? = null,
     val presence: UserPresence = UserPresence.OFFLINE,
@@ -139,7 +166,8 @@ data class ContactEntity(
     val pepMood: String? = null,
     val pepTune: String? = null,
     val pepStatus: String? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val accountJid: String = ""
 ) {
     fun toModel(): RosterContact {
         val groupList = if (groups.isNotBlank()) groups.split(",").map { it.trim() }.filter { it.isNotBlank() } else emptyList()
@@ -172,12 +200,13 @@ data class ContactEntity(
             pepActivity = pepActivity,
             pepMood = pepMood,
             pepTune = pepTune,
-            pepStatus = pepStatus
+            pepStatus = pepStatus,
+            accountJid = accountJid
         )
     }
 
     companion object {
-        fun fromModel(contact: RosterContact): ContactEntity {
+        fun fromModel(contact: RosterContact, accountJid: String = ""): ContactEntity {
             return ContactEntity(
                 jid = contact.jid,
                 name = contact.name,
@@ -194,7 +223,8 @@ data class ContactEntity(
                 pepActivity = contact.pepActivity,
                 pepMood = contact.pepMood,
                 pepTune = contact.pepTune,
-                pepStatus = contact.pepStatus
+                pepStatus = contact.pepStatus,
+                accountJid = accountJid
             )
         }
     }

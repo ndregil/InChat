@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity() {
             val useDarkMode = isDarkModeOverride ?: systemDark
 
             val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
+            val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
             val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
             val updateUiState by viewModel.updateUiState.collectAsStateWithLifecycle()
             var onboardingTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -137,7 +138,7 @@ class MainActivity : ComponentActivity() {
                 themePreferences = themePrefs
             ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    if (currentAccount.jid.isBlank() && onboardingTarget == null) {
+                    if (savedAccounts.isEmpty() && currentAccount.jid.isBlank() && onboardingTarget == null) {
                         WelcomeScreen(
                             onLoginClick = { onboardingTarget = Pair(4, 1) },
                             onRegisterClick = { onboardingTarget = Pair(4, 2) },
@@ -154,9 +155,9 @@ class MainActivity : ComponentActivity() {
                             initialAccountTab = initialTab
                         )
 
-                        // Clear onboarding state once successfully logged in
-                        LaunchedEffect(currentAccount.jid) {
-                            if (currentAccount.jid.isNotBlank()) {
+                        // Clear onboarding state once successfully logged in or when saved accounts exist
+                        LaunchedEffect(currentAccount.jid, savedAccounts.size) {
+                            if (savedAccounts.isNotEmpty() || currentAccount.jid.isNotBlank()) {
                                 onboardingTarget = null
                             }
                         }
@@ -341,20 +342,22 @@ class MainActivity : ComponentActivity() {
             return
         }
         val targetRoomJid = intent?.getStringExtra(FcmPushManager.EXTRA_ROOM_JID)
+        val targetAccountJid = intent?.getStringExtra(FcmPushManager.EXTRA_ACCOUNT_JID)
         val isWhisper = intent?.action == FcmPushManager.ACTION_OPEN_WHISPER ||
             intent?.getBooleanExtra(FcmPushManager.EXTRA_IS_WHISPER, false) == true
         val senderNickname = intent?.getStringExtra(FcmPushManager.EXTRA_SENDER_NICKNAME).orEmpty()
         if (!targetRoomJid.isNullOrBlank()) {
             intent.removeExtra(FcmPushManager.EXTRA_ROOM_JID)
+            intent.removeExtra(FcmPushManager.EXTRA_ACCOUNT_JID)
             intent.removeExtra(FcmPushManager.EXTRA_IS_WHISPER)
             intent.removeExtra(FcmPushManager.EXTRA_IS_DIRECT)
             intent.removeExtra(FcmPushManager.EXTRA_SENDER_NICKNAME)
             intent.removeExtra(FcmPushManager.EXTRA_WHISPER_TOKEN)
-            FcmPushManager.clearRoomNotificationHistory(this, targetRoomJid)
+            FcmPushManager.clearRoomNotificationHistory(this, targetRoomJid, targetAccountJid.orEmpty())
             if (isWhisper && senderNickname.isNotBlank()) {
-                viewModel.openWhisperFromNotification(targetRoomJid, senderNickname)
+                viewModel.openWhisperFromNotification(targetRoomJid, senderNickname, targetAccountJid)
             } else {
-                viewModel.selectRoom(targetRoomJid)
+                viewModel.selectRoom(targetRoomJid, targetAccountJid)
             }
         }
         val openUpdate = intent?.getBooleanExtra(

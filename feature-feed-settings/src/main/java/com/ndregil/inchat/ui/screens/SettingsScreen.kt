@@ -195,7 +195,19 @@ fun SettingsScreen(
     onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) },
     blockedJids: Set<String> = emptySet(),
     rosterContacts: List<com.ndregil.inchat.data.model.RosterContact> = emptyList(),
-    onUnblockContact: (String) -> Unit = {}
+    onUnblockContact: (String) -> Unit = {},
+    savedAccounts: List<XmppAccount> = emptyList(),
+    onSwitchAccount: (String) -> Unit = {},
+    onAddAccount: () -> Unit = {},
+    onRemoveAccount: (String) -> Unit = {},
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    accountConnectionErrors: Map<String, String?> = emptyMap(),
+    onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onReconnectAccount: (String) -> Unit = {},
+    onEditAccount: (String) -> Unit = {},
+    getAccountAvatar: (String) -> ByteArray? = { null },
+    blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
+    onUnblockContactWithAccount: ((String, String) -> Unit)? = null
 ) {
     var selectedCategory by remember { mutableStateOf<SubSettingCategory?>(null) }
 
@@ -222,6 +234,7 @@ fun SettingsScreen(
                 onSignOut = onSignOut,
                 onExitApp = onExitApp,
                 onOpenDrawer = onOpenDrawer,
+                accountConnectionStatuses = accountConnectionStatuses,
                 modifier = modifier
             )
         } else {
@@ -274,7 +287,19 @@ fun SettingsScreen(
                 onRemoveJelajahAdmin = onRemoveJelajahAdmin,
                 blockedJids = blockedJids,
                 rosterContacts = rosterContacts,
-                onUnblockContact = onUnblockContact
+                onUnblockContact = onUnblockContact,
+                savedAccounts = savedAccounts,
+                onSwitchAccount = onSwitchAccount,
+                onAddAccount = onAddAccount,
+                onRemoveAccount = onRemoveAccount,
+                accountConnectionStatuses = accountConnectionStatuses,
+                accountConnectionErrors = accountConnectionErrors,
+                onSetAccountEnabled = onSetAccountEnabled,
+                onReconnectAccount = onReconnectAccount,
+                onEditAccount = onEditAccount,
+                getAccountAvatar = getAccountAvatar,
+                blockedJidsByAccount = blockedJidsByAccount,
+                onUnblockContactWithAccount = onUnblockContactWithAccount
             )
         }
     }
@@ -292,8 +317,13 @@ fun MainSubSettingsMenu(
     onSignOut: () -> Unit = {},
     onExitApp: () -> Unit = {},
     onOpenDrawer: (() -> Unit)? = null,
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
+    val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
+        val key = currentAccount.jid.trim().substringBefore("/").lowercase()
+        if (key.isNotBlank()) accountConnectionStatuses[key] ?: connectionStatus else connectionStatus
+    }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -355,7 +385,7 @@ fun MainSubSettingsMenu(
             item {
                 AccountConnectionCard(
                     currentAccount = currentAccount,
-                    connectionStatus = connectionStatus,
+                    connectionStatus = focusedStatus,
                     myAvatar = myAvatar,
                     onManageAccountClick = { onSelectCategory(SubSettingCategory.ACCOUNT) },
                     onUpdateAvatarClick = { avatarPicker.launch("image/*") }
@@ -640,7 +670,19 @@ fun SubSettingDetailScreen(
     onRemoveJelajahAdmin: suspend (String) -> Result<Unit> = { _ -> Result.failure(Exception("Unavailable")) },
     blockedJids: Set<String> = emptySet(),
     rosterContacts: List<com.ndregil.inchat.data.model.RosterContact> = emptyList(),
-    onUnblockContact: (String) -> Unit = {}
+    onUnblockContact: (String) -> Unit = {},
+    savedAccounts: List<XmppAccount> = emptyList(),
+    onSwitchAccount: (String) -> Unit = {},
+    onAddAccount: () -> Unit = {},
+    onRemoveAccount: (String) -> Unit = {},
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    accountConnectionErrors: Map<String, String?> = emptyMap(),
+    onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onReconnectAccount: (String) -> Unit = {},
+    onEditAccount: (String) -> Unit = {},
+    getAccountAvatar: (String) -> ByteArray? = { null },
+    blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
+    onUnblockContactWithAccount: ((String, String) -> Unit)? = null
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -698,7 +740,17 @@ fun SubSettingDetailScreen(
                     onImportBackup = onImportBackup,
                     onClearBackupStatus = onClearBackupStatus,
                     onSignOut = onSignOut,
-                    onExitApp = onExitApp
+                    onExitApp = onExitApp,
+                    savedAccounts = savedAccounts,
+                    onSwitchAccount = onSwitchAccount,
+                    onAddAccount = onAddAccount,
+                    onRemoveAccount = onRemoveAccount,
+                    accountConnectionStatuses = accountConnectionStatuses,
+                    accountConnectionErrors = accountConnectionErrors,
+                    onSetAccountEnabled = onSetAccountEnabled,
+                    onReconnectAccount = onReconnectAccount,
+                    onEditAccount = onEditAccount,
+                    getAccountAvatar = getAccountAvatar
                 )
                 SubSettingCategory.INCHAT_ACCOUNT -> InChatAccountSubSettings(
                     currentAccount = currentAccount,
@@ -736,7 +788,8 @@ fun SubSettingDetailScreen(
                     autoApproveSubscription = autoApproveSubscription,
                     onToggleAutoApprove = onToggleAutoApproveSubscription,
                     onConnect = onConnect,
-                    onDisconnect = onDisconnect
+                    onDisconnect = onDisconnect,
+                    accountConnectionStatuses = accountConnectionStatuses
                 )
                 SubSettingCategory.NOTIFICATION -> NotificationSubSettings()
                 SubSettingCategory.SECURITY -> SecurityEncryptionSubSettings(
@@ -748,7 +801,9 @@ fun SubSettingDetailScreen(
                 SubSettingCategory.BLOCKED_CONTACTS -> BlockedContactsSubSettings(
                     blockedJids = blockedJids,
                     rosterContacts = rosterContacts,
-                    onUnblockContact = onUnblockContact
+                    onUnblockContact = onUnblockContact,
+                    blockedJidsByAccount = blockedJidsByAccount,
+                    onUnblockContactWithAccount = onUnblockContactWithAccount
                 )
                 SubSettingCategory.UPDATE -> UpdateSubSettings(
                     updateUiState = updateUiState,
@@ -1063,13 +1118,36 @@ fun AccountSubSettings(
     onImportBackup: (Uri, String) -> Unit = { _, _ -> },
     onClearBackupStatus: () -> Unit = {},
     onSignOut: () -> Unit = {},
-    onExitApp: () -> Unit = {}
+    onExitApp: () -> Unit = {},
+    savedAccounts: List<XmppAccount> = emptyList(),
+    onSwitchAccount: (String) -> Unit = {},
+    onAddAccount: () -> Unit = {},
+    onRemoveAccount: (String) -> Unit = {},
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    accountConnectionErrors: Map<String, String?> = emptyMap(),
+    onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onReconnectAccount: (String) -> Unit = {},
+    onEditAccount: (String) -> Unit = {},
+    getAccountAvatar: (String) -> ByteArray? = { null }
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
+        val key = currentAccount.jid.trim().substringBefore("/").lowercase()
+        if (key.isNotBlank()) accountConnectionStatuses[key] ?: connectionStatus else connectionStatus
+    }
+    val onlineAccountsCount = remember(savedAccounts, accountConnectionStatuses, currentAccount.jid, focusedStatus) {
+        savedAccounts.count { acc ->
+            val key = acc.jid.trim().substringBefore("/").lowercase()
+            val st = accountConnectionStatuses[key]
+                ?: if (acc.jid.equals(currentAccount.jid, ignoreCase = true)) focusedStatus else ConnectionStatus.DISCONNECTED
+            st == ConnectionStatus.CONNECTED
+        }
+    }
     var showSignOutDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
+    var accountToRemove by remember { mutableStateOf<XmppAccount?>(null) }
     var backupPassphrase by remember { mutableStateOf("") }
     var backupValidationError by remember { mutableStateOf<String?>(null) }
 
@@ -1099,11 +1177,243 @@ fun AccountSubSettings(
         item {
             AccountConnectionCard(
                 currentAccount = currentAccount,
-                connectionStatus = connectionStatus,
+                connectionStatus = focusedStatus,
                 myAvatar = myAvatar,
                 onManageAccountClick = onSwitchToAccountTab,
                 onUpdateAvatarClick = { avatarPicker.launch("image/*") }
             )
+        }
+
+        // Saved Accounts (Multi-Account)
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("saved_accounts_card"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Group,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = strings.savedAccountsHeader,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (savedAccounts.isNotEmpty()) {
+                            Text(
+                                text = if (savedAccounts.size > 1) {
+                                    java.lang.String.format(strings.accountsOnlineSummaryFormat, onlineAccountsCount, savedAccounts.size)
+                                } else {
+                                    java.lang.String.format(strings.accountCountFormat, savedAccounts.size)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (onlineAccountsCount > 0 && savedAccounts.size > 1) OnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = strings.multiAccountSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+
+                    savedAccounts.forEach { acc ->
+                        val isFocused = acc.jid.equals(currentAccount.jid, ignoreCase = true)
+                        val accKey = acc.jid.trim().substringBefore("/").lowercase()
+                        val accStatus = accountConnectionStatuses[accKey]
+                            ?: if (isFocused) focusedStatus else ConnectionStatus.DISCONNECTED
+                        val accError = accountConnectionErrors[accKey]
+                        val accAvatarBytes = remember(acc.jid, myAvatar) {
+                            getAccountAvatar(acc.jid) ?: if (isFocused) myAvatar else null
+                        }
+                        val accBmp = remember(accAvatarBytes) {
+                            if (accAvatarBytes != null && accAvatarBytes.isNotEmpty()) {
+                                runCatching { BitmapFactory.decodeByteArray(accAvatarBytes, 0, accAvatarBytes.size)?.asImageBitmap() }.getOrNull()
+                            } else null
+                        }
+                        val statusDotColor = when {
+                            !acc.isActive -> MaterialTheme.colorScheme.outline
+                            accStatus == ConnectionStatus.CONNECTED -> OnlineGreen
+                            accStatus == ConnectionStatus.CONNECTING || accStatus == ConnectionStatus.AUTHENTICATING -> AwayAmber
+                            accStatus == ConnectionStatus.ERROR -> DndRed
+                            else -> MaterialTheme.colorScheme.outline
+                        }
+                        val accStatusText = when {
+                            !acc.isActive -> strings.accountDisabledDesc
+                            accStatus == ConnectionStatus.CONNECTED -> strings.statusConnected
+                            accStatus == ConnectionStatus.CONNECTING -> strings.statusConnecting
+                            accStatus == ConnectionStatus.AUTHENTICATING -> strings.authenticating
+                            accStatus == ConnectionStatus.ERROR -> accError?.takeIf { it.isNotBlank() } ?: strings.statusError
+                            else -> strings.statusDisconnected
+                        }
+
+                        Surface(
+                            onClick = { onSwitchAccount(acc.jid) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isFocused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .testTag("settings_account_item_${acc.jid}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(contentAlignment = Alignment.BottomEnd) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isFocused) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.secondaryContainer
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (accBmp != null) {
+                                            Image(
+                                                bitmap = accBmp,
+                                                contentDescription = acc.jid,
+                                                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        } else {
+                                            val init = acc.nickname.ifBlank {
+                                                acc.username.ifBlank { acc.jid.substringBefore("@") }
+                                            }
+                                            Text(
+                                                text = init.take(2).uppercase(java.util.Locale.getDefault()),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isFocused) MaterialTheme.colorScheme.onPrimary
+                                                else MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = acc.nickname.ifBlank { acc.username.ifBlank { acc.jid } },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = acc.jid,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = accStatusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (accStatus == ConnectionStatus.ERROR && acc.isActive) DndRed else statusDotColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (acc.isActive && (accStatus == ConnectionStatus.ERROR || accStatus == ConnectionStatus.DISCONNECTED)) {
+                                        IconButton(
+                                            onClick = { onReconnectAccount(acc.jid) },
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .testTag("settings_reconnect_account_${acc.jid}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = strings.reconnectAccountAction,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onEditAccount(acc.jid) },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("settings_edit_account_${acc.jid}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = strings.editAccountAction,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = acc.isActive,
+                                        onCheckedChange = { enabled -> onSetAccountEnabled(acc.jid, enabled) },
+                                        modifier = Modifier.testTag("settings_switch_account_${acc.jid}")
+                                    )
+                                    IconButton(
+                                        onClick = { accountToRemove = acc },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("settings_remove_account_${acc.jid}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = strings.removeAccountAction,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onAddAccount,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.addAccountBtn, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
 
         item {
@@ -1147,7 +1457,7 @@ fun AccountSubSettings(
                             Text(strings.serverConfigBtn)
                         }
 
-                        if (connectionStatus == ConnectionStatus.CONNECTED) {
+                        if (focusedStatus == ConnectionStatus.CONNECTED) {
                             Button(
                                 onClick = onDisconnect,
                                 modifier = Modifier.weight(1f),
@@ -1330,6 +1640,41 @@ fun AccountSubSettings(
         }
     }
 
+    if (accountToRemove != null) {
+        val targetAcc = accountToRemove!!
+        AlertDialog(
+            onDismissRequest = { accountToRemove = null },
+            icon = {
+                Icon(
+                    Icons.Default.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(strings.removeAccountConfirmTitle) },
+            text = {
+                Text(java.lang.String.format(strings.removeAccountConfirmDesc, targetAcc.jid))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val jid = targetAcc.jid
+                        accountToRemove = null
+                        onRemoveAccount(jid)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(strings.removeAccountAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { accountToRemove = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
     if (showSignOutDialog) {
         SignOutConfirmDialog(
             message = "${currentAccount.jid.ifBlank { strings.noActiveAccount }}\n\n${strings.signOutConfirmDesc}",
@@ -1458,9 +1803,14 @@ fun ConnectionSubSettings(
     autoApproveSubscription: Boolean,
     onToggleAutoApprove: (Boolean) -> Unit,
     onConnect: (XmppAccount, String) -> Unit,
-    onDisconnect: () -> Unit
+    onDisconnect: () -> Unit,
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
+        val key = currentAccount.jid.trim().substringBefore("/").lowercase()
+        if (key.isNotBlank()) accountConnectionStatuses[key] ?: connectionStatus else connectionStatus
+    }
     var showXepInfoDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -1497,7 +1847,7 @@ fun ConnectionSubSettings(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(strings.connectionStatusLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = when (connectionStatus) {
+                            text = when (focusedStatus) {
                                 ConnectionStatus.CONNECTED -> strings.statusConnected
                                 ConnectionStatus.CONNECTING -> strings.statusConnecting
                                 ConnectionStatus.AUTHENTICATING -> strings.authenticating
@@ -1506,7 +1856,7 @@ fun ConnectionSubSettings(
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
-                            color = when(connectionStatus) {
+                            color = when (focusedStatus) {
                                 ConnectionStatus.CONNECTED -> OnlineGreen
                                 ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
                                 else -> DndRed
@@ -5207,11 +5557,22 @@ fun InChatAccountSubSettings(
 fun BlockedContactsSubSettings(
     blockedJids: Set<String>,
     rosterContacts: List<com.ndregil.inchat.data.model.RosterContact>,
-    onUnblockContact: (String) -> Unit
+    onUnblockContact: (String) -> Unit,
+    blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
+    onUnblockContactWithAccount: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    val sortedBlocked = remember(blockedJids) { blockedJids.sorted() }
+    val blockedEntries = remember(blockedJids, blockedJidsByAccount) {
+        if (blockedJidsByAccount.isNotEmpty()) {
+            blockedJidsByAccount.entries
+                .flatMap { (acct, jids) -> jids.map { acct to it } }
+                .distinctBy { (acct, jid) -> "${acct.lowercase()}|${jid.lowercase()}" }
+                .sortedWith(compareBy({ it.second }, { it.first }))
+        } else {
+            blockedJids.sorted().map { "" to it }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -5249,7 +5610,7 @@ fun BlockedContactsSubSettings(
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${strings.blockedContacts} (${sortedBlocked.size})",
+                            text = "${strings.blockedContacts} (${blockedEntries.size})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -5264,7 +5625,7 @@ fun BlockedContactsSubSettings(
             }
         }
 
-        if (sortedBlocked.isEmpty()) {
+        if (blockedEntries.isEmpty()) {
             item {
                 Card(
                     modifier = Modifier
@@ -5297,9 +5658,12 @@ fun BlockedContactsSubSettings(
                 }
             }
         } else {
-            items(sortedBlocked, key = { it }) { blockedJid ->
-                val matchedContact = remember(rosterContacts, blockedJid) {
+            items(blockedEntries, key = { (acct, jid) -> "${acct.lowercase()}|${jid.lowercase()}" }) { (acctJid, blockedJid) ->
+                val matchedContact = remember(rosterContacts, blockedJid, acctJid) {
                     rosterContacts.find {
+                        it.jid.trim().substringBefore("/").equals(blockedJid, ignoreCase = true) &&
+                            (acctJid.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(acctJid, ignoreCase = true))
+                    } ?: rosterContacts.find {
                         it.jid.trim().substringBefore("/").equals(blockedJid, ignoreCase = true)
                     }
                 }
@@ -5368,13 +5732,26 @@ fun BlockedContactsSubSettings(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (acctJid.isNotBlank()) {
+                                Text(
+                                    text = java.lang.String.format(strings.viaAccountPrefix, acctJid),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(8.dp))
 
                         OutlinedButton(
                             onClick = {
-                                onUnblockContact(blockedJid)
+                                if (acctJid.isNotBlank() && onUnblockContactWithAccount != null) {
+                                    onUnblockContactWithAccount(blockedJid, acctJid)
+                                } else {
+                                    onUnblockContact(blockedJid)
+                                }
                                 Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
                             },
                             colors = ButtonDefaults.outlinedButtonColors(

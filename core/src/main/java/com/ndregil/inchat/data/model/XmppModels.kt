@@ -85,7 +85,10 @@ data class XmppAccount(
     val host: String = "",
     val port: Int = 5222,
     val useTls: Boolean = true,
-    val statusMessage: String = "Active on InChat"
+    val statusMessage: String = "Active on InChat",
+    val isActive: Boolean = false,
+    val lastActiveTime: Long = 0L,
+    val hasSavedPassword: Boolean = false
 )
 
 data class XmppRoom(
@@ -106,7 +109,8 @@ data class XmppRoom(
     val bubbleTheme: String = "dregil-theme",
     val wallpaperStyle: String = "default",
     val isGroupChat: Boolean = true,
-    val password: String? = null
+    val password: String? = null,
+    val accountJid: String = ""
 )
 
 enum class ClientPlatform {
@@ -311,7 +315,8 @@ data class XmppMessage(
     val translationLanguage: String? = null,
     val isEncrypted: Boolean = false,
     val serverMsgId: String? = null,
-    val stanzaId: String? = null
+    val stanzaId: String? = null,
+    val accountJid: String = ""
 )
 
 data class RoomOccupant(
@@ -341,7 +346,8 @@ data class StanzaLog(
     val direction: StanzaDirection,
     val rawXml: String,
     val stanzaType: String = "MESSAGE",
-    val roomJid: String? = null
+    val roomJid: String? = null,
+    val accountJid: String = ""
 )
 
 data class PublicDirectoryRoom(
@@ -418,7 +424,8 @@ data class RosterContact(
     val pepMood: String? = null,
     val pepTune: String? = null,
     val pepStatus: String? = null,
-    val nickname: String? = null
+    val nickname: String? = null,
+    val accountJid: String = ""
 ) {
     val displayName: String
         get() = nickname?.ifBlank { null } ?: name.ifBlank { jid.substringBefore("@") }

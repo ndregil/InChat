@@ -74,13 +74,37 @@ fun JoinCreateRoomDialog(
     status: String? = null,
     defaultMucDomain: String = "",
     onDismiss: () -> Unit,
-    onJoinOrCreate: (roomJid: String, roomName: String, nickname: String, topic: String, password: String, saveToBookmarks: Boolean) -> Unit
+    onJoinOrCreate: (roomJid: String, roomName: String, nickname: String, topic: String, password: String, saveToBookmarks: Boolean) -> Unit,
+    availableAccounts: List<com.ndregil.inchat.data.model.XmppAccount> = emptyList(),
+    selectedAccountJid: String = "",
+    onJoinOrCreateWithAccount: ((roomJid: String, roomName: String, nickname: String, topic: String, password: String, saveToBookmarks: Boolean, accountJid: String?) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Buat Room, 1 = Gabung Room
+    var chosenAccountJid by remember(selectedAccountJid, availableAccounts) {
+        mutableStateOf(
+            selectedAccountJid.ifBlank {
+                availableAccounts.firstOrNull { it.isActive }?.jid
+                    ?: availableAccounts.firstOrNull()?.jid.orEmpty()
+            }
+        )
+    }
+    val chosenAccount = remember(availableAccounts, chosenAccountJid) {
+        availableAccounts.find { it.jid.equals(chosenAccountJid, ignoreCase = true) }
+    }
+    val effectiveDefaultNick = chosenAccount?.nickname?.ifBlank { chosenAccount.username } ?: defaultNickname
+    val effectiveMucDomain = chosenAccount?.domain?.trim()?.takeIf { it.isNotBlank() }?.let { "conference.$it" }
+        ?: defaultMucDomain
     var roomName by remember { mutableStateOf("") }
     var roomJid by remember { mutableStateOf("") }
-    var nickname by remember { mutableStateOf(defaultNickname) }
+    var lastAutoNick by remember { mutableStateOf(effectiveDefaultNick) }
+    var nickname by remember { mutableStateOf(effectiveDefaultNick) }
+    androidx.compose.runtime.LaunchedEffect(effectiveDefaultNick) {
+        if (nickname == lastAutoNick || nickname.isBlank()) {
+            nickname = effectiveDefaultNick
+        }
+        lastAutoNick = effectiveDefaultNick
+    }
     var topic by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
@@ -172,6 +196,47 @@ fun JoinCreateRoomDialog(
                     }
                 }
 
+                // Account Selector when multiple accounts exist
+                if (availableAccounts.size > 1) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = strings.selectAccountLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                availableAccounts.forEach { acc ->
+                                    val isChosen = acc.jid.equals(chosenAccountJid, ignoreCase = true)
+                                    FilterChip(
+                                        selected = isChosen,
+                                        onClick = { chosenAccountJid = acc.jid },
+                                        label = {
+                                            Text(
+                                                text = acc.jid,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .testTag("chip_join_account_${acc.jid}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Tab Content (Compact spacing)
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -182,9 +247,9 @@ fun JoinCreateRoomDialog(
                             value = roomName,
                             onValueChange = {
                                 roomName = it
-                                if (defaultMucDomain.isNotBlank() && (roomJid.isBlank() || roomJid.endsWith("@$defaultMucDomain"))) {
+                                if (effectiveMucDomain.isNotBlank() && (roomJid.isBlank() || roomJid.endsWith("@$effectiveMucDomain") || roomJid.endsWith("@$defaultMucDomain"))) {
                                     val clean = it.lowercase().replace(" ", "-").replace("[^a-z0-9-]".toRegex(), "")
-                                    roomJid = if (clean.isNotBlank()) "$clean@$defaultMucDomain" else ""
+                                    roomJid = if (clean.isNotBlank()) "$clean@$effectiveMucDomain" else ""
                                 }
                             },
                             label = { Text(strings.roomNameFieldLabel, fontSize = 12.sp) },
@@ -359,7 +424,12 @@ fun JoinCreateRoomDialog(
                         onClick = {
                             if (roomJid.isNotBlank()) {
                                 val finalName = if (roomName.isNotBlank()) roomName else "# " + roomJid.substringBefore("@")
-                                onJoinOrCreate(roomJid.trim(), finalName.trim(), nickname.trim(), topic.trim(), password.trim(), saveToBookmarks)
+                                val targetAcct = chosenAccountJid.ifBlank { null }
+                                if (onJoinOrCreateWithAccount != null) {
+                                    onJoinOrCreateWithAccount(roomJid.trim(), finalName.trim(), nickname.trim(), topic.trim(), password.trim(), saveToBookmarks, targetAcct)
+                                } else {
+                                    onJoinOrCreate(roomJid.trim(), finalName.trim(), nickname.trim(), topic.trim(), password.trim(), saveToBookmarks)
+                                }
                             }
                         },
                         enabled = roomJid.isNotBlank() && !isLoading,

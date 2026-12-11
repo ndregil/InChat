@@ -38,7 +38,8 @@ data class UserStory(
     val timestamp: Long = System.currentTimeMillis(),
     val isMine: Boolean = false,
     val isViewed: Boolean = false,
-    val viewers: List<StoryViewer> = emptyList()
+    val viewers: List<StoryViewer> = emptyList(),
+    val accountJid: String = ""
 ) {
     val viewerCount: Int
         get() = viewers.size

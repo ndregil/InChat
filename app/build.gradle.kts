@@ -20,7 +20,7 @@ android {
     minSdk = 24
     targetSdk = 35
     versionCode = 11
-    versionName = "1.6.5-feed"
+    versionName = "1.6.6-multi"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     multiDexEnabled = true
@@ -110,7 +110,7 @@ dependencies {
   // implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
   // implementation("androidx.camera:camera-view:$cameraxVersion")
   // implementation("com.google.guava:guava:33.3.1-android")
-  implementation(libs.accompanist.permissions)
+  // implementation(libs.accompanist.permissions) // Unused in source; commented out to reduce APK size and build time
   // implementation(libs.androidx.navigation.compose) // Unused in source; commented out to reduce APK size
   // implementation(libs.logging.interceptor)
   // implementation(libs.protobuf.java) // Replaced by shaded protobuf inside signal-protocol-java-shaded-2.6.2.jar to avoid VerifyError with Firebase protobuf-javalite

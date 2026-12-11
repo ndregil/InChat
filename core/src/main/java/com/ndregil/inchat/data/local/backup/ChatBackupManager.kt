@@ -143,44 +143,70 @@ class ChatBackupManager(
 
             // 3. Restore data into Room DB
             database.withTransaction {
+                val normalizeJid: (String?) -> String = { raw ->
+                    raw?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                }
+                val existingActiveJid = normalizeJid(database.accountDao().getActiveAccountSync()?.jid)
+                val fallbackAccountJid = normalizeJid(
+                    payload.accounts.firstOrNull { it.isActive }?.jid
+                        ?: payload.accounts.firstOrNull()?.jid
+                ).ifBlank { existingActiveJid }
+
                 if (payload.accounts.isNotEmpty()) {
-                    val existingAccounts = database.accountDao().getAllAccountsList().associateBy { it.jid }
-                    payload.accounts.forEach { account ->
-                        val restoredAccount = if (account.password.isEmpty()) {
-                            val localPassword = existingAccounts[account.jid]?.password
-                            if (!localPassword.isNullOrEmpty()) account.copy(password = localPassword) else account
-                        } else {
-                            account
-                        }
+                    val existingAccounts = database.accountDao().getAllAccountsList()
+                        .associateBy { normalizeJid(it.jid) }
+                    val hasAnyActiveLocally = existingAccounts.values.any { it.isActive }
+                    payload.accounts.forEach { rawAccount ->
+                        val normJid = normalizeJid(rawAccount.jid).ifBlank { rawAccount.jid.trim().lowercase() }
+                        val local = existingAccounts[normJid]
+                        val restoredAccount = rawAccount.copy(
+                            jid = normJid,
+                            password = if (rawAccount.password.isEmpty() && !local?.password.isNullOrEmpty()) {
+                                local!!.password
+                            } else {
+                                rawAccount.password
+                            },
+                            isActive = if (hasAnyActiveLocally) (local?.isActive == true) else rawAccount.isActive
+                        )
                         database.accountDao().saveAccount(restoredAccount)
                     }
                 }
                 if (payload.rooms.isNotEmpty()) {
-                    val existingRooms = database.roomDao().getAllRoomsList().associateBy { it.jid.lowercase() }
+                    val existingRooms = database.roomDao().getAllRoomsList()
+                        .associateBy { normalizeJid(it.accountJid) to it.jid.lowercase() }
                     val restoredRooms = payload.rooms.map { room ->
-                        if (room.password.isNullOrEmpty()) {
-                            val localPassword = existingRooms[room.jid.lowercase()]?.password
-                            if (!localPassword.isNullOrEmpty()) room.copy(password = localPassword) else room
+                        val acct = normalizeJid(room.accountJid).ifBlank { fallbackAccountJid }
+                        val normalizedRoom = room.copy(accountJid = acct)
+                        if (normalizedRoom.password.isNullOrEmpty()) {
+                            val localPassword = existingRooms[acct to normalizedRoom.jid.lowercase()]?.password
+                            if (!localPassword.isNullOrEmpty()) normalizedRoom.copy(password = localPassword) else normalizedRoom
                         } else {
-                            room
+                            normalizedRoom
                         }
                     }
                     database.roomDao().insertRooms(restoredRooms)
                 }
                 if (payload.roomConfigs.isNotEmpty()) {
-                    val existingConfigs = database.roomConfigDao().getAllRoomConfigsList().associateBy { it.roomJid.lowercase() }
+                    val existingConfigs = database.roomConfigDao().getAllRoomConfigsList()
+                        .associateBy { normalizeJid(it.accountJid) to it.roomJid.lowercase() }
                     val restoredConfigs = payload.roomConfigs.map { config ->
-                        if (config.password.isNullOrEmpty()) {
-                            val localPassword = existingConfigs[config.roomJid.lowercase()]?.password
-                            if (!localPassword.isNullOrEmpty()) config.copy(password = localPassword) else config
+                        val acct = normalizeJid(config.accountJid).ifBlank { fallbackAccountJid }
+                        val normalizedConfig = config.copy(accountJid = acct)
+                        if (normalizedConfig.password.isNullOrEmpty()) {
+                            val localPassword = existingConfigs[acct to normalizedConfig.roomJid.lowercase()]?.password
+                            if (!localPassword.isNullOrEmpty()) normalizedConfig.copy(password = localPassword) else normalizedConfig
                         } else {
-                            config
+                            normalizedConfig
                         }
                     }
                     database.roomConfigDao().insertOrUpdateConfigs(restoredConfigs)
                 }
                 if (payload.messages.isNotEmpty()) {
-                    database.messageDao().insertMessages(payload.messages)
+                    val restoredMessages = payload.messages.map { msg ->
+                        val acct = normalizeJid(msg.accountJid).ifBlank { fallbackAccountJid }
+                        if (msg.accountJid == acct) msg else msg.copy(accountJid = acct)
+                    }
+                    database.messageDao().insertMessages(restoredMessages)
                 }
             }
 

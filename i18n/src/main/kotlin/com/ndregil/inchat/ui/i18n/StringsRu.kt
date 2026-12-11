@@ -1086,6 +1086,8 @@ object RussianStrings : AppStrings {
     override val bookmarkRoomJidLabel = "JID комнаты"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "Дополнительные параметры"
+    override val turnOnAutoJoin = "Включить авто-вход"
+    override val turnOffAutoJoin = "Выключить авто-вход"
     override val privacyPolicyLabel = "Политика конфиденциальности"
     override val privacyPolicyContent = "ПОЛИТИКА КОНФИДЕНЦИАЛЬНОСТИ\n\n" +
         "InChat — это XMPP-клиент, который может подключаться практически к любому XMPP-серверу. Это приложение никогда не загружает данные разработчику автоматически. Единственным исключением являются данные, собираемые после сбоя приложения, но перед их отправкой у вас будет запрошено подтверждение. Эти данные отправляются через вашу собственную учётную запись XMPP и никогда автоматически без вашего согласия. Ни InChat, ни его разработчики не контролируют данные, которые вы отправляете через приложение. Тем не менее следующие данные могут загружаться на ваш XMPP-провайдер:\n\n" +
@@ -1138,4 +1140,19 @@ object RussianStrings : AppStrings {
     override val testNotifFeedBlockedToast = "Уведомления ленты сейчас отключены."
     override val notifChannelActiveLabel = "Вкл"
     override val notifChannelPausedLabel = "Выкл"
+    override val savedAccountsHeader = "Сохранённые аккаунты"
+    override val addAccountBtn = "Добавить аккаунт"
+    override val activeAccountBadge = "Активен"
+    override val switchToAccountAction = "Переключить аккаунт"
+    override val switchingAccountStatus = "Переключение на %1\$s..."
+    override val removeAccountAction = "Удалить аккаунт"
+    override val removeAccountConfirmTitle = "Удалить аккаунт с устройства?"
+    override val removeAccountConfirmDesc = "Аккаунт %1\$s и его локальная история чатов, контакты и настройки будут удалены с этого устройства."
+    override val noSavedPasswordHint = "Пароль не сохранён — введите вручную для входа"
+    override val manageAccountsLabel = "Управление аккаунтами"
+    override val accountCountFormat = "Сохранённых аккаунтов: %1\$d"
+    override val addNewAccountTitle = "Добавить новый аккаунт"
+    override val addNewAccountDesc = "Войдите или зарегистрируйте ещё один XMPP-аккаунт без удаления текущих."
+    override val accountRemovedToast = "Аккаунт %1\$s удалён."
+    override val multiAccountSubtitle = "Переключайтесь и управляйте несколькими XMPP-аккаунтами на этом устройстве"
 }

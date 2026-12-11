@@ -43,6 +43,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     private fun handleMarkAsRead(appContext: Context, intent: Intent) {
         val roomJid = intent.getStringExtra(FcmPushManager.EXTRA_ROOM_JID)
+        val extraAccountJid = intent.getStringExtra(FcmPushManager.EXTRA_ACCOUNT_JID)
+            ?.trim()?.substringBefore("/")?.lowercase()?.takeIf { it.isNotBlank() }
         val notificationId = intent.getIntExtra(FcmPushManager.EXTRA_NOTIFICATION_ID, -1)
 
         if (notificationId != -1) {
@@ -54,23 +56,48 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
 
         if (!roomJid.isNullOrBlank()) {
-            FcmPushManager.clearRoomNotificationHistory(appContext, roomJid)
+            FcmPushManager.clearRoomNotificationHistory(appContext, roomJid, extraAccountJid.orEmpty())
 
             val pendingResult = goAsync()
             receiverScope.launch {
                 try {
                     withTimeout(RECEIVER_TIMEOUT_MS) {
                         val db = AppDatabase.getDatabase(appContext)
-                        db.roomDao().markRoomAsRead(roomJid)
+                        val resolvedAcct = extraAccountJid
+                            ?: db.roomDao().getRoomByJid(roomJid)?.accountJid?.takeIf { it.isNotBlank() }
+                            ?: db.accountDao().getActiveAccountSync()?.jid?.trim()?.substringBefore("/")?.lowercase()
+                            ?: ""
+
+                        if (resolvedAcct.isNotBlank()) {
+                            db.roomDao().markRoomAsReadForAccount(resolvedAcct, roomJid)
+                        } else {
+                            db.roomDao().markRoomAsRead(roomJid)
+                        }
 
                         val repo = XmppRepository.getInstance(appContext)
-                        val isConnected = if (repo.connectionStatus.value == ConnectionStatus.CONNECTED) {
+                        val isAccountConnected: () -> Boolean = {
+                            if (resolvedAcct.isNotBlank()) {
+                                repo.accountConnectionStatuses.value[resolvedAcct] == ConnectionStatus.CONNECTED
+                            } else {
+                                repo.connectionStatus.value == ConnectionStatus.CONNECTED
+                            }
+                        }
+                        val isConnected = if (isAccountConnected()) {
                             true
                         } else {
-                            repo.checkAndReconnectIfNeeded(ignoreCooldown = true)
+                            repo.checkAndReconnectIfNeeded(
+                                ignoreCooldown = true,
+                                targetAccountJid = resolvedAcct.ifBlank { null }
+                            )
                             try {
                                 withTimeout(MARK_READ_CONNECTION_WAIT_TIMEOUT_MS) {
-                                    repo.connectionStatus.first { it == ConnectionStatus.CONNECTED }
+                                    if (resolvedAcct.isNotBlank()) {
+                                        repo.accountConnectionStatuses.first {
+                                            it[resolvedAcct] == ConnectionStatus.CONNECTED
+                                        }
+                                    } else {
+                                        repo.connectionStatus.first { it == ConnectionStatus.CONNECTED }
+                                    }
                                 }
                                 true
                             } catch (e: TimeoutCancellationException) {
@@ -80,12 +107,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
 
                         if (isConnected) {
-                            repo.sendDisplayedMarker(roomJid)
-                            Log.d(TAG, "Read status updated and XEP-0333 displayed marker processed for: $roomJid")
+                            repo.sendDisplayedMarker(roomJid, resolvedAcct.ifBlank { null })
+                            Log.d(TAG, "[$resolvedAcct] Read status updated and XEP-0333 displayed marker processed for: $roomJid")
                         } else {
                             Log.w(
                                 TAG,
-                                "Skipping XEP-0333 displayed marker for $roomJid: connection not CONNECTED within ${MARK_READ_CONNECTION_WAIT_TIMEOUT_MS}ms (status=${repo.connectionStatus.value})"
+                                "[$resolvedAcct] Skipping XEP-0333 displayed marker for $roomJid: connection not CONNECTED within ${MARK_READ_CONNECTION_WAIT_TIMEOUT_MS}ms"
                             )
                         }
                     }
@@ -104,6 +131,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     private fun handleInlineReply(appContext: Context, intent: Intent) {
         val roomJid = intent.getStringExtra(FcmPushManager.EXTRA_ROOM_JID) ?: return
+        val extraAccountJid = intent.getStringExtra(FcmPushManager.EXTRA_ACCOUNT_JID)
+            ?.trim()?.substringBefore("/")?.lowercase()?.takeIf { it.isNotBlank() }
         val notificationId = intent.getIntExtra(FcmPushManager.EXTRA_NOTIFICATION_ID, -1)
         val isDirectExtra = intent.getBooleanExtra(FcmPushManager.EXTRA_IS_DIRECT, false)
         val isWhisper = intent.getBooleanExtra(FcmPushManager.EXTRA_IS_WHISPER, false)
@@ -123,7 +152,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     notificationId = notificationId,
                     isDirect = isDirectExtra,
                     isWhisper = isWhisper,
-                    senderNickname = senderNickname
+                    senderNickname = senderNickname,
+                    accountJid = extraAccountJid.orEmpty()
                 )
             }
             return
@@ -133,6 +163,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         receiverScope.launch {
             var stage = ReplyStage.CONNECT
             var failureNotified = false
+            var resolvedAcct = extraAccountJid.orEmpty()
 
             fun notifyFailureOnce(errorMessage: String) {
                 if (!failureNotified && notificationId != -1) {
@@ -144,7 +175,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         errorMessage = errorMessage,
                         isDirect = isDirectExtra,
                         isWhisper = isWhisper,
-                        senderNickname = senderNickname
+                        senderNickname = senderNickname,
+                        accountJid = resolvedAcct
                     )
                 }
             }
@@ -152,24 +184,55 @@ class NotificationActionReceiver : BroadcastReceiver() {
             try {
                 withTimeout(RECEIVER_TIMEOUT_MS) {
                     val db = AppDatabase.getDatabase(appContext)
-                    val room = db.roomDao().getRoomByJid(roomJid)
-                    val account = db.accountDao().getActiveAccountSync()
+                    val initialRoom = if (extraAccountJid != null) {
+                        db.roomDao().getRoomByJidForAccount(extraAccountJid, roomJid)
+                    } else {
+                        db.roomDao().getRoomByJid(roomJid)
+                    }
+                    resolvedAcct = extraAccountJid
+                        ?: initialRoom?.accountJid?.takeIf { it.isNotBlank() }
+                        ?: db.accountDao().getActiveAccountSync()?.jid?.trim()?.substringBefore("/")?.lowercase()
+                        ?: ""
+                    val account = if (resolvedAcct.isNotBlank()) {
+                        db.accountDao().getAccountByJidSync(resolvedAcct) ?: db.accountDao().getActiveAccountSync()
+                    } else {
+                        db.accountDao().getActiveAccountSync()
+                    }
+                    val room = if (resolvedAcct.isNotBlank()) {
+                        initialRoom ?: db.roomDao().getRoomByJidForAccount(resolvedAcct, roomJid)
+                    } else {
+                        initialRoom
+                    }
                     val myNickname = room?.myNickname?.takeIf { it.isNotBlank() }
                         ?: account?.nickname?.takeIf { it.isNotBlank() }
                         ?: account?.username?.takeIf { it.isNotBlank() }
                         ?: DEFAULT_NICKNAME
 
                     val repo = XmppRepository.getInstance(appContext)
+                    val acctArg = resolvedAcct.ifBlank { null }
 
-                    // Pastikan koneksi XMPP sudah CONNECTED sebelum mengirim balasan
+                    // Pastikan koneksi XMPP akun terkait sudah CONNECTED sebelum mengirim balasan
                     stage = ReplyStage.CONNECT
-                    val isConnected = if (repo.connectionStatus.value == ConnectionStatus.CONNECTED) {
+                    val isAccountConnected: () -> Boolean = {
+                        if (acctArg != null) {
+                            repo.accountConnectionStatuses.value[acctArg] == ConnectionStatus.CONNECTED
+                        } else {
+                            repo.connectionStatus.value == ConnectionStatus.CONNECTED
+                        }
+                    }
+                    val isConnected = if (isAccountConnected()) {
                         true
                     } else {
-                        repo.checkAndReconnectIfNeeded(ignoreCooldown = true)
+                        repo.checkAndReconnectIfNeeded(ignoreCooldown = true, targetAccountJid = acctArg)
                         try {
                             withTimeout(CONNECTION_WAIT_TIMEOUT_MS) {
-                                repo.connectionStatus.first { it == ConnectionStatus.CONNECTED }
+                                if (acctArg != null) {
+                                    repo.accountConnectionStatuses.first {
+                                        it[acctArg] == ConnectionStatus.CONNECTED
+                                    }
+                                } else {
+                                    repo.connectionStatus.first { it == ConnectionStatus.CONNECTED }
+                                }
                             }
                             true
                         } catch (e: TimeoutCancellationException) {
@@ -179,18 +242,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     }
 
                     if (!isConnected) {
-                        Log.w(TAG, "Connection timeout (${CONNECTION_WAIT_TIMEOUT_MS}ms) before inline reply to $roomJid")
+                        Log.w(TAG, "[$resolvedAcct] Connection timeout (${CONNECTION_WAIT_TIMEOUT_MS}ms) before inline reply to $roomJid")
                         notifyFailureOnce(AppRes.str(appContext, "notif_err_connection_timeout"))
                         return@withTimeout
                     }
 
                     // Untuk room grup, pastikan sudah join ke MUC sebelum mengirim pesan/whisper
+                    val isJoinedNow = repo.isRoomJoined(roomJid, acctArg)
                     val isGroupRoom = room?.isGroupChat ?: if (intent.hasExtra(FcmPushManager.EXTRA_IS_DIRECT)) {
                         !isDirectExtra
                     } else {
-                        repo.smackMucManager.isRoomJoined(roomJid) || repo.isMucJid(roomJid)
+                        isJoinedNow || repo.isMucJid(roomJid, acctArg)
                     }
-                    if (isGroupRoom && !repo.smackMucManager.isRoomJoined(roomJid)) {
+                    if (isGroupRoom && !isJoinedNow) {
                         stage = ReplyStage.JOIN
                         val joinRes = repo.joinRoom(
                             roomJid = roomJid,
@@ -198,11 +262,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             nickname = myNickname,
                             topic = room?.topic.orEmpty(),
                             password = room?.password.orEmpty(),
-                            isAutoRejoin = true
+                            isAutoRejoin = true,
+                            accountJid = acctArg
                         )
                         if (joinRes.isFailure) {
                             val joinErr = joinRes.exceptionOrNull()?.message ?: AppRes.str(appContext, "notif_err_join_room")
-                            Log.w(TAG, "Failed joining MUC room $roomJid before inline reply: $joinErr")
+                            Log.w(TAG, "[$resolvedAcct] Failed joining MUC room $roomJid before inline reply: $joinErr")
                             notifyFailureOnce(AppRes.str(appContext, "notif_err_enter_room"))
                             return@withTimeout
                         }
@@ -214,27 +279,34 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             roomJid = roomJid,
                             targetNickname = senderNickname,
                             text = replyText,
-                            myNickname = myNickname
+                            myNickname = myNickname,
+                            accountJid = acctArg
                         )
                     } else {
                         repo.sendMessage(
                             roomJid = roomJid,
                             text = replyText,
-                            myNickname = myNickname
+                            myNickname = myNickname,
+                            accountJid = acctArg
                         )
                     }
 
                     if (outcome is SendMessageOutcome.Sent) {
-                        db.roomDao().markRoomAsRead(roomJid)
+                        if (resolvedAcct.isNotBlank()) {
+                            db.roomDao().markRoomAsReadForAccount(resolvedAcct, roomJid)
+                        } else {
+                            db.roomDao().markRoomAsRead(roomJid)
+                        }
                         if (notificationId != -1) {
                             FcmPushManager.appendReplyAndUpdateNotification(
                                 context = appContext,
                                 roomJid = roomJid,
                                 replyText = replyText,
-                                notificationId = notificationId
+                                notificationId = notificationId,
+                                accountJid = resolvedAcct
                             )
                         }
-                        Log.d(TAG, "Inline reply sent and processed for $roomJid")
+                        Log.d(TAG, "[$resolvedAcct] Inline reply sent and processed for $roomJid")
                     } else {
                         val shortFailure = when (outcome) {
                             is SendMessageOutcome.OmemoUnsupported -> AppRes.str(appContext, "notif_err_omemo_unsupported")
@@ -242,7 +314,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             is SendMessageOutcome.Failed -> outcome.reason.ifBlank { AppRes.str(appContext, "notif_err_send_failed") }
                             SendMessageOutcome.Sent -> ""
                         }
-                        Log.w(TAG, "Inline reply failed for $roomJid: $shortFailure")
+                        Log.w(TAG, "[$resolvedAcct] Inline reply failed for $roomJid: $shortFailure")
                         notifyFailureOnce(shortFailure)
                     }
                 }
@@ -252,12 +324,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     ReplyStage.JOIN -> AppRes.str(appContext, "notif_err_enter_room")
                     ReplyStage.SEND -> AppRes.str(appContext, "notif_err_send_timeout")
                 }
-                Log.w(TAG, "Inline reply timed out at stage=$stage for $roomJid after ${RECEIVER_TIMEOUT_MS}ms", e)
+                Log.w(TAG, "[$resolvedAcct] Inline reply timed out at stage=$stage for $roomJid after ${RECEIVER_TIMEOUT_MS}ms", e)
                 notifyFailureOnce(errorMessage)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to process inline reply for $roomJid at stage=$stage", e)
+                Log.e(TAG, "[$resolvedAcct] Failed to process inline reply for $roomJid at stage=$stage", e)
                 notifyFailureOnce(AppRes.str(appContext, "notif_reply_failed_default"))
             } finally {
                 pendingResult.finish()

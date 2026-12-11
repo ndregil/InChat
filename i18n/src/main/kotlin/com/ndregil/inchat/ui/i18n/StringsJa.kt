@@ -1086,6 +1086,8 @@ object JapaneseStrings : AppStrings {
     override val bookmarkRoomJidLabel = "ルーム JID"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "その他のオプション"
+    override val turnOnAutoJoin = "自動参加を有効化"
+    override val turnOffAutoJoin = "自動参加を無効化"
     override val privacyPolicyLabel = "プライバシーポリシー"
     override val privacyPolicyContent = "プライバシーポリシー\n\n" +
         "InChat は、ほぼすべての XMPP サーバーに接続できる XMPP クライアントです。このアプリが自動的に開発者へデータをアップロードすることは一切ありません。唯一の例外はアプリがクラッシュした後に収集されるデータですが、送信する前に確認を求められます。このデータはユーザー自身の XMPP アカウント経由で送信され、同意なしに自動送信されることはありません。InChat およびその開発者は、アプリを通じてユーザーが送信するデータを管理することはありません。ただし、以下のデータはご自身の XMPP プロバイダーにアップロードされる場合があります:\n\n" +
@@ -1138,4 +1140,19 @@ object JapaneseStrings : AppStrings {
     override val testNotifFeedBlockedToast = "フィード通知は現在オフになっています。"
     override val notifChannelActiveLabel = "オン"
     override val notifChannelPausedLabel = "オフ"
+    override val savedAccountsHeader = "保存済みアカウント"
+    override val addAccountBtn = "アカウントを追加"
+    override val activeAccountBadge = "使用中"
+    override val switchToAccountAction = "アカウントを切り替え"
+    override val switchingAccountStatus = "%1\$s に切り替え中..."
+    override val removeAccountAction = "アカウントを削除"
+    override val removeAccountConfirmTitle = "デバイスからアカウントを削除しますか？"
+    override val removeAccountConfirmDesc = "アカウント %1\$s とそのローカルチャット履歴、連絡先、設定がこのデバイスから削除されます。"
+    override val noSavedPasswordHint = "パスワード未保存 — 接続時に手動入力してください"
+    override val manageAccountsLabel = "アカウント管理"
+    override val accountCountFormat = "%1\$d 件のアカウント"
+    override val addNewAccountTitle = "新しいアカウントを追加"
+    override val addNewAccountDesc = "既存のアカウントを削除せずに別の XMPP アカウントにログインまたは登録します。"
+    override val accountRemovedToast = "アカウント %1\$s を削除しました。"
+    override val multiAccountSubtitle = "このデバイスで複数の XMPP アカウントを切り替え・管理します"
 }

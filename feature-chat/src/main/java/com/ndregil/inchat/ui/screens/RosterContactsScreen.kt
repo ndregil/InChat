@@ -115,6 +115,8 @@ import com.ndregil.inchat.ui.components.ClientCapsBadge
 import com.ndregil.inchat.ui.components.ClientCapsDialog
 import com.ndregil.inchat.ui.components.ClientCapsIcon
 import com.ndregil.inchat.ui.components.PendingAttachment
+import com.ndregil.inchat.ui.components.groupItemsByAccountJid
+import com.ndregil.inchat.ui.components.jidAccordionSections
 import com.ndregil.inchat.ui.components.resolvePendingAttachment
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
 import com.ndregil.inchat.ui.theme.AwayAmber
@@ -146,7 +148,8 @@ fun RosterContactsScreen(
     onOpenDrawer: (() -> Unit)? = null,
     initialSubTab: Int = 1,
     subTabRequestToken: Int = 0,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onStartDirectChatWithAccount: ((jid: String, name: String, accountJid: String?) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val strings = LocalAppStrings.current
@@ -157,10 +160,14 @@ fun RosterContactsScreen(
     val selectedSubTab = pagerState.currentPage
     val contacts by viewModel.rosterContacts.collectAsStateWithLifecycle()
     val blockedJids by viewModel.blockedJids.collectAsStateWithLifecycle()
+    val blockedJidsByAccount by viewModel.blockedJidsByAccount.collectAsStateWithLifecycle()
+    val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
     val isRosterLoading by viewModel.isRosterLoading.collectAsStateWithLifecycle()
     val isAddingContact by viewModel.isAddingContact.collectAsStateWithLifecycle()
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
+    val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
+    val avatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
     val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
     val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
     val stories by viewModel.stories.collectAsStateWithLifecycle()
@@ -178,6 +185,7 @@ fun RosterContactsScreen(
         }
     }
     var selectedFileTargetJid by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFileTargetAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingContactAttachment by remember { mutableStateOf<PendingAttachment?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -192,6 +200,7 @@ fun RosterContactsScreen(
             )
         } else {
             selectedFileTargetJid = null
+            selectedFileTargetAccountJid = null
         }
     }
 
@@ -220,19 +229,32 @@ fun RosterContactsScreen(
         ContactPresenceCounts(online = online, away = away, dnd = dnd, offline = offline)
     }
 
-    val blockedCount = remember(contacts, blockedJids) {
-        contacts.count { blockedJids.contains(it.jid.trim().substringBefore("/").lowercase()) }
+    val isContactBlockedForAccount: (RosterContact) -> Boolean = remember(blockedJids, blockedJidsByAccount) {
+        { contact ->
+            val bare = contact.jid.trim().substringBefore("/").lowercase()
+            val acctKey = contact.accountJid.trim().lowercase()
+            if (acctKey.isNotBlank() && blockedJidsByAccount.containsKey(acctKey)) {
+                blockedJidsByAccount[acctKey]?.contains(bare) == true
+            } else {
+                blockedJids.contains(bare)
+            }
+        }
+    }
+
+    val blockedCount = remember(contacts, blockedJids, blockedJidsByAccount) {
+        contacts.count { isContactBlockedForAccount(it) }
     }
 
     // Filter contacts based on search and granular presence status
-    val filteredContacts = remember(contacts, searchQuery, selectedFilter, blockedJids) {
+    val filteredContacts = remember(contacts, searchQuery, selectedFilter, blockedJids, blockedJidsByAccount) {
         contacts.filter { contact ->
             val matchesQuery = searchQuery.isBlank() ||
                 contact.name.contains(searchQuery, ignoreCase = true) ||
                 contact.jid.contains(searchQuery, ignoreCase = true) ||
+                contact.accountJid.contains(searchQuery, ignoreCase = true) ||
                 contact.groups.any { it.contains(searchQuery, ignoreCase = true) }
 
-            val isBlocked = blockedJids.contains(contact.jid.trim().substringBefore("/").lowercase())
+            val isBlocked = isContactBlockedForAccount(contact)
             val matchesFilter = when (selectedFilter) {
                 "ONLINE" -> contact.presence == UserPresence.ONLINE || contact.presence == UserPresence.CHAT
                 "AWAY" -> contact.presence == UserPresence.AWAY || contact.presence == UserPresence.XA
@@ -244,6 +266,18 @@ fun RosterContactsScreen(
 
             matchesQuery && matchesFilter
         }
+    }
+
+    var expandedContactAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
+    val groupedContacts = remember(filteredContacts, savedAccounts, currentAccount.jid, searchQuery, selectedFilter) {
+        groupItemsByAccountJid(
+            items = filteredContacts,
+            accountJidSelector = { it.accountJid },
+            savedAccounts = savedAccounts,
+            fallbackAccountJid = currentAccount.jid,
+            includeEmptySavedAccounts = searchQuery.isBlank() && selectedFilter == "ALL" && savedAccounts.size > 1,
+            defaultGroupLabel = strings.activeAccountBadge
+        )
     }
 
     Scaffold(
@@ -630,38 +664,65 @@ fun RosterContactsScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .weight(1f)
-                                    .testTag("roster_contact_list")
+                                    .testTag("roster_contact_list"),
+                                contentPadding = PaddingValues(top = 4.dp, bottom = 76.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
-                                items(filteredContacts, key = { it.jid }) { contact ->
-                                    val isBlocked = blockedJids.contains(contact.jid.trim().substringBefore("/").lowercase())
+                                jidAccordionSections(
+                                    groups = groupedContacts,
+                                    expandedKeys = expandedContactAccounts,
+                                    onToggleGroup = { key, expanded ->
+                                        expandedContactAccounts = expandedContactAccounts + (key to expanded)
+                                    },
+                                    sectionTagPrefix = "contacts",
+                                    accountConnectionStatuses = accountConnectionStatuses,
+                                    getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                                    avatarRevision = avatarRevision,
+                                    subtitleForGroup = { g ->
+                                        val onlineCount = g.items.count {
+                                            it.presence == UserPresence.ONLINE || it.presence == UserPresence.CHAT
+                                        }
+                                        if (onlineCount > 0) "$onlineCount ${strings.presenceOnline.lowercase()}" else null
+                                    },
+                                    forceExpandMatching = searchQuery.isNotBlank() || selectedFilter != "ALL",
+                                    emptySectionText = strings.emptyAccountSectionLabel,
+                                    itemKey = { _, contact -> "${contact.accountJid.lowercase()}|${contact.jid.lowercase()}" }
+                                ) { contact ->
+                                    val isBlocked = isContactBlockedForAccount(contact)
+                                    val contactAcct = contact.accountJid.ifBlank { null }
                                     RosterContactListItem(
                                         contact = contact,
                                         isBlocked = isBlocked,
+                                        showAccountBadge = false,
                                         onChatClick = {
-                                            if (onStartDirectChat != null) {
+                                            if (onStartDirectChatWithAccount != null) {
+                                                onStartDirectChatWithAccount(contact.jid, contact.displayName, contactAcct)
+                                            } else if (onStartDirectChat != null) {
+                                                viewModel.focusAccount(contactAcct ?: currentAccount.jid)
                                                 onStartDirectChat(contact.jid, contact.displayName)
                                             } else {
-                                                viewModel.startDirectChat(contact.jid, contact.displayName)
+                                                viewModel.startDirectChat(contact.jid, contact.displayName, contactAcct)
                                             }
                                         },
                                         onRenameClick = { contactToRename = contact },
                                         onDeleteClick = { contactToDelete = contact },
                                         onToggleBlockClick = {
                                             if (isBlocked) {
-                                                viewModel.unblockContact(contact.jid)
+                                                viewModel.unblockContact(contact.jid, contactAcct)
                                                 Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
                                             } else {
                                                 contactToBlock = contact
                                             }
                                         },
                                         onCapsClick = { selectedCapsContact = contact },
-                                        onCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Audio") },
-                                        onVideoCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Video") },
+                                        onCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Audio", contactAcct) },
+                                        onVideoCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Video", contactAcct) },
                                         onSendFileClick = {
                                             selectedFileTargetJid = contact.jid
+                                            selectedFileTargetAccountJid = contactAcct
                                             filePickerLauncher.launch(arrayOf("*/*"))
                                         },
-                                        onResendSubscribeClick = { viewModel.resendSubscriptionRequest(contact.jid) },
+                                        onResendSubscribeClick = { viewModel.resendSubscriptionRequest(contact.jid, contactAcct) },
                                         themePrefs = themePrefs
                                     )
                                 }
@@ -675,12 +736,13 @@ fun RosterContactsScreen(
 
     // Client Caps Inspector Dialog
     selectedCapsContact?.let { contact ->
+        val capsAcct = contact.accountJid.ifBlank { null }
         ClientCapsDialog(
             clientCaps = contact.clientCaps,
             userName = "${contact.displayName} (${contact.jid})",
             targetJid = contact.jid,
-            onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
-            onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
+            onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, false, capsAcct, callback) },
+            onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, capsAcct, callback) },
             onDismiss = { selectedCapsContact = null }
         )
     }
@@ -705,6 +767,13 @@ fun RosterContactsScreen(
                 viewModel.addRosterContact(jid, name, group) {
                     showAddDialog = false
                 }
+            },
+            availableAccounts = savedAccounts,
+            selectedAccountJid = currentAccount.jid,
+            onConfirmWithAccount = { jid, name, group, acct ->
+                viewModel.addRosterContact(jid, name, group, accountJid = acct) {
+                    showAddDialog = false
+                }
             }
         )
     }
@@ -715,7 +784,7 @@ fun RosterContactsScreen(
             currentContact = contact,
             onDismiss = { contactToRename = null },
             onConfirm = { newName ->
-                viewModel.renameRosterContact(contact.jid, newName)
+                viewModel.renameRosterContact(contact.jid, newName, contact.accountJid.ifBlank { null })
                 contactToRename = null
             }
         )
@@ -730,7 +799,7 @@ fun RosterContactsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.removeRosterContact(contact.jid)
+                        viewModel.removeRosterContact(contact.jid, contact.accountJid.ifBlank { null })
                         contactToDelete = null
                     },
                     modifier = Modifier.testTag("confirm_delete_contact_button")
@@ -762,7 +831,7 @@ fun RosterContactsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.blockContact(contact.jid)
+                        viewModel.blockContact(contact.jid, contact.accountJid.ifBlank { null })
                         Toast.makeText(context, strings.contactBlockedToast, Toast.LENGTH_SHORT).show()
                         contactToBlock = null
                     },
@@ -789,6 +858,7 @@ fun RosterContactsScreen(
             onDismiss = {
                 pendingContactAttachment = null
                 selectedFileTargetJid = null
+                selectedFileTargetAccountJid = null
             },
             onConfirm = { description ->
                 val targetJid = pending.targetJid ?: selectedFileTargetJid
@@ -799,11 +869,13 @@ fun RosterContactsScreen(
                         fileName = pending.fileName,
                         fileSize = pending.fileSize,
                         mimeType = pending.mimeType,
-                        description = description
+                        description = description,
+                        accountJid = selectedFileTargetAccountJid
                     )
                 }
                 pendingContactAttachment = null
                 selectedFileTargetJid = null
+                selectedFileTargetAccountJid = null
             }
         )
     }
@@ -822,7 +894,8 @@ fun RosterContactListItem(
     onVideoCallClick: () -> Unit,
     onSendFileClick: () -> Unit,
     onResendSubscribeClick: (() -> Unit)? = null,
-    themePrefs: ThemePreferences = LocalThemePreferences.current
+    themePrefs: ThemePreferences = LocalThemePreferences.current,
+    showAccountBadge: Boolean = false
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val strings = LocalAppStrings.current
@@ -1030,6 +1103,17 @@ fun RosterContactListItem(
                         ClientCapsBadge(
                             clientCaps = contact.clientCaps,
                             onClick = onCapsClick
+                        )
+                    }
+
+                    if (showAccountBadge && contact.accountJid.isNotBlank()) {
+                        Text(
+                            text = String.format(strings.viaAccountPrefix, contact.accountJid),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -1276,9 +1360,25 @@ fun AddContactDialog(
     externalError: String? = null,
     onClearExternalError: () -> Unit = {},
     onDismiss: () -> Unit,
-    onConfirm: (jid: String, name: String, group: String?) -> Unit
+    onConfirm: (jid: String, name: String, group: String?) -> Unit,
+    availableAccounts: List<XmppAccount> = emptyList(),
+    selectedAccountJid: String = "",
+    onConfirmWithAccount: ((jid: String, name: String, group: String?, accountJid: String?) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var chosenAccountJid by remember(selectedAccountJid, availableAccounts) {
+        mutableStateOf(
+            selectedAccountJid.ifBlank {
+                availableAccounts.firstOrNull { it.isActive }?.jid
+                    ?: availableAccounts.firstOrNull()?.jid.orEmpty()
+            }
+        )
+    }
+    val effectiveDomain = remember(chosenAccountJid, availableAccounts, myDomain) {
+        availableAccounts.find { it.jid.equals(chosenAccountJid, ignoreCase = true) }
+            ?.let { it.domain.ifBlank { it.jid.substringAfter("@", "") } }
+            ?: myDomain
+    }
     var jidInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
     var groupInput by remember { mutableStateOf("") }
@@ -1296,6 +1396,33 @@ fun AddContactDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                if (availableAccounts.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = strings.selectAccountLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(availableAccounts, key = { it.jid.lowercase() }) { acc ->
+                                FilterChip(
+                                    selected = acc.jid.equals(chosenAccountJid, ignoreCase = true),
+                                    onClick = { chosenAccountJid = acc.jid },
+                                    label = {
+                                        Text(
+                                            text = acc.jid,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = jidInput,
                     onValueChange = {
@@ -1304,7 +1431,7 @@ fun AddContactDialog(
                         if (externalError != null) onClearExternalError()
                     },
                     label = { Text(strings.bareJidLabel) },
-                    placeholder = { Text(if (myDomain.isNotBlank()) "user@$myDomain" else "user@xmpp.org") },
+                    placeholder = { Text(if (effectiveDomain.isNotBlank()) "user@$effectiveDomain" else "user@xmpp.org") },
                     singleLine = true,
                     enabled = !isLoading,
                     isError = displayError != null,
@@ -1314,16 +1441,16 @@ fun AddContactDialog(
                 )
 
                 val trimmedJid = jidInput.trim()
-                if (myDomain.isNotBlank() && trimmedJid.isNotBlank() && !trimmedJid.contains("@")) {
+                if (effectiveDomain.isNotBlank() && trimmedJid.isNotBlank() && !trimmedJid.contains("@")) {
                     FilterChip(
                         selected = false,
                         onClick = {
-                            jidInput = "$trimmedJid@$myDomain"
+                            jidInput = "$trimmedJid@$effectiveDomain"
                             localError = null
                             if (externalError != null) onClearExternalError()
                         },
                         enabled = !isLoading,
-                        label = { Text("${strings.completeJidChip}: $trimmedJid@$myDomain", fontSize = 12.sp) }
+                        label = { Text("${strings.completeJidChip}: $trimmedJid@$effectiveDomain", fontSize = 12.sp) }
                     )
                 }
 
@@ -1373,7 +1500,12 @@ fun AddContactDialog(
                     } else if (!normalized.contains("@") || normalized.substringBefore("@").isBlank() || normalized.substringAfter("@").isBlank()) {
                         localError = strings.jidInvalidError
                     } else {
-                        onConfirm(normalized, nameInput.trim(), groupInput.trim().ifBlank { null })
+                        val targetAcct = chosenAccountJid.ifBlank { null }
+                        if (onConfirmWithAccount != null) {
+                            onConfirmWithAccount(normalized, nameInput.trim(), groupInput.trim().ifBlank { null }, targetAcct)
+                        } else {
+                            onConfirm(normalized, nameInput.trim(), groupInput.trim().ifBlank { null })
+                        }
                     }
                 },
                 enabled = !isLoading,

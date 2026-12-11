@@ -1086,6 +1086,8 @@ object ChineseStrings : AppStrings {
     override val bookmarkRoomJidLabel = "聊天室 JID"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "更多选项"
+    override val turnOnAutoJoin = "启用自动加入"
+    override val turnOffAutoJoin = "关闭自动加入"
     override val privacyPolicyLabel = "隐私政策"
     override val privacyPolicyContent = "隐私政策\n\n" +
         "InChat 是一个几乎可以连接到任何 XMPP 服务器的 XMPP 客户端。本应用绝不会自动向开发者上传数据。唯一的例外是应用崩溃后收集的数据，但发送这些信息前会征求您的同意。该数据通过您自己的 XMPP 账号发送，绝不会在未经您同意的情况下自动发送。InChat 及其开发者均无法控制您通过应用发送的数据。不过，以下数据可能会上传至您的 XMPP 服务提供商：\n\n" +
@@ -1138,4 +1140,19 @@ object ChineseStrings : AppStrings {
     override val testNotifFeedBlockedToast = "动态通知当前已关闭。"
     override val notifChannelActiveLabel = "开启"
     override val notifChannelPausedLabel = "关闭"
+    override val savedAccountsHeader = "已保存账号"
+    override val addAccountBtn = "添加账号"
+    override val activeAccountBadge = "当前使用"
+    override val switchToAccountAction = "切换账号"
+    override val switchingAccountStatus = "正在切换到 %1\$s..."
+    override val removeAccountAction = "移除账号"
+    override val removeAccountConfirmTitle = "从设备移除账号？"
+    override val removeAccountConfirmDesc = "账号 %1\$s 及其本地聊天记录、联系人和设置将从此设备删除。"
+    override val noSavedPasswordHint = "未保存密码 — 连接时需手动输入"
+    override val manageAccountsLabel = "管理账号"
+    override val accountCountFormat = "已保存 %1\$d 个账号"
+    override val addNewAccountTitle = "添加新账号"
+    override val addNewAccountDesc = "在不移除现有账号的情况下登录或注册另一个 XMPP 账号。"
+    override val accountRemovedToast = "已移除账号 %1\$s。"
+    override val multiAccountSubtitle = "在此设备上切换或管理多个 XMPP 账号"
 }

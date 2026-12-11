@@ -1086,6 +1086,8 @@ object SpanishStrings : AppStrings {
     override val bookmarkRoomJidLabel = "JID de la sala"
     override val bookmarkRoomJidPlaceholder = "room@conference.server.com"
     override val bookmarkMoreOptionsDesc = "Más opciones"
+    override val turnOnAutoJoin = "Activar auto-unión"
+    override val turnOffAutoJoin = "Desactivar auto-unión"
     override val privacyPolicyLabel = "Política de Privacidad"
     override val privacyPolicyContent = "POLÍTICA DE PRIVACIDAD\n\n" +
         "InChat es un cliente XMPP que puede conectarse a casi cualquier servidor XMPP. Esta aplicación nunca subirá datos al desarrollador automáticamente. La única excepción son los datos recopilados tras un fallo de la aplicación, y se le pedirá permiso antes de enviar esa información. Estos datos se envían a través de su propia cuenta XMPP, nunca automáticamente sin su consentimiento. Ni InChat ni sus desarrolladores tienen control sobre los datos que envía a través de la aplicación. Sin embargo, los siguientes datos pueden subirse a su proveedor XMPP:\n\n" +
@@ -1138,4 +1140,19 @@ object SpanishStrings : AppStrings {
     override val testNotifFeedBlockedToast = "Las notificaciones del Feed están desactivadas."
     override val notifChannelActiveLabel = "Activo"
     override val notifChannelPausedLabel = "Desactivado"
+    override val savedAccountsHeader = "Cuentas guardadas"
+    override val addAccountBtn = "Añadir cuenta"
+    override val activeAccountBadge = "Activa"
+    override val switchToAccountAction = "Cambiar cuenta"
+    override val switchingAccountStatus = "Cambiando a %1\$s..."
+    override val removeAccountAction = "Eliminar cuenta"
+    override val removeAccountConfirmTitle = "¿Eliminar cuenta del dispositivo?"
+    override val removeAccountConfirmDesc = "La cuenta %1\$s y su historial de chat, contactos y ajustes locales se eliminarán de este dispositivo."
+    override val noSavedPasswordHint = "Contraseña no guardada — ingrésala manualmente para conectar"
+    override val manageAccountsLabel = "Administrar cuentas"
+    override val accountCountFormat = "%1\$d cuentas guardadas"
+    override val addNewAccountTitle = "Añadir nueva cuenta"
+    override val addNewAccountDesc = "Inicia sesión o registra otra cuenta XMPP sin eliminar las existentes."
+    override val accountRemovedToast = "Cuenta %1\$s eliminada."
+    override val multiAccountSubtitle = "Cambia o administra múltiples cuentas XMPP en este dispositivo"
 }

@@ -24,8 +24,10 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.ndregil.inchat.core.AppBuildInfo
 import com.ndregil.inchat.core.AppRes
+import com.ndregil.inchat.data.local.ThemePreferencesManager
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.repository.XmppRepository
+import com.ndregil.inchat.ui.i18n.getAppStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,8 +36,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -84,6 +89,16 @@ class XmppForegroundService : Service() {
 
     @Volatile
     private var latestStatus: ConnectionStatus = ConnectionStatus.CONNECTING
+
+    @Volatile
+    private var latestSummaryLine: String? = null
+
+    private data class ForegroundStatusSnapshot(
+        val aggregateStatus: ConnectionStatus,
+        val connectedCount: Int,
+        val enabledCount: Int,
+        val savedCount: Int
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -182,9 +197,45 @@ class XmppForegroundService : Service() {
                 val repo = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     XmppRepository.getInstance(applicationContext)
                 }
-                repo.connectionStatus.collectLatest { status ->
-                    latestStatus = status
-                    updateNotification(status)
+                val resolvedLang = runCatching {
+                    val prefLang = ThemePreferencesManager(applicationContext).themePreferences.first().appLanguage
+                    if (prefLang.equals("system", ignoreCase = true) || prefLang.isBlank()) {
+                        Locale.getDefault().language
+                    } else {
+                        prefLang
+                    }
+                }.getOrDefault(Locale.getDefault().language)
+                val appStrings = getAppStrings(resolvedLang)
+
+                combine(
+                    repo.connectionStatus,
+                    repo.accountConnectionStatuses,
+                    repo.savedAccounts
+                ) { aggregateStatus, accountStatuses, accounts ->
+                    val enabledAccounts = accounts.filter { it.isActive }
+                    val connectedCount = enabledAccounts.count { acct ->
+                        val key = acct.jid.trim().substringBefore("/").lowercase(Locale.ROOT)
+                        accountStatuses[key] == ConnectionStatus.CONNECTED
+                    }
+                    ForegroundStatusSnapshot(
+                        aggregateStatus = aggregateStatus,
+                        connectedCount = connectedCount,
+                        enabledCount = enabledAccounts.size,
+                        savedCount = accounts.size
+                    )
+                }.collectLatest { snapshot ->
+                    latestStatus = snapshot.aggregateStatus
+                    FcmPushManager.hasMultipleAccounts = snapshot.savedCount > 1
+                    latestSummaryLine = if (snapshot.savedCount > 1) {
+                        String.format(
+                            appStrings.accountsOnlineSummaryFormat,
+                            snapshot.connectedCount,
+                            snapshot.enabledCount
+                        )
+                    } else {
+                        null
+                    }
+                    updateNotification(snapshot.aggregateStatus)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -264,12 +315,13 @@ class XmppForegroundService : Service() {
             ConnectionStatus.DISCONNECTED -> AppRes.str(this, "fgs_status_disconnected")
         }
 
-        val contentText = when (status) {
+        val defaultContentText = when (status) {
             ConnectionStatus.CONNECTED -> AppRes.str(this, "fgs_content_connected")
             ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AppRes.str(this, "fgs_content_connecting")
             ConnectionStatus.ERROR -> AppRes.str(this, "fgs_content_error")
             ConnectionStatus.DISCONNECTED -> AppRes.str(this, "fgs_content_disconnected")
         }
+        val contentText = latestSummaryLine ?: defaultContentText
 
         val smallIconId = AppRes.drawableId(this, "ic_notification_small")
             .takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
