@@ -117,18 +117,23 @@ fun OccupantRosterSheet(
     onGrantVoice: ((targetNickname: String) -> Unit)? = null,
     onRevokeVoice: ((targetNickname: String) -> Unit)? = null,
     onKickUser: ((targetNickname: String, reason: String?) -> Unit)? = null,
-    onBanUser: ((targetJid: String, reason: String?) -> Unit)? = null
+    onBanUser: ((targetJid: String, reason: String?) -> Unit)? = null,
+    myFallbackRole: OccupantRole = OccupantRole.NONE,
+    myFallbackAffiliation: OccupantAffiliation = OccupantAffiliation.NONE
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedCapsOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
     var selectedActionOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
 
     val myOccupant = occupants.find { it.isMe }
-    val isMyUserAdmin = myOccupant?.role == OccupantRole.OWNER || myOccupant?.role == OccupantRole.ADMIN || myOccupant?.affiliation == OccupantAffiliation.OWNER || myOccupant?.affiliation == OccupantAffiliation.ADMIN
-    val isOwnerOrAdmin = isMyUserAdmin
+    val effectiveMyRole = myOccupant?.role ?: myFallbackRole
+    val effectiveMyAffiliation = myOccupant?.affiliation ?: myFallbackAffiliation
+    val isMyUserOwner = effectiveMyRole == OccupantRole.OWNER || effectiveMyAffiliation == OccupantAffiliation.OWNER
+    val isMyUserAdmin = !isMyUserOwner && (effectiveMyRole == OccupantRole.ADMIN || effectiveMyAffiliation == OccupantAffiliation.ADMIN)
+    val isOwnerOrAdmin = isMyUserOwner || isMyUserAdmin
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedRoleFilter by remember { mutableStateOf<String?>(null) } // null = All, "admin" = Owner/Admin, "member" = Member/Participant, "visitor" = Visitor
+    var selectedRoleFilter by remember { mutableStateOf<String?>(null) } // null = All, "admin" = Owner/Admin/Moderator, "member" = Member/Participant, "visitor" = Visitor
 
     val onlineCount = occupants.count { it.presence == UserPresence.ONLINE || it.presence == UserPresence.CHAT }
     val awayCount = occupants.count { it.presence == UserPresence.AWAY || it.presence == UserPresence.XA }
@@ -142,7 +147,7 @@ fun OccupantRosterSheet(
                 occ.jid.contains(searchQuery, ignoreCase = true)
 
             val matchesRole = when (selectedRoleFilter) {
-                "admin" -> occ.role == OccupantRole.OWNER || occ.role == OccupantRole.ADMIN || occ.affiliation == OccupantAffiliation.OWNER || occ.affiliation == OccupantAffiliation.ADMIN
+                "admin" -> occ.role == OccupantRole.OWNER || occ.role == OccupantRole.ADMIN || occ.role == OccupantRole.MODERATOR || occ.affiliation == OccupantAffiliation.OWNER || occ.affiliation == OccupantAffiliation.ADMIN
                 "member" -> occ.role == OccupantRole.PARTICIPANT || occ.role == OccupantRole.MEMBER
                 "visitor" -> occ.role == OccupantRole.VISITOR
                 else -> true
@@ -200,7 +205,7 @@ fun OccupantRosterSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
-                        if (isMyUserAdmin) {
+                        if (isOwnerOrAdmin) {
                             IconButton(
                                 onClick = {
                                     onDismiss()
@@ -416,6 +421,8 @@ fun OccupantRosterSheet(
         OccupantActionDialog(
             occupant = occupant,
             myOccupant = myOccupant,
+            myFallbackRole = myFallbackRole,
+            myFallbackAffiliation = myFallbackAffiliation,
             onDismiss = { selectedActionOccupant = null },
             onWhisper = {
                 onWhisperClick(occupant)
@@ -580,6 +587,7 @@ fun OccupantItemRow(
                 // Role / affiliation badge (kept visible by truncating long nicknames above)
                 val isOwnerBadge = occupant.role == OccupantRole.OWNER || occupant.affiliation == OccupantAffiliation.OWNER
                 val isAdminBadge = !isOwnerBadge && (occupant.role == OccupantRole.ADMIN || occupant.affiliation == OccupantAffiliation.ADMIN)
+                val isModeratorBadge = !isOwnerBadge && !isAdminBadge && occupant.role == OccupantRole.MODERATOR
                 if (isOwnerBadge) {
                     Spacer(modifier = Modifier.width(5.dp))
                     Row(
@@ -617,6 +625,27 @@ fun OccupantItemRow(
                             fontSize = 9.5.sp,
                             lineHeight = 11.sp,
                             color = Color(0xFF3730A3),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else if (isModeratorBadge) {
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xFFCCFBF1))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(imageVector = Icons.Default.AdminPanelSettings, contentDescription = null, tint = Color(0xFF0D9488), modifier = Modifier.size(9.dp))
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = strings.roleModerator,
+                            fontSize = 9.5.sp,
+                            lineHeight = 11.sp,
+                            color = Color(0xFF0F766E),
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -726,7 +755,9 @@ fun OccupantActionDialog(
     onGrantVoice: (String) -> Unit,
     onRevokeVoice: (String) -> Unit,
     onKickUser: (String, String?) -> Unit,
-    onBanUser: (String, String?) -> Unit
+    onBanUser: (String, String?) -> Unit,
+    myFallbackRole: OccupantRole = OccupantRole.NONE,
+    myFallbackAffiliation: OccupantAffiliation = OccupantAffiliation.NONE
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val clipboardManager = LocalClipboardManager.current
@@ -736,10 +767,24 @@ fun OccupantActionDialog(
     var showBanReasonDialog by remember { mutableStateOf(false) }
     var reasonInput by remember { mutableStateOf("") }
 
-    val canModerate = myOccupant?.role == OccupantRole.OWNER ||
-            myOccupant?.role == OccupantRole.ADMIN ||
-            myOccupant?.affiliation == OccupantAffiliation.OWNER ||
-            myOccupant?.affiliation == OccupantAffiliation.ADMIN
+    val effectiveRole = myOccupant?.role ?: myFallbackRole
+    val effectiveAffiliation = myOccupant?.affiliation ?: myFallbackAffiliation
+    val isMyOwner = effectiveRole == OccupantRole.OWNER || effectiveAffiliation == OccupantAffiliation.OWNER
+    val isMyAdmin = !isMyOwner && (effectiveRole == OccupantRole.ADMIN || effectiveAffiliation == OccupantAffiliation.ADMIN)
+    val isMyModerator = !isMyOwner && !isMyAdmin && effectiveRole == OccupantRole.MODERATOR
+    val isMyOwnerOrAdmin = isMyOwner || isMyAdmin
+    val canModerate = isMyOwnerOrAdmin || isMyModerator
+
+    val isTargetOwner = occupant.role == OccupantRole.OWNER || occupant.affiliation == OccupantAffiliation.OWNER
+    val isTargetAdmin = !isTargetOwner && (occupant.role == OccupantRole.ADMIN || occupant.affiliation == OccupantAffiliation.ADMIN)
+    val isTargetModerator = !isTargetOwner && !isTargetAdmin && occupant.role == OccupantRole.MODERATOR
+    val canActOnTarget = when {
+        occupant.isMe -> false
+        isMyOwner -> true
+        isMyAdmin -> !isTargetOwner && !isTargetAdmin
+        isMyModerator -> !isTargetOwner && !isTargetAdmin && !isTargetModerator
+        else -> false
+    }
 
     if (showKickReasonDialog) {
         AlertDialog(
@@ -946,13 +991,13 @@ fun OccupantActionDialog(
                     }
                 }
 
-                // Moderation Section for Owners / Admins / Moderators
-                if (canModerate && !occupant.isMe) {
+                // Moderation Section for Owners / Admins / Moderators (XEP-0045)
+                if (canModerate && canActOnTarget) {
                     Spacer(modifier = Modifier.height(12.dp))
                     HorizontalDivider()
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = strings.moderationActionsHeader,
+                        text = if (isMyOwnerOrAdmin) strings.moderationActionsHeader else strings.moderationOptionsDesc,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -964,53 +1009,71 @@ fun OccupantActionDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        // Grant Roles / Affiliations
-                        AssistChip(
-                            onClick = { onGrantOwnership(occupant.jid.ifBlank { occupant.nickname }) },
-                            label = { Text(strings.roleOwner) },
-                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(14.dp)) }
-                        )
-                        AssistChip(
-                            onClick = { onGrantAdmin(occupant.jid.ifBlank { occupant.nickname }) },
-                            label = { Text(strings.roleAdmin) },
-                            leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(14.dp)) }
-                        )
-                        AssistChip(
-                            onClick = { onGrantModerator(occupant.nickname) },
-                            label = { Text(strings.roleModerator) },
-                            leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
+                        // Owner & Admin affiliations (Owner only)
+                        if (isMyOwner) {
+                            AssistChip(
+                                onClick = { onGrantOwnership(occupant.jid.ifBlank { occupant.nickname }) },
+                                label = { Text(strings.roleOwner) },
+                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(14.dp)) },
+                                modifier = Modifier.testTag("occupant_mod_owner_chip")
+                            )
+                            AssistChip(
+                                onClick = { onGrantAdmin(occupant.jid.ifBlank { occupant.nickname }) },
+                                label = { Text(strings.roleAdmin) },
+                                leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(14.dp)) },
+                                modifier = Modifier.testTag("occupant_mod_admin_chip")
+                            )
+                        }
+                        // Moderator role (Owner & Admin only)
+                        if (isMyOwnerOrAdmin) {
+                            AssistChip(
+                                onClick = { onGrantModerator(occupant.nickname) },
+                                label = { Text(strings.roleModerator) },
+                                leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                modifier = Modifier.testTag("occupant_mod_moderator_chip")
+                            )
+                        }
+                        // Member affiliation (Owner, Admin, Moderator)
                         AssistChip(
                             onClick = { onGrantMembership(occupant.jid.ifBlank { occupant.nickname }) },
                             label = { Text(strings.roleMember) },
-                            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            modifier = Modifier.testTag("occupant_mod_member_chip")
                         )
+                        // Voice control (Owner, Admin, Moderator)
                         if (occupant.role == OccupantRole.VISITOR) {
                             AssistChip(
                                 onClick = { onGrantVoice(occupant.nickname) },
                                 label = { Text(strings.grantVoiceChip) },
-                                leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                modifier = Modifier.testTag("occupant_mod_voice_chip")
                             )
                         } else {
                             AssistChip(
                                 onClick = { onRevokeVoice(occupant.nickname) },
                                 label = { Text(strings.revokeVoiceChip) },
-                                leadingIcon = { Icon(Icons.Default.MicOff, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                leadingIcon = { Icon(Icons.Default.MicOff, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                modifier = Modifier.testTag("occupant_mod_voice_chip")
                             )
                         }
 
-                        // Kick / Ban
+                        // Kick (Owner, Admin, Moderator)
                         AssistChip(
                             onClick = { showKickReasonDialog = true },
                             label = { Text(strings.kickAction) },
-                            leadingIcon = { Icon(Icons.Default.ExitToApp, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                            leadingIcon = { Icon(Icons.Default.ExitToApp, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            modifier = Modifier.testTag("occupant_mod_kick_chip")
                         )
-                        AssistChip(
-                            onClick = { showBanReasonDialog = true },
-                            label = { Text(strings.banOutcastChip) },
-                            leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                            colors = AssistChipDefaults.assistChipColors(labelColor = MaterialTheme.colorScheme.error)
-                        )
+                        // Ban / Outcast (Owner & Admin only — Moderator cannot Ban)
+                        if (isMyOwnerOrAdmin) {
+                            AssistChip(
+                                onClick = { showBanReasonDialog = true },
+                                label = { Text(strings.banOutcastChip) },
+                                leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                colors = AssistChipDefaults.assistChipColors(labelColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.testTag("occupant_mod_ban_chip")
+                            )
+                        }
                     }
                 }
             }

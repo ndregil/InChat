@@ -49,6 +49,7 @@ enum class DeliveryStatus {
 enum class OccupantRole {
     OWNER,
     ADMIN,
+    MODERATOR,
     MEMBER,
     PARTICIPANT,
     VISITOR,
@@ -111,6 +112,25 @@ data class XmppRoom(
     val isGroupChat: Boolean = true,
     val password: String? = null,
     val accountJid: String = ""
+)
+
+data class RoomServerConfig(
+    val roomJid: String = "",
+    val roomName: String = "",
+    val description: String = "",
+    val subject: String = "",
+    val isPersistent: Boolean = true,
+    val isPublic: Boolean = true,
+    val isMembersOnly: Boolean = false,
+    val isModerated: Boolean = false,
+    val allowSubjectChange: Boolean = true,
+    val isPasswordProtected: Boolean = false,
+    val password: String = "",
+    val maxUsers: Int = 0,
+    val enableLogging: Boolean = true,
+    val allowInvites: Boolean = true,
+    val whois: String = "anyone",
+    val loadedFromServerForm: Boolean = false
 )
 
 enum class ClientPlatform {

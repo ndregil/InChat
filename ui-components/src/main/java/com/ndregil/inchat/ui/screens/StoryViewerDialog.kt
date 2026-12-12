@@ -280,10 +280,19 @@ fun StoryViewerDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val timeLabel = formatStoryViewerTime(currentStory.timestamp)
+                            val ownAccountLabel = if (currentStory.isMine) {
+                                currentStory.accountJid.ifBlank { currentStory.senderJid }
+                                    .trim()
+                                    .substringBefore("/")
+                                    .takeIf { it.isNotBlank() }
+                            } else null
                             Text(
-                                text = formatStoryViewerTime(currentStory.timestamp),
+                                text = if (ownAccountLabel != null) "$timeLabel • $ownAccountLabel" else timeLabel,
                                 color = Color.White.copy(alpha = 0.75f),
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 

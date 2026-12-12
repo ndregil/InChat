@@ -1196,4 +1196,9 @@ object EnglishStrings : AppStrings {
     override val emptyAccountSectionLabel = "No items for this account"
     override val expandSectionDesc = "Expand account section"
     override val collapseSectionDesc = "Collapse account section"
+    override val postAsAccountPrefix = "Post as:"
+    override val statusTargetAccountLabel = "Apply to:"
+    override val allAccountsOption = "All Accounts"
+    override val postAuthorAccountLabel = "Author account:"
+    override val sendFromNicknameFormat = "Send from %1\$s..."
 }

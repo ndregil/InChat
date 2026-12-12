@@ -28,6 +28,7 @@ import com.ndregil.inchat.data.model.MucAffiliate
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.RoomOccupant
 import com.ndregil.inchat.data.model.OccupantAffiliation
+import com.ndregil.inchat.data.model.RoomServerConfig
 import org.jivesoftware.smackx.muc.RoomInfo
 import java.util.Locale
 
@@ -82,7 +83,11 @@ fun RoomAdminPanel(
     roomAvatar: ByteArray? = null,
     myRole: OccupantRole = OccupantRole.NONE,
     myAffiliation: OccupantAffiliation = OccupantAffiliation.NONE,
-    initialTab: Int = 0
+    initialTab: Int = 0,
+    initialServerConfig: RoomServerConfig? = null,
+    fallbackSubject: String = "",
+    fallbackPassword: String = "",
+    fallbackMyNickname: String = ""
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 = Config, 1 = Partisipan, 2 = Daftar Afiliasi, 3 = Moderasi
@@ -94,10 +99,11 @@ fun RoomAdminPanel(
     val myOccupant = occupants.find { it.isMe }
     val effectiveRole = myOccupant?.role ?: myRole
     val effectiveAffiliation = myOccupant?.affiliation ?: myAffiliation
-    val isOwnerOrAdmin = effectiveRole == OccupantRole.OWNER ||
-            effectiveRole == OccupantRole.ADMIN ||
-            effectiveAffiliation == OccupantAffiliation.OWNER ||
-            effectiveAffiliation == OccupantAffiliation.ADMIN
+    val isOwner = effectiveRole == OccupantRole.OWNER || effectiveAffiliation == OccupantAffiliation.OWNER
+    val isAdmin = !isOwner && (effectiveRole == OccupantRole.ADMIN || effectiveAffiliation == OccupantAffiliation.ADMIN)
+    val isModerator = !isOwner && !isAdmin && effectiveRole == OccupantRole.MODERATOR
+    val isOwnerOrAdmin = isOwner || isAdmin ||
+            (occupants.isEmpty() && myRole == OccupantRole.NONE && myAffiliation == OccupantAffiliation.NONE && (ownersList.isNotEmpty() || adminsList.isNotEmpty()))
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -144,7 +150,11 @@ fun RoomAdminPanel(
                             edgePadding = 12.dp
                         ) {
                             Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }) {
-                                Text(strings.tabConfig, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
+                                Text(
+                                    if (isOwner) strings.tabConfig else strings.roomSubjectHeader,
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                    fontSize = 13.sp
+                                )
                             }
                             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) {
                                 Text(strings.tabParticipants, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
@@ -171,6 +181,11 @@ fun RoomAdminPanel(
                     when (selectedTab) {
                         0 -> RoomConfigurationContent(
                             initialInfo = initialInfo,
+                            initialServerConfig = initialServerConfig,
+                            fallbackRoomName = roomName,
+                            fallbackSubject = fallbackSubject,
+                            fallbackPassword = fallbackPassword,
+                            fallbackMyNickname = fallbackMyNickname,
                             isLoading = isLoadingConfig,
                             isPersonalOnly = false,
                             myRole = effectiveRole,
@@ -185,6 +200,9 @@ fun RoomAdminPanel(
                         )
                         1 -> ParticipantsTab(
                             occupants = occupants,
+                            isOwner = isOwner,
+                            isAdmin = isAdmin,
+                            isModerator = isModerator,
                             isOwnerOrAdmin = isOwnerOrAdmin,
                             onGrantModerator = onGrantModerator,
                             onRevokeModerator = onRevokeModerator,
@@ -206,6 +224,7 @@ fun RoomAdminPanel(
                             membersList = membersList,
                             outcastsList = outcastsList,
                             isLoading = isLoadingAffiliations,
+                            isOwner = isOwner,
                             isOwnerOrAdmin = isOwnerOrAdmin,
                             onRefresh = onLoadAffiliations,
                             onGrantOwnership = onGrantOwnership,
@@ -246,6 +265,9 @@ fun RoomAdminPanel(
 @Composable
 fun ParticipantsTab(
     occupants: List<RoomOccupant>,
+    isOwner: Boolean = true,
+    isAdmin: Boolean = false,
+    isModerator: Boolean = false,
     isOwnerOrAdmin: Boolean = true,
     onGrantModerator: (String) -> Unit,
     onRevokeModerator: (String) -> Unit,
@@ -324,6 +346,9 @@ fun ParticipantsTab(
             items(occupants) { occupant ->
             AdminOccupantItem(
                 occupant = occupant,
+                isOwner = isOwner,
+                isAdmin = isAdmin,
+                isModerator = isModerator,
                 isOwnerOrAdmin = isOwnerOrAdmin,
                 onGrantModerator = { onGrantModerator(occupant.nickname) },
                 onRevokeModerator = { onRevokeModerator(occupant.nickname) },
@@ -347,6 +372,9 @@ fun ParticipantsTab(
 @Composable
 fun AdminOccupantItem(
     occupant: RoomOccupant,
+    isOwner: Boolean = true,
+    isAdmin: Boolean = false,
+    isModerator: Boolean = false,
     isOwnerOrAdmin: Boolean = true,
     onGrantModerator: () -> Unit,
     onRevokeModerator: () -> Unit,
@@ -394,50 +422,70 @@ fun AdminOccupantItem(
 
             if (expanded) {
                 Spacer(modifier = Modifier.height(8.dp))
-                if (isOwnerOrAdmin) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (occupant.role != OccupantRole.OWNER && !occupant.isMe) {
-                            // Kick / Ban
+                val canModerate = isOwnerOrAdmin || isModerator
+                val isTargetOwner = occupant.role == OccupantRole.OWNER || occupant.affiliation == OccupantAffiliation.OWNER
+                val isTargetAdmin = !isTargetOwner && (occupant.role == OccupantRole.ADMIN || occupant.affiliation == OccupantAffiliation.ADMIN)
+                val isTargetModerator = !isTargetOwner && !isTargetAdmin && occupant.role == OccupantRole.MODERATOR
+                val canActOnTarget = when {
+                    occupant.isMe -> false
+                    isOwner -> true
+                    isOwnerOrAdmin -> !isTargetOwner && !isTargetAdmin
+                    isModerator -> !isTargetOwner && !isTargetAdmin && !isTargetModerator
+                    else -> false
+                }
+                if (canModerate) {
+                    if (canActOnTarget) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            // Kick (Owner, Admin, Moderator)
                             AssistChip(
                                 onClick = onKickUser,
                                 label = { Text(strings.kickAction) },
                                 leadingIcon = { Icon(Icons.Default.ExitToApp, contentDescription = null, modifier = Modifier.size(14.dp)) }
                             )
-                            AssistChip(
-                                onClick = onBanUser,
-                                label = { Text(strings.banAction) },
-                                leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                colors = AssistChipDefaults.assistChipColors(labelColor = MaterialTheme.colorScheme.error)
-                            )
+                            // Ban / Outcast (Owner & Admin only)
+                            if (isOwnerOrAdmin) {
+                                AssistChip(
+                                    onClick = onBanUser,
+                                    label = { Text(strings.banAction) },
+                                    leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                    colors = AssistChipDefaults.assistChipColors(labelColor = MaterialTheme.colorScheme.error)
+                                )
+                            }
 
-                            // Voice control for Visitor / Participant
+                            // Voice control (Owner, Admin, Moderator)
                             if (occupant.role == OccupantRole.VISITOR) {
                                 AssistChip(onClick = onGrantVoice, label = { Text("+Voice") })
                             } else if (occupant.role == OccupantRole.PARTICIPANT) {
                                 AssistChip(onClick = onRevokeVoice, label = { Text("-Voice (${strings.filterVisitor})") })
                             }
 
-                            // Moderator control
-                            if (occupant.role != OccupantRole.ADMIN && occupant.role != OccupantRole.OWNER) {
-                                AssistChip(
-                                    onClick = onGrantModerator,
-                                    label = { Text("+${strings.roleModerator}") }
-                                )
-                            } else {
-                                AssistChip(
-                                    onClick = onRevokeModerator,
-                                    label = { Text("-${strings.roleModerator}") }
-                                )
+                            // Moderator control (Owner & Admin only)
+                            if (isOwnerOrAdmin) {
+                                if (occupant.role != OccupantRole.MODERATOR && occupant.role != OccupantRole.ADMIN && occupant.role != OccupantRole.OWNER) {
+                                    AssistChip(
+                                        onClick = onGrantModerator,
+                                        label = { Text("+${strings.roleModerator}") }
+                                    )
+                                } else if (occupant.role == OccupantRole.MODERATOR) {
+                                    AssistChip(
+                                        onClick = onRevokeModerator,
+                                        label = { Text("-${strings.roleModerator}") }
+                                    )
+                                }
                             }
 
-                            // Affiliations (Member, Admin, Owner)
+                            // Member affiliation (Owner, Admin, Moderator)
                             AssistChip(onClick = onGrantMembership, label = { Text("+${strings.roleMember}") })
-                            AssistChip(onClick = onGrantAdmin, label = { Text("+${strings.roleAdmin}") })
-                            AssistChip(onClick = onGrantOwnership, label = { Text("+${strings.roleOwner}") })
+
+                            // Admin & Owner affiliations (Owner only)
+                            if (isOwner) {
+                                AssistChip(onClick = onGrantAdmin, label = { Text("+${strings.roleAdmin}") })
+                                AssistChip(onClick = onGrantOwnership, label = { Text("+${strings.roleOwner}") })
+                            }
                         }
                     }
                 } else {
@@ -457,6 +505,7 @@ fun AffiliationsManagementTab(
     membersList: List<MucAffiliate>,
     outcastsList: List<MucAffiliate>,
     isLoading: Boolean,
+    isOwner: Boolean = true,
     isOwnerOrAdmin: Boolean = true,
     onRefresh: () -> Unit,
     onGrantOwnership: (String) -> Unit,
@@ -600,28 +649,30 @@ fun AffiliationsManagementTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        FilterChip(
-                            selected = selectedAffiliation == "owner",
-                            onClick = {
-                                selectedAffiliation = "owner"
-                                validationError = null
-                            },
-                            label = { Text(strings.roleOwner, fontSize = 12.sp) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("affiliation_chip_owner")
-                        )
-                        FilterChip(
-                            selected = selectedAffiliation == "admin",
-                            onClick = {
-                                selectedAffiliation = "admin"
-                                validationError = null
-                            },
-                            label = { Text(strings.roleAdmin, fontSize = 12.sp) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("affiliation_chip_admin")
-                        )
+                        if (isOwner) {
+                            FilterChip(
+                                selected = selectedAffiliation == "owner",
+                                onClick = {
+                                    selectedAffiliation = "owner"
+                                    validationError = null
+                                },
+                                label = { Text(strings.roleOwner, fontSize = 12.sp) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("affiliation_chip_owner")
+                            )
+                            FilterChip(
+                                selected = selectedAffiliation == "admin",
+                                onClick = {
+                                    selectedAffiliation = "admin"
+                                    validationError = null
+                                },
+                                label = { Text(strings.roleAdmin, fontSize = 12.sp) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("affiliation_chip_admin")
+                            )
+                        }
                         FilterChip(
                             selected = selectedAffiliation == "member",
                             onClick = {
@@ -764,8 +815,8 @@ fun AffiliationsManagementTab(
                     Button(
                         onClick = {
                             selectedAffiliation = when (affiliationSubTab) {
-                                0 -> "owner"
-                                1 -> "admin"
+                                0 -> if (isOwner) "owner" else "member"
+                                1 -> if (isOwner) "admin" else "member"
                                 2 -> "member"
                                 3 -> "outcast"
                                 else -> "member"
@@ -806,6 +857,8 @@ fun AffiliationsManagementTab(
                     AffiliateListItem(
                         item = item,
                         affiliationType = affiliationSubTab,
+                        isOwner = isOwner,
+                        isOwnerOrAdmin = isOwnerOrAdmin,
                         onGrantOwner = { onGrantOwnership(item.jid) },
                         onGrantAdmin = { onGrantAdmin(item.jid) },
                         onGrantMember = { onGrantMembership(item.jid) },
@@ -861,6 +914,8 @@ fun isValidMucServerDomain(raw: String): Boolean {
 fun AffiliateListItem(
     item: MucAffiliate,
     affiliationType: Int, // 0 = Owner, 1 = Admin, 2 = Member, 3 = Outcast
+    isOwner: Boolean = true,
+    isOwnerOrAdmin: Boolean = true,
     onGrantOwner: () -> Unit,
     onGrantAdmin: () -> Unit,
     onGrantMember: () -> Unit,
@@ -871,6 +926,7 @@ fun AffiliateListItem(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var expanded by remember { mutableStateOf(false) }
     val isServerDomain = item.jid.isNotBlank() && !item.jid.contains("@")
+    val canEditEntry = isOwnerOrAdmin && ((affiliationType != 0 && affiliationType != 1) || isOwner)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -922,29 +978,31 @@ fun AffiliateListItem(
                         Text("${strings.affiliationLabel}: ${item.affiliation}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                IconButton(
-                    onClick = { expanded = !expanded },
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (canEditEntry) {
+                    IconButton(
+                        onClick = { expanded = !expanded },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
-            if (expanded) {
+            if (expanded && canEditEntry) {
                 Spacer(modifier = Modifier.height(6.dp))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (affiliationType != 0 && !isServerDomain) {
+                    if (isOwner && affiliationType != 0 && !isServerDomain) {
                         AssistChip(onClick = onGrantOwner, label = { Text(strings.makeOwnerBtn, fontSize = 12.sp) })
                     }
-                    if (affiliationType != 1 && !isServerDomain) {
+                    if (isOwner && affiliationType != 1 && !isServerDomain) {
                         AssistChip(onClick = onGrantAdmin, label = { Text(strings.makeAdminBtn, fontSize = 12.sp) })
                     }
                     if (affiliationType != 2 && !isServerDomain) {
