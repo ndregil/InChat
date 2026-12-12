@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -109,8 +110,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.scale
 import androidx.compose.material3.Switch
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
@@ -298,7 +305,6 @@ fun MultiRoomMainScreen(
     val savedRooms by viewModel.savedRooms.collectAsStateWithLifecycle()
     val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    var showOnlySavedRooms by rememberSaveable { mutableStateOf(false) }
     var expandedRoomAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
     var expandedDirectAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
@@ -322,6 +328,7 @@ fun MultiRoomMainScreen(
     val isRoomConfigOpen by viewModel.isRoomConfigOpen.collectAsStateWithLifecycle()
     val isAdminPanelOpen by viewModel.isAdminPanelOpen.collectAsStateWithLifecycle()
     val roomAdminInfo by viewModel.roomAdminInfo.collectAsStateWithLifecycle()
+    val roomServerConfig by viewModel.roomServerConfig.collectAsStateWithLifecycle()
     val targetManagementRoom by viewModel.targetManagementRoom.collectAsStateWithLifecycle()
     val isTopicModalOpen by viewModel.isTopicModalOpen.collectAsStateWithLifecycle()
     val isLoadingOlder by viewModel.isLoadingOlderMessages.collectAsStateWithLifecycle()
@@ -341,12 +348,11 @@ fun MultiRoomMainScreen(
 
     val groupRoomsList by viewModel.groupRooms.collectAsStateWithLifecycle()
     val activeGroupRooms = remember(groupRoomsList) { groupRoomsList.filter { it.isJoined } }
-    val activeSavedRooms = remember(savedRooms) { savedRooms.filter { it.isJoined } }
-    val displayedRooms = remember(showOnlySavedRooms, activeSavedRooms, filteredRooms) {
-        if (showOnlySavedRooms) activeSavedRooms else filteredRooms.filter { it.isJoined }
+    val displayedRooms = remember(filteredRooms) {
+        filteredRooms.filter { it.isJoined }
     }
-    val activeWindows = remember(showOnlySavedRooms, savedRooms, groupRoomsList, activeRoom?.jid, activeRoom?.accountJid, activeRoom?.isGroupChat) {
-        val base = if (showOnlySavedRooms) savedRooms else groupRoomsList
+    val activeWindows = remember(groupRoomsList, activeRoom?.jid, activeRoom?.accountJid, activeRoom?.isGroupChat) {
+        val base = groupRoomsList
         val activeGroup = activeRoom?.takeIf { it.isGroupChat }
         val sameRoom: (XmppRoom, XmppRoom) -> Boolean = { a, b ->
             a.jid.equals(b.jid, ignoreCase = true) &&
@@ -671,6 +677,10 @@ fun MultiRoomMainScreen(
             }
         }
     }
+    LaunchedEffect(activeRoom?.jid, activeRoom?.accountJid, activeNavIndex, isDirectConversationOpen) {
+        callFocusManager.clearFocus(force = true)
+        callKeyboardController?.hide()
+    }
     val roomUnread = remember(activeGroupRooms) { activeGroupRooms.sumOf { it.unreadCount } }
     val directUnread = remember(directChatsList) { directChatsList.sumOf { it.unreadCount } }
     Box(modifier = modifier.fillMaxSize()) {
@@ -702,7 +712,13 @@ fun MultiRoomMainScreen(
                         myPresence = myPresence,
                         myStatusMessage = myStatusMessage,
                         stories = stories,
-                        onPresenceChange = { viewModel.updateMyPresence(it, myStatusMessage) },
+                        onPresenceChange = {
+                            viewModel.updateMyPresence(
+                                it,
+                                myStatusMessage,
+                                accountJid = currentAccount.jid.ifBlank { null }
+                            )
+                        },
                         onOpenStories = {
                             rosterSubTabRequest = 0
                             rosterSubTabToken++
@@ -714,7 +730,7 @@ fun MultiRoomMainScreen(
                             coroutineScope.launch { drawerState.close() }
                         },
                         onAddStory = {
-                            viewModel.openTextStoryComposer()
+                            viewModel.openTextStoryComposer(currentAccount.jid.ifBlank { null })
                             coroutineScope.launch { drawerState.close() }
                         },
                         savedAccounts = savedAccounts,
@@ -1022,8 +1038,16 @@ fun MultiRoomMainScreen(
                                 }
 
                                 val currentRoomAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-                                val currentRoomAvatar = remember(currentRoom?.jid, currentRoomAvatarRev) {
-                                    currentRoom?.let { viewModel.getRoomAvatar(it.jid) }
+                                val currentRoomAvatar = remember(currentRoom?.jid, currentRoom?.accountJid, currentRoomAvatarRev) {
+                                    currentRoom?.let { viewModel.getRoomAvatar(it.jid, it.accountJid.ifBlank { null }) }
+                                }
+                                val roomAcctBare = remember(currentRoom?.accountJid, currentAccount.jid) {
+                                    currentRoom?.accountJid
+                                        ?.trim()
+                                        ?.substringBefore("/")
+                                        ?.lowercase()
+                                        ?.ifBlank { null }
+                                        ?: currentAccount.jid.trim().substringBefore("/").lowercase()
                                 }
                                 val currentRoomColor = remember(currentRoom?.colorHex) {
                                     try {
@@ -1042,6 +1066,7 @@ fun MultiRoomMainScreen(
                                                 if (activeRoom == null) {
                                                     viewModel.selectRoom(currentRoom.jid)
                                                 }
+                                                viewModel.loadRoomInfo(currentRoom.jid, currentRoom.accountJid.ifBlank { null })
                                                 showTopicDetailDialog = true
                                             } else {
                                                 viewModel.isRosterSheetOpen.value = true
@@ -1144,15 +1169,52 @@ fun MultiRoomMainScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            Text(
-                                                text = currentRoom.jid,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 10.sp,
-                                                lineHeight = 12.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (savedAccounts.size > 1 && roomAcctBare.isNotBlank()) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                                        modifier = Modifier
+                                                            .widthIn(max = 140.dp)
+                                                            .testTag("room_topbar_account_badge")
+                                                    ) {
+                                                        Text(
+                                                            text = String.format(strings.viaAccountPrefix, roomAcctBare),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontSize = 9.sp,
+                                                            lineHeight = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = currentRoom.jid,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 10.sp,
+                                                        lineHeight = 12.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = currentRoom.jid,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     } else {
                                         // Connection Status Dot
@@ -1244,6 +1306,7 @@ fun MultiRoomMainScreen(
                                                 leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                 onClick = {
                                                     showRoomMenu = false
+                                                    activeRoom?.let { viewModel.loadRoomInfo(it.jid, it.accountJid.ifBlank { null }) }
                                                     showTopicDetailDialog = true
                                                 }
                                             )
@@ -1287,27 +1350,35 @@ fun MultiRoomMainScreen(
                                                     isConfigNicknameOnly = true
                                                     activeRoom?.let { room ->
                                                         coroutineScope.launch {
-                                                            val info = viewModel.repository.getRoomInfo(room.jid)
+                                                            val info = viewModel.repository.getRoomInfo(room.jid, room.accountJid.ifBlank { null })
                                                             roomConfigInfo = info.getOrNull()
                                                             viewModel.isRoomConfigOpen.value = true
                                                         }
                                                     }
                                                 }
                                             )
-                                            if (activeRoom?.myRole == OccupantRole.ADMIN || activeRoom?.myRole == OccupantRole.OWNER || activeRoom?.myAffiliation == OccupantAffiliation.ADMIN || activeRoom?.myAffiliation == OccupantAffiliation.OWNER) {
+                                            val menuIsOwner = activeRoom?.myRole == OccupantRole.OWNER || activeRoom?.myAffiliation == OccupantAffiliation.OWNER
+                                            val menuIsAdmin = !menuIsOwner && (activeRoom?.myRole == OccupantRole.ADMIN || activeRoom?.myAffiliation == OccupantAffiliation.ADMIN)
+                                            val menuIsModerator = !menuIsOwner && !menuIsAdmin && activeRoom?.myRole == OccupantRole.MODERATOR
+                                            if (menuIsOwner || menuIsAdmin) {
                                                 DropdownMenuItem(
-                                                    text = { Text(strings.configAndManageRoomMenu) },
+                                                    text = { Text(if (menuIsOwner) strings.configAndManageRoomMenu else strings.roomModerationMenu) },
                                                     leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                     onClick = {
                                                         showRoomMenu = false
                                                         activeRoom?.let { room ->
-                                                            coroutineScope.launch {
-                                                                val info = viewModel.repository.getRoomInfo(room.jid)
-                                                                viewModel.roomAdminInfo.value = info.getOrNull()
-                                                                viewModel.loadRoomAffiliations(room.jid)
-                                                                viewModel.isAdminPanelOpen.value = true
-                                                            }
+                                                            viewModel.openAdminPanel(room.jid, room.accountJid.ifBlank { null })
                                                         }
+                                                    }
+                                                )
+                                            } else if (menuIsModerator) {
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.editTopicDesc) },
+                                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                                    onClick = {
+                                                        showRoomMenu = false
+                                                        editTopicText = activeRoom?.topic.orEmpty()
+                                                        viewModel.isTopicModalOpen.value = true
                                                     }
                                                 )
                                             }
@@ -1540,54 +1611,6 @@ fun MultiRoomMainScreen(
                             if (page == 0) {
                                 // Page 0: Active Group Chat List (Daftar Ruangan Aktif)
                                 Column(modifier = Modifier.fillMaxSize()) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shadowElevation = 1.dp
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = strings.roomTitle,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = strings.roomSubtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            FilterChip(
-                                                selected = !showOnlySavedRooms,
-                                                onClick = { showOnlySavedRooms = false },
-                                                label = { Text("${strings.allRooms} (${activeGroupRooms.size})", fontSize = 12.sp) }
-                                            )
-                                            FilterChip(
-                                                selected = showOnlySavedRooms,
-                                                onClick = { showOnlySavedRooms = true },
-                                                label = { Text("${strings.favoriteRooms} (${activeSavedRooms.size})", fontSize = 12.sp) },
-                                                leadingIcon = {
-                                                    Icon(Icons.Default.Bookmark, null, modifier = Modifier.size(14.dp))
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                                
                                 if (displayedRooms.isEmpty()) {
                                     Column(
                                         modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -1612,13 +1635,13 @@ fun MultiRoomMainScreen(
                                             "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
                                         }
                                     }
-                                    val groupedRooms = remember(uniqueDisplayedRooms, savedAccounts, currentAccount.jid, showOnlySavedRooms, searchQuery) {
+                                    val groupedRooms = remember(uniqueDisplayedRooms, savedAccounts, currentAccount.jid, searchQuery) {
                                         groupItemsByAccountJid(
                                             items = uniqueDisplayedRooms,
                                             accountJidSelector = { it.accountJid },
                                             savedAccounts = savedAccounts,
                                             fallbackAccountJid = currentAccount.jid,
-                                            includeEmptySavedAccounts = !showOnlySavedRooms && searchQuery.isBlank() && savedAccounts.size > 1,
+                                            includeEmptySavedAccounts = searchQuery.isBlank() && savedAccounts.size > 1,
                                             defaultGroupLabel = strings.activeAccountBadge
                                         )
                                     }
@@ -1638,7 +1661,7 @@ fun MultiRoomMainScreen(
                                             getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
                                             avatarRevision = roomListAvatarRevision,
                                             unreadCountForGroup = { g -> g.items.sumOf { it.unreadCount } },
-                                            forceExpandMatching = searchQuery.isNotBlank() || showOnlySavedRooms,
+                                            forceExpandMatching = searchQuery.isNotBlank(),
                                             emptySectionText = strings.emptyAccountSectionLabel,
                                             itemKey = { _, room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
                                         ) { room ->
@@ -1667,31 +1690,14 @@ fun MultiRoomMainScreen(
                             if (room != null) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                 Column(modifier = Modifier.fillMaxSize()) {
-                                    // Multi-Room Channel Switcher Tabs (Keeps context while in room)
-                                    MultiRoomTabHeader(
-                                        rooms = activeWindows,
-                                        selectedRoomJid = room.jid,
-                                        showOnlySavedRooms = showOnlySavedRooms,
-                                        onToggleSavedOnly = { showOnlySavedRooms = !showOnlySavedRooms },
-                                        onSelectRoom = { jid ->
-                                            viewModel.selectRoom(jid)
-                                        },
-                                        onAddRoomClick = {
-                                            viewModel.clearSelectedRoom()
-                                        },
-                                        selectedRoomAccountJid = room.accountJid,
-                                        onSelectRoomWithAccount = { jid, acct ->
-                                            viewModel.selectRoom(jid, acct)
-                                        }
-                                    )
-
-                                    // Room Occupancy and Capabilities Indicator
+                                    // Room Occupancy and Capabilities Indicator + Room List icon button
                                     RoomOccupantsCapsBarHost(
                                         viewModel = viewModel,
                                         onOccupantClick = { occ -> 
                                             selectedOccupantForMenu = occ
                                         },
-                                        onOpenRosterClick = { viewModel.isRosterSheetOpen.value = true }
+                                        onOpenRosterClick = { viewModel.isRosterSheetOpen.value = true },
+                                        onOpenRoomListClick = { viewModel.clearSelectedRoom() }
                                     )
 
                                     // Message Feed
@@ -1881,6 +1887,17 @@ fun MultiRoomMainScreen(
                                     } else {
                                         // Input Bar
                                         val allowOmemoForRoom = !room.isGroupChat
+                                        val roomSenderAcctBare = room.accountJid.trim().substringBefore("/").lowercase()
+                                        val roomSenderAcct = savedAccounts.find {
+                                            it.jid.trim().substringBefore("/").lowercase().equals(roomSenderAcctBare, ignoreCase = true)
+                                        } ?: currentAccount
+                                        val roomSenderNickname = room.myNickname.ifBlank {
+                                            roomSenderAcct.nickname.ifBlank {
+                                                roomSenderAcct.username.ifBlank {
+                                                    roomSenderAcct.jid.substringBefore("@")
+                                                }
+                                            }
+                                        }
                                         ChatInputBar(
                                             inputText = currentInput,
                                             onInputChange = { viewModel.currentInputText.value = it },
@@ -1907,8 +1924,10 @@ fun MultiRoomMainScreen(
                                             onAttachClick = { filePicker.launch(arrayOf("*/*")) },
                                             onCallClick = { viewModel.initiateCall(it) },
                                             whisperTarget = null,
+                                            senderNickname = roomSenderNickname,
                                             replyingToMessage = replyingToMessage,
                                             inputFocusTrigger = inputFocusTrigger,
+                                            focusResetKey = "${activeRoom?.accountJid.orEmpty()}|${activeRoom?.jid.orEmpty()}|${roomPagerState.currentPage}",
                                             onCancelReply = { viewModel.clearReplyMessage() },
                                             onSendVoice = { audioFile, durationSeconds -> viewModel.sendVoiceMessage(audioFile, durationSeconds) },
                                             translationPreferences = translationPrefs,
@@ -2326,6 +2345,22 @@ fun MultiRoomMainScreen(
                                             Spacer(modifier = Modifier.width(8.dp))
 
                                             // Name & Presence Status
+                                            val directAcctBare = remember(activeAcct, currentAccount.jid) {
+                                                activeAcct.substringBefore("/").lowercase()
+                                                    .ifBlank { null }
+                                                    ?: currentAccount.jid.trim().substringBefore("/").lowercase()
+                                            }
+                                            val directSubText = if (activeContact != null) {
+                                                val presText = activeContact.presence.name.lowercase(Locale.getDefault()).replaceFirstChar { it.uppercase() }
+                                                if (activeContact.statusMessage.isNotBlank()) "${activeContact.statusMessage} • $presText" else presText
+                                            } else {
+                                                activeRoom?.jid ?: strings.directChatDefaultSub
+                                            }
+                                            val directSubColor = if (themePrefs.isCustomThemeEnabled) {
+                                                try { Color(android.graphics.Color.parseColor(themePrefs.presenceOnlineColorHex)) } catch (e: Exception) { MaterialTheme.colorScheme.onSurfaceVariant }
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = directDisplayName,
@@ -2341,23 +2376,50 @@ fun MultiRoomMainScreen(
                                                         Color.Unspecified
                                                     }
                                                 )
-                                                Text(
-                                                    text = if (activeContact != null) {
-                                                        val presText = activeContact.presence.name.lowercase(Locale.getDefault()).replaceFirstChar { it.uppercase() }
-                                                        if (activeContact.statusMessage.isNotBlank()) "${activeContact.statusMessage} • $presText" else presText
-                                                    } else {
-                                                        activeRoom?.jid ?: strings.directChatDefaultSub
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    lineHeight = 13.sp,
-                                                    color = if (themePrefs.isCustomThemeEnabled) {
-                                                        try { Color(android.graphics.Color.parseColor(themePrefs.presenceOnlineColorHex)) } catch (e: Exception) { MaterialTheme.colorScheme.onSurfaceVariant }
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                if (savedAccounts.size > 1 && directAcctBare.isNotBlank()) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(4.dp),
+                                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                                            modifier = Modifier
+                                                                .widthIn(max = 140.dp)
+                                                                .testTag("direct_topbar_account_badge")
+                                                        ) {
+                                                            Text(
+                                                                text = String.format(strings.viaAccountPrefix, directAcctBare),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontSize = 9.sp,
+                                                                lineHeight = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = directSubText,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            lineHeight = 13.sp,
+                                                            color = directSubColor,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        text = directSubText,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        lineHeight = 13.sp,
+                                                        color = directSubColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     },
@@ -2744,6 +2806,17 @@ fun MultiRoomMainScreen(
                                 }
 
                                 // Chat Input Bar
+                                val directSenderAcctBare = activeAcct.substringBefore("/").lowercase()
+                                val directSenderAcct = savedAccounts.find {
+                                    it.jid.trim().substringBefore("/").lowercase().equals(directSenderAcctBare, ignoreCase = true)
+                                } ?: currentAccount
+                                val directSenderNickname = activeRoom?.myNickname?.ifBlank {
+                                    directSenderAcct.nickname.ifBlank {
+                                        directSenderAcct.username.ifBlank {
+                                            directSenderAcct.jid.substringBefore("@")
+                                        }
+                                    }
+                                }.orEmpty()
                                 ChatInputBar(
                                     inputText = currentInput,
                                     onInputChange = { viewModel.currentInputText.value = it },
@@ -2770,8 +2843,10 @@ fun MultiRoomMainScreen(
                                     onAttachClick = { filePicker.launch(arrayOf("*/*")) },
                                     onCallClick = { viewModel.initiateCall(it) },
                                     whisperTarget = null,
+                                    senderNickname = directSenderNickname,
                                     replyingToMessage = replyingToMessage,
                                     inputFocusTrigger = inputFocusTrigger,
+                                    focusResetKey = "${activeRoom?.accountJid.orEmpty()}|${activeRoom?.jid.orEmpty()}|$isDirectConversationOpen",
                                     onCancelReply = { viewModel.clearReplyMessage() },
                                     onSendVoice = { audioFile, durationSeconds ->
                                         viewModel.sendVoiceMessage(audioFile, durationSeconds)
@@ -2950,6 +3025,12 @@ fun MultiRoomMainScreen(
                             },
                             onOpenRoomConfigForRoom = { room ->
                                 viewModel.openRoomManagementForBookmark(room.jid, "config", room.accountJid.ifBlank { null })
+                            },
+                            onOpenRoomAdminPanel = { jid ->
+                                viewModel.openRoomManagementForBookmark(jid, "admin")
+                            },
+                            onOpenRoomAdminPanelForRoom = { room ->
+                                viewModel.openRoomManagementForBookmark(room.jid, "admin", room.accountJid.ifBlank { null })
                             },
                             getRoomAvatarForRoom = { room ->
                                 viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
@@ -3406,7 +3487,7 @@ fun MultiRoomMainScreen(
                 viewModel.isRosterSheetOpen.value = false
             },
             onOpenAdminPanel = {
-                activeRoom?.let { viewModel.openAdminPanel(it.jid) }
+                activeRoom?.let { viewModel.openAdminPanel(it.jid, it.accountJid.ifBlank { null }) }
             },
             onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
             onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
@@ -3417,7 +3498,9 @@ fun MultiRoomMainScreen(
             onGrantVoice = { nick -> activeRoom?.let { room -> viewModel.grantVoice(room.jid, nick) } },
             onRevokeVoice = { nick -> activeRoom?.let { room -> viewModel.revokeVoice(room.jid, nick) } },
             onKickUser = { nick, reason -> activeRoom?.let { room -> viewModel.kickParticipant(room.jid, nick, reason) } },
-            onBanUser = { jid, reason -> activeRoom?.let { room -> viewModel.banUser(room.jid, jid, reason) } }
+            onBanUser = { jid, reason -> activeRoom?.let { room -> viewModel.banUser(room.jid, jid, reason) } },
+            myFallbackRole = activeRoom?.myRole ?: OccupantRole.NONE,
+            myFallbackAffiliation = activeRoom?.myAffiliation ?: OccupantAffiliation.NONE
         )
     }
 
@@ -3454,9 +3537,15 @@ fun MultiRoomMainScreen(
         (targetManagementRoom ?: activeRoom)?.let { room ->
             val config = roomConfigs.find { it.roomJid == room.jid }
             val dialogAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+            val roomAccountJid = room.accountJid.ifBlank { null }
             RoomConfigurationDialog(
                 roomJid = room.jid,
                 initialInfo = roomConfigInfo ?: roomAdminInfo,
+                initialServerConfig = roomServerConfig,
+                fallbackRoomName = room.name,
+                fallbackSubject = room.topic,
+                fallbackPassword = room.password.orEmpty(),
+                fallbackMyNickname = room.myNickname,
                 moderationMessages = moderationHistory,
                 isLoading = isRoomConfigLoading,
                 isPersonalOnly = false,
@@ -3466,12 +3555,12 @@ fun MultiRoomMainScreen(
                 membersList = membersList,
                 outcastsList = outcastsList,
                 isLoadingAffiliations = isLoadingAffiliations,
-                onLoadAffiliations = { viewModel.loadRoomAffiliations(room.jid) },
-                onGrantOwnership = { jid -> viewModel.grantOwnership(room.jid, jid) },
-                onGrantAdmin = { jid -> viewModel.grantAdmin(room.jid, jid) },
-                onGrantMembership = { jid -> viewModel.grantMembership(room.jid, jid) },
-                onBanUser = { jid, reason -> viewModel.banUser(room.jid, jid, reason) },
-                onRevokeAffiliation = { jid -> viewModel.grantNone(room.jid, jid) },
+                onLoadAffiliations = { viewModel.loadRoomAffiliations(room.jid, roomAccountJid) },
+                onGrantOwnership = { jid -> viewModel.grantOwnership(room.jid, jid, roomAccountJid) },
+                onGrantAdmin = { jid -> viewModel.grantAdmin(room.jid, jid, roomAccountJid) },
+                onGrantMembership = { jid -> viewModel.grantMembership(room.jid, jid, roomAccountJid) },
+                onBanUser = { jid, reason -> viewModel.banUser(room.jid, jid, reason, roomAccountJid) },
+                onRevokeAffiliation = { jid -> viewModel.grantNone(room.jid, jid, roomAccountJid) },
                 myRole = room.myRole,
                 myAffiliation = room.myAffiliation,
                 initialNotificationMode = config?.notificationMode ?: 0,
@@ -3480,10 +3569,10 @@ fun MultiRoomMainScreen(
                     isConfigNicknameOnly = false
                     viewModel.clearTargetManagementRoom()
                 },
-                onUpdateNickname = { newNick -> viewModel.updateRoomNickname(room.jid, newNick) },
+                onUpdateNickname = { newNick -> viewModel.updateRoomNickname(room.jid, newNick, roomAccountJid) },
                 onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
-                onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(room.jid, room.name, uri) },
-                roomAvatar = remember(room.jid, dialogAvatarRev) { viewModel.getRoomAvatar(room.jid) },
+                onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(room.jid, room.name, uri, roomAccountJid) },
+                roomAvatar = remember(room.jid, dialogAvatarRev) { viewModel.getRoomAvatar(room.jid, roomAccountJid) },
                 onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, notifMode, maxUsers, enableLogging, allowInvites, whois ->
                     viewModel.configureRoom(
                         roomJid = room.jid,
@@ -3500,7 +3589,8 @@ fun MultiRoomMainScreen(
                         maxUsers = maxUsers,
                         enableLogging = enableLogging,
                         allowInvites = allowInvites,
-                        whois = whois
+                        whois = whois,
+                        accountJid = roomAccountJid
                     )
                 }
             )
@@ -3578,11 +3668,16 @@ fun MultiRoomMainScreen(
             val activeOccupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
             val occupants = if (activeRoom?.jid?.equals(roomJid, ignoreCase = true) == true) activeOccupants else emptyList()
             val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+            val adminAccountJid = adminRoom.accountJid.ifBlank { null }
             com.ndregil.inchat.ui.components.RoomAdminPanel(
                 roomJid = roomJid,
                 roomName = adminRoom.name,
                 occupants = occupants,
                 initialInfo = roomAdminInfo,
+                initialServerConfig = roomServerConfig,
+                fallbackSubject = adminRoom.topic,
+                fallbackPassword = adminRoom.password.orEmpty(),
+                fallbackMyNickname = adminRoom.myNickname,
                 isLoadingConfig = isRoomConfigLoading,
                 ownersList = ownersList,
                 adminsList = adminsList,
@@ -3595,11 +3690,11 @@ fun MultiRoomMainScreen(
                 },
                 myRole = adminRoom.myRole,
                 myAffiliation = adminRoom.myAffiliation,
-                onLoadAffiliations = { viewModel.loadRoomAffiliations(roomJid) },
+                onLoadAffiliations = { viewModel.loadRoomAffiliations(roomJid, adminAccountJid) },
                 onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
-                onUpdateNickname = { newNick -> viewModel.updateRoomNickname(roomJid, newNick) },
-                onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(roomJid, adminRoom.name, uri) },
-                roomAvatar = remember(roomJid, adminAvatarRev) { viewModel.getRoomAvatar(roomJid) },
+                onUpdateNickname = { newNick -> viewModel.updateRoomNickname(roomJid, newNick, adminAccountJid) },
+                onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(roomJid, adminRoom.name, uri, adminAccountJid) },
+                roomAvatar = remember(roomJid, adminAvatarRev) { viewModel.getRoomAvatar(roomJid, adminAccountJid) },
                 onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, maxUsers, enableLogging, allowInvites, whois ->
                     viewModel.configureRoom(
                         roomJid = roomJid,
@@ -3615,23 +3710,24 @@ fun MultiRoomMainScreen(
                         maxUsers = maxUsers,
                         enableLogging = enableLogging,
                         allowInvites = allowInvites,
-                        whois = whois
+                        whois = whois,
+                        accountJid = adminAccountJid
                     )
                 },
-                onGrantModerator = { nick -> viewModel.grantModerator(roomJid, nick) },
-                onRevokeModerator = { nick -> viewModel.revokeModerator(roomJid, nick) },
-                onGrantMembership = { jid -> viewModel.grantMembership(roomJid, jid) },
-                onRevokeMembership = { jid -> viewModel.revokeMembership(roomJid, jid) },
-                onGrantAdmin = { jid -> viewModel.grantAdmin(roomJid, jid) },
-                onRevokeAdmin = { jid -> viewModel.revokeAdmin(roomJid, jid) },
-                onGrantOwnership = { jid -> viewModel.grantOwnership(roomJid, jid) },
-                onRevokeOwnership = { jid -> viewModel.revokeOwnership(roomJid, jid) },
-                onGrantNone = { jid -> viewModel.grantNone(roomJid, jid) },
-                onGrantVoice = { nick -> viewModel.grantVoice(roomJid, nick) },
-                onRevokeVoice = { nick -> viewModel.revokeVoice(roomJid, nick) },
-                onBanUser = { jid, reason -> viewModel.banUser(roomJid, jid, reason) },
-                onUnbanUser = { jid -> viewModel.unbanUser(roomJid, jid) },
-                onKickUser = { nick, reason -> viewModel.kickParticipant(roomJid, nick, reason) },
+                onGrantModerator = { nick -> viewModel.grantModerator(roomJid, nick, adminAccountJid) },
+                onRevokeModerator = { nick -> viewModel.revokeModerator(roomJid, nick, adminAccountJid) },
+                onGrantMembership = { jid -> viewModel.grantMembership(roomJid, jid, adminAccountJid) },
+                onRevokeMembership = { jid -> viewModel.revokeMembership(roomJid, jid, adminAccountJid) },
+                onGrantAdmin = { jid -> viewModel.grantAdmin(roomJid, jid, adminAccountJid) },
+                onRevokeAdmin = { jid -> viewModel.revokeAdmin(roomJid, jid, adminAccountJid) },
+                onGrantOwnership = { jid -> viewModel.grantOwnership(roomJid, jid, adminAccountJid) },
+                onRevokeOwnership = { jid -> viewModel.revokeOwnership(roomJid, jid, adminAccountJid) },
+                onGrantNone = { jid -> viewModel.grantNone(roomJid, jid, adminAccountJid) },
+                onGrantVoice = { nick -> viewModel.grantVoice(roomJid, nick, adminAccountJid) },
+                onRevokeVoice = { nick -> viewModel.revokeVoice(roomJid, nick, adminAccountJid) },
+                onBanUser = { jid, reason -> viewModel.banUser(roomJid, jid, reason, adminAccountJid) },
+                onUnbanUser = { jid -> viewModel.unbanUser(roomJid, jid, adminAccountJid) },
+                onKickUser = { nick, reason -> viewModel.kickParticipant(roomJid, nick, reason, adminAccountJid) },
                 moderationMessages = moderationHistory
             )
         }
@@ -3712,8 +3808,9 @@ fun MultiRoomMainScreen(
                 confirmButton = {
                     val isOwner = topicRoom.myRole == OccupantRole.OWNER || topicRoom.myAffiliation == OccupantAffiliation.OWNER
                     val isAdmin = topicRoom.myRole == OccupantRole.ADMIN || topicRoom.myAffiliation == OccupantAffiliation.ADMIN
+                    val isModerator = topicRoom.myRole == OccupantRole.MODERATOR
                     val allowSubjectChange = roomAdminInfo?.isSubjectModifiable ?: false
-                    val canChange = isOwner || isAdmin || allowSubjectChange
+                    val canChange = isOwner || isAdmin || isModerator || allowSubjectChange
                     if (canChange) {
                         Button(
                             onClick = {
@@ -4380,7 +4477,8 @@ fun OmemoSecurityDialog(
 fun RoomOccupantsCapsBarHost(
     viewModel: XmppViewModel,
     onOccupantClick: (RoomOccupant) -> Unit,
-    onOpenRosterClick: () -> Unit
+    onOpenRosterClick: () -> Unit,
+    onOpenRoomListClick: () -> Unit = {}
 ) {
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     if (!isImeVisible) {
@@ -4388,7 +4486,8 @@ fun RoomOccupantsCapsBarHost(
         RoomOccupantsCapsBar(
             occupants = occupants,
             onOccupantClick = onOccupantClick,
-            onOpenRosterClick = onOpenRosterClick
+            onOpenRosterClick = onOpenRosterClick,
+            onOpenRoomListClick = onOpenRoomListClick
         )
     }
 }
@@ -4397,7 +4496,8 @@ fun RoomOccupantsCapsBarHost(
 fun RoomOccupantsCapsBar(
     occupants: List<RoomOccupant>,
     onOccupantClick: (RoomOccupant) -> Unit,
-    onOpenRosterClick: () -> Unit
+    onOpenRosterClick: () -> Unit,
+    onOpenRoomListClick: () -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val uniqueOccupants = remember(occupants) {
@@ -4545,201 +4645,25 @@ fun RoomOccupantsCapsBar(
                     )
                 }
             }
-        }
-    }
-}
 
-@Composable
-fun MultiRoomTabHeader(
-    rooms: List<XmppRoom>,
-    selectedRoomJid: String?,
-    showOnlySavedRooms: Boolean,
-    onToggleSavedOnly: () -> Unit,
-    onSelectRoom: (String) -> Unit,
-    onAddRoomClick: () -> Unit,
-    selectedRoomAccountJid: String? = null,
-    onSelectRoomWithAccount: ((String, String?) -> Unit)? = null
-) {
-    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    val tabListState = rememberLazyListState()
-    val uniqueRooms = remember(rooms) {
-        rooms.distinctBy { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }
-    }
+            Spacer(modifier = Modifier.width(6.dp))
 
-    val tabKeys = remember(uniqueRooms) {
-        uniqueRooms.map { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }
-    }
-    androidx.compose.runtime.LaunchedEffect(selectedRoomJid, selectedRoomAccountJid, tabKeys) {
-        val index = uniqueRooms.indexOfFirst {
-            it.jid.equals(selectedRoomJid, ignoreCase = true) &&
-                (selectedRoomAccountJid.isNullOrBlank() || it.accountJid.isBlank() || it.accountJid.equals(selectedRoomAccountJid, ignoreCase = true))
-        }.let { exact ->
-            if (exact >= 0) exact else uniqueRooms.indexOfFirst { it.jid.equals(selectedRoomJid, ignoreCase = true) }
-        }
-        if (index >= 0) {
-            tabListState.animateScrollToItem(index)
-        }
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 0.dp, horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Saved / Bookmarked filter toggle (44.dp compact touch target)
+            // Room list icon button (keeps quick access to room list without the room name slider)
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onToggleSavedOnly)
-                    .testTag("btn_filter_saved_rooms"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (showOnlySavedRooms) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    contentDescription = strings.filterSavedRoomsDesc,
-                    tint = if (showOnlySavedRooms) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            if (uniqueRooms.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        text = strings.loadingRoomListHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyRow(
-                    state = tabListState,
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    items(uniqueRooms, key = { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }) { room ->
-                        val isSelected = room.jid.equals(selectedRoomJid, ignoreCase = true) &&
-                            (selectedRoomAccountJid.isNullOrBlank() || room.accountJid.isBlank() || room.accountJid.equals(selectedRoomAccountJid, ignoreCase = true))
-                        val tabColor = try {
-                            Color(android.graphics.Color.parseColor(room.colorHex))
-                        } catch (e: Exception) {
-                            MaterialTheme.colorScheme.primary
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    if (onSelectRoomWithAccount != null) {
-                                        onSelectRoomWithAccount(room.jid, room.accountJid.ifBlank { null })
-                                    } else {
-                                        onSelectRoom(room.jid)
-                                    }
-                                }
-                                .testTag("tab_room_${room.jid}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) tabColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    width = if (isSelected) 1.2.dp else 0.5.dp,
-                                    color = if (isSelected) tabColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // Channel dot
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(tabColor)
-                                    )
-
-                                    Spacer(modifier = Modifier.width(4.dp))
-
-                                    Text(
-                                        text = room.name,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 11.sp,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 120.dp)
-                                    )
-
-                                    if (room.isBookmarked) {
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.Bookmark,
-                                            contentDescription = strings.savedDesc,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(10.dp)
-                                        )
-                                    }
-
-                                    if (room.unreadCount > 0) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        M3Badge(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
-                                        ) {
-                                            Text(
-                                                text = if (room.unreadCount > 99) "99+" else "${room.unreadCount}",
-                                                fontSize = 8.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-
-            // Quick add room button (44.dp compact touch target, 28.dp visual circle)
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onAddRoomClick)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .clickable(onClick = onOpenRoomListClick)
                     .testTag("btn_quick_add_room"),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Forum,
-                        contentDescription = strings.currentRoomListDesc,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.Forum,
+                    contentDescription = strings.currentRoomListDesc,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
     }
@@ -4756,8 +4680,10 @@ fun ChatInputBar(
     onAttachClick: (() -> Unit)? = null,
     onCallClick: (String) -> Unit,
     whisperTarget: RoomOccupant?,
+    senderNickname: String = "",
     replyingToMessage: XmppMessage? = null,
     inputFocusTrigger: Int = 0,
+    focusResetKey: Any? = null,
     onCancelReply: () -> Unit = {},
     onSendVoice: ((java.io.File, Int) -> Unit)? = null,
     translationPreferences: com.ndregil.inchat.data.model.TranslationPreferences = com.ndregil.inchat.data.model.TranslationPreferences(),
@@ -4778,21 +4704,38 @@ fun ChatInputBar(
     var currentAmpRatio by remember { mutableFloatStateOf(0f) }
 
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    var allowInputFocus by remember { mutableStateOf(false) }
+    var pendingTapFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(focusResetKey) {
+        allowInputFocus = false
+        pendingTapFocus = false
+        showEmojiKeyboard = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(pendingTapFocus) {
+        if (pendingTapFocus) {
+            allowInputFocus = true
+            kotlinx.coroutines.yield()
+            focusRequester.requestFocus()
+            keyboardController?.show()
+            pendingTapFocus = false
+        }
+    }
 
     LaunchedEffect(replyingToMessage) {
         if (replyingToMessage != null) {
             showEmojiKeyboard = false
-            focusRequester.requestFocus()
-            keyboardController?.show()
         }
     }
 
     LaunchedEffect(inputFocusTrigger) {
         if (inputFocusTrigger > 0) {
             showEmojiKeyboard = false
-            focusRequester.requestFocus()
-            keyboardController?.show()
         }
     }
 
@@ -5268,8 +5211,8 @@ fun ChatInputBar(
                     val capsuleInteractionSource = remember { MutableInteractionSource() }
                     val focusInputField = {
                         showEmojiKeyboard = false
-                        focusRequester.requestFocus()
-                        keyboardController?.show()
+                        allowInputFocus = true
+                        pendingTapFocus = true
                     }
                     // Optimized Form Box Capsule
                     Surface(
@@ -5299,6 +5242,8 @@ fun ChatInputBar(
                             IconButton(
                                 onClick = {
                                     if (!showEmojiKeyboard) {
+                                        allowInputFocus = false
+                                        focusManager.clearFocus(force = true)
                                         keyboardController?.hide()
                                     }
                                     showEmojiKeyboard = !showEmojiKeyboard
@@ -5308,7 +5253,7 @@ fun ChatInputBar(
                                     .testTag("btn_toggle_emoji")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.SentimentSatisfied,
+                                    imageVector = Icons.Default.EmojiEmotions,
                                     contentDescription = stringResource(R.string.cd_emoji),
                                     tint = if (showEmojiKeyboard) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(22.dp)
@@ -5320,13 +5265,29 @@ fun ChatInputBar(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(
+                                                requireUnconsumed = false,
+                                                pass = PointerEventPass.Initial
+                                            )
+                                            showEmojiKeyboard = false
+                                            allowInputFocus = true
+                                        }
+                                    },
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 if (inputText.isEmpty()) {
                                     Text(
-                                        text = if (whisperTarget != null) "${strings.whisperTargetTo} @${whisperTarget.nickname}..." else strings.writeMessagePlaceholder,
+                                        text = when {
+                                            whisperTarget != null -> "${strings.whisperTargetTo} @${whisperTarget.nickname}..."
+                                            senderNickname.isNotBlank() -> String.format(strings.sendFromNicknameFormat, senderNickname)
+                                            else -> strings.writeMessagePlaceholder
+                                        },
                                         fontSize = inputFontSizeSp.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         color = if (whisperTarget != null) {
                                             if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
                                                 Color(0xFFC084FC)
@@ -5349,6 +5310,7 @@ fun ChatInputBar(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .focusProperties { canFocus = allowInputFocus }
                                         .focusRequester(focusRequester)
                                         .testTag("chat_input_field"),
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(

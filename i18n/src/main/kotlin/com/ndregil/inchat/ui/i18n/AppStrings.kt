@@ -1204,6 +1204,11 @@ interface AppStrings {
     val emptyAccountSectionLabel: String get() = "No items for this account"
     val expandSectionDesc: String get() = "Expand account section"
     val collapseSectionDesc: String get() = "Collapse account section"
+    val postAsAccountPrefix: String get() = "Post as:"
+    val statusTargetAccountLabel: String get() = "Apply to:"
+    val allAccountsOption: String get() = "All Accounts"
+    val postAuthorAccountLabel: String get() = "Author account:"
+    val sendFromNicknameFormat: String get() = "Send from %1\$s..."
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

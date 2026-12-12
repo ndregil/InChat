@@ -25,6 +25,7 @@ import com.ndregil.inchat.data.model.XmppMessage
 import com.ndregil.inchat.data.model.MucAffiliate
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.OccupantAffiliation
+import com.ndregil.inchat.data.model.RoomServerConfig
 import org.jivesoftware.smackx.muc.RoomInfo
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -68,6 +69,11 @@ fun RoomConfigurationDialog(
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
     isNicknameOnly: Boolean = false,
+    initialServerConfig: RoomServerConfig? = null,
+    fallbackRoomName: String = "",
+    fallbackSubject: String = "",
+    fallbackPassword: String = "",
+    fallbackMyNickname: String = "",
     onSaveConfig: (
         roomName: String?,
         description: String?,
@@ -132,6 +138,11 @@ fun RoomConfigurationDialog(
             text = {
                 RoomConfigurationContent(
                     initialInfo = initialInfo,
+                    initialServerConfig = initialServerConfig,
+                    fallbackRoomName = fallbackRoomName,
+                    fallbackSubject = fallbackSubject,
+                    fallbackPassword = fallbackPassword,
+                    fallbackMyNickname = fallbackMyNickname,
                     initialNotificationMode = initialNotificationMode,
                     isLoading = isLoading,
                     isPersonalOnly = isPersonalOnly,
@@ -187,9 +198,10 @@ fun RoomConfigurationDialog(
                                     }
                                 },
                                 title = {
+                                    val isOwnerHeader = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
                                     Column {
                                         Text(
-                                            text = if (isPersonalOnly) strings.changeNicknameNotifTitle else if (activeTab == 0) strings.mucConfigTitle else strings.adminModerationTitle,
+                                            text = if (isPersonalOnly) strings.changeNicknameNotifTitle else if (activeTab == 0) (if (isOwnerHeader) strings.mucConfigTitle else strings.roomSubjectHeader) else strings.adminModerationTitle,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
@@ -256,6 +268,11 @@ fun RoomConfigurationDialog(
                         if (isPersonalOnly || activeTab == 0) {
                             RoomConfigurationContent(
                                 initialInfo = initialInfo,
+                                initialServerConfig = initialServerConfig,
+                                fallbackRoomName = fallbackRoomName,
+                                fallbackSubject = fallbackSubject,
+                                fallbackPassword = fallbackPassword,
+                                fallbackMyNickname = fallbackMyNickname,
                                 initialNotificationMode = initialNotificationMode,
                                 isLoading = isLoading,
                                 isPersonalOnly = isPersonalOnly,
@@ -269,8 +286,8 @@ fun RoomConfigurationDialog(
                                 roomAvatar = roomAvatar
                             )
                         } else {
-                            val hasModerationAccess = myRole == OccupantRole.OWNER || myRole == OccupantRole.ADMIN ||
-                                    myAffiliation == OccupantAffiliation.OWNER || myAffiliation == OccupantAffiliation.ADMIN
+                            val isOwner = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
+                            val hasModerationAccess = isOwner || myRole == OccupantRole.ADMIN || myAffiliation == OccupantAffiliation.ADMIN
                             if (hasModerationAccess) {
                                 ModerationTabContent(
                                     owners = ownersList,
@@ -278,6 +295,7 @@ fun RoomConfigurationDialog(
                                     members = membersList,
                                     outcasts = outcastsList,
                                     isLoading = isLoadingAffiliations,
+                                    isOwner = isOwner,
                                     isOwnerOrAdmin = hasModerationAccess,
                                     onGrantOwnership = onGrantOwnership,
                                     onGrantAdmin = onGrantAdmin,
@@ -331,25 +349,73 @@ fun RoomConfigurationContent(
     onUpdateTopic: (String) -> Unit = {},
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
-    isNicknameOnly: Boolean = false
+    isNicknameOnly: Boolean = false,
+    initialServerConfig: RoomServerConfig? = null,
+    fallbackRoomName: String = "",
+    fallbackSubject: String = "",
+    fallbackPassword: String = "",
+    fallbackMyNickname: String = ""
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val isOwner = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
     
-    var roomName by remember(initialInfo) { mutableStateOf(initialInfo?.name ?: "") }
-    var description by remember(initialInfo) { mutableStateOf(initialInfo?.description ?: "") }
-    var subject by remember(initialInfo) { mutableStateOf(initialInfo?.subject ?: initialInfo?.description ?: "") }
-    var isPersistent by remember(initialInfo) { mutableStateOf(initialInfo?.isPersistent ?: true) }
-    var isPublic by remember(initialInfo) { mutableStateOf(!(initialInfo?.isPasswordProtected ?: false)) }
-    var isMembersOnly by remember(initialInfo) { mutableStateOf(initialInfo?.isMembersOnly ?: false) }
-    var isModerated by remember(initialInfo) { mutableStateOf(initialInfo?.isModerated ?: false) }
-    var allowSubjectChange by remember(initialInfo) { mutableStateOf(true) }
+    var roomName by remember(initialServerConfig, initialInfo, fallbackRoomName) {
+        mutableStateOf(
+            initialServerConfig?.roomName?.ifBlank { null }
+                ?: initialInfo?.name?.ifBlank { null }
+                ?: fallbackRoomName
+        )
+    }
+    var description by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(
+            initialServerConfig?.description
+                ?: initialInfo?.description
+                ?: ""
+        )
+    }
+    var subject by remember(initialServerConfig, initialInfo, fallbackSubject) {
+        mutableStateOf(
+            initialServerConfig?.subject?.ifBlank { null }
+                ?: initialInfo?.subject?.ifBlank { null }
+                ?: fallbackSubject
+        )
+    }
+    var isPersistent by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(initialServerConfig?.isPersistent ?: initialInfo?.isPersistent ?: true)
+    }
+    var isPublic by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(initialServerConfig?.isPublic ?: true)
+    }
+    var isMembersOnly by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(initialServerConfig?.isMembersOnly ?: initialInfo?.isMembersOnly ?: false)
+    }
+    var isModerated by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(initialServerConfig?.isModerated ?: initialInfo?.isModerated ?: false)
+    }
+    var allowSubjectChange by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(
+            initialServerConfig?.allowSubjectChange
+                ?: initialInfo?.isSubjectModifiable
+                ?: true
+        )
+    }
     
     val canChangeSubject by remember(isOwner, myRole, myAffiliation, allowSubjectChange) {
-        derivedStateOf { isOwner || myRole == OccupantRole.ADMIN || myAffiliation == OccupantAffiliation.ADMIN || allowSubjectChange }
+        derivedStateOf {
+            isOwner ||
+                myRole == OccupantRole.ADMIN ||
+                myAffiliation == OccupantAffiliation.ADMIN ||
+                myRole == OccupantRole.MODERATOR ||
+                allowSubjectChange
+        }
     }
 
-    var password by remember(initialInfo) { mutableStateOf("") }
+    var password by remember(initialServerConfig, initialInfo, fallbackPassword) {
+        mutableStateOf(
+            initialServerConfig?.password?.ifBlank { null }
+                ?: fallbackPassword
+        )
+    }
     var showPassword by remember { mutableStateOf(false) }
     var notificationMode by remember(initialNotificationMode) { mutableIntStateOf(initialNotificationMode) }
     var myNickname by remember { mutableStateOf("") }
@@ -361,10 +427,18 @@ fun RoomConfigurationContent(
     }
 
     // New MUC Server configuration fields
-    var maxUsers by remember(initialInfo) { mutableStateOf("0") }
-    var enableLogging by remember(initialInfo) { mutableStateOf(true) }
-    var allowInvites by remember(initialInfo) { mutableStateOf(true) }
-    var whois by remember(initialInfo) { mutableStateOf("anyone") }
+    var maxUsers by remember(initialServerConfig, initialInfo) {
+        mutableStateOf((initialServerConfig?.maxUsers ?: 0).toString())
+    }
+    var enableLogging by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(initialServerConfig?.enableLogging ?: true)
+    }
+    var allowInvites by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(initialServerConfig?.allowInvites ?: true)
+    }
+    var whois by remember(initialServerConfig, initialInfo) {
+        mutableStateOf(initialServerConfig?.whois?.ifBlank { null } ?: "anyone")
+    }
     var maxUsersExpanded by remember { mutableStateOf(false) }
 
     val maxUsersOptions = listOf(
@@ -385,6 +459,9 @@ fun RoomConfigurationContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (isLoading && !isNicknameOnly) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         // Section: Personal Identity (Nickname)
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -419,7 +496,7 @@ fun RoomConfigurationContent(
                         value = myNickname,
                         onValueChange = { myNickname = it },
                         label = { Text(strings.changeNicknameTitle) },
-                        placeholder = { Text(strings.newNicknamePlaceholder) },
+                        placeholder = { Text(fallbackMyNickname.ifBlank { strings.newNicknamePlaceholder }) },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -662,6 +739,7 @@ fun RoomConfigurationContent(
             }
 
 
+            if (isOwner) {
                 // Section 3: Server MUC Rules - Batas Jumlah Peserta & Visibilitas
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -698,7 +776,12 @@ fun RoomConfigurationContent(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
-                                    val currentLabel = maxUsersOptions.find { it.first == maxUsers }?.second ?: strings.unlimitedServerDefault
+                                    val currentLabel = maxUsersOptions.find { it.first == maxUsers }?.second
+                                        ?: if ((maxUsers.toIntOrNull() ?: 0) > 0) {
+                                            "${strings.maxParticipantsPrefix} $maxUsers ${strings.participantsUnit}"
+                                        } else {
+                                            strings.unlimitedServerDefault
+                                        }
                                     Text(currentLabel, modifier = Modifier.weight(1f))
                                     Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                                 }
@@ -963,6 +1046,7 @@ fun RoomConfigurationContent(
                         Text(strings.saveMucConfigBtn, fontWeight = FontWeight.Bold)
                     }
                 }
+            }
 
             if (!isOwner) {
                 // Non-Owner Banner
@@ -1085,6 +1169,7 @@ fun ModerationTabContent(
     members: List<MucAffiliate>,
     outcasts: List<MucAffiliate>,
     isLoading: Boolean = false,
+    isOwner: Boolean = true,
     isOwnerOrAdmin: Boolean = true,
     onGrantOwnership: (String) -> Unit,
     onGrantAdmin: (String) -> Unit,
@@ -1095,11 +1180,20 @@ fun ModerationTabContent(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var jidInput by remember { mutableStateOf("") }
     var banReasonInput by remember { mutableStateOf("") }
-    var selectedTypeIndex by remember { mutableIntStateOf(2) }
+    var selectedTypeKey by remember(isOwner) { mutableStateOf("member") }
     var outcastTargetIsServer by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
-    val affiliationTypes = listOf(strings.roleOwner, strings.roleAdmin, strings.roleMember, strings.banOutcastChip)
-    val isOutcastSelected = selectedTypeIndex == 3
+    val affiliationOptions = remember(isOwner, strings) {
+        buildList {
+            if (isOwner) {
+                add("owner" to strings.roleOwner)
+                add("admin" to strings.roleAdmin)
+            }
+            add("member" to strings.roleMember)
+            add("outcast" to strings.banOutcastChip)
+        }
+    }
+    val isOutcastSelected = selectedTypeKey == "outcast"
 
     Column(
         modifier = Modifier
@@ -1208,18 +1302,18 @@ fun ModerationTabContent(
                                 .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text(affiliationTypes.getOrElse(selectedTypeIndex) { strings.roleMember })
+                            Text(affiliationOptions.find { it.first == selectedTypeKey }?.second ?: strings.roleMember)
                             Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                         }
                         DropdownMenu(
                             expanded = expanded,
                             onDismissRequest = { expanded = false }
                         ) {
-                            affiliationTypes.forEachIndexed { idx, type ->
+                            affiliationOptions.forEach { (key, label) ->
                                 DropdownMenuItem(
-                                    text = { Text(type) },
+                                    text = { Text(label) },
                                     onClick = {
-                                        selectedTypeIndex = idx
+                                        selectedTypeKey = key
                                         validationError = null
                                         expanded = false
                                     }
@@ -1253,10 +1347,10 @@ fun ModerationTabContent(
                                     return@Button
                                 }
                                 val targetUser = rawTrim.substringBefore("/")
-                                when (selectedTypeIndex) {
-                                    0 -> onGrantOwnership(targetUser)
-                                    1 -> onGrantAdmin(targetUser)
-                                    2 -> onGrantMembership(targetUser)
+                                when (selectedTypeKey) {
+                                    "owner" -> onGrantOwnership(targetUser)
+                                    "admin" -> onGrantAdmin(targetUser)
+                                    "member" -> onGrantMembership(targetUser)
                                 }
                             }
                             jidInput = ""
@@ -1297,10 +1391,10 @@ fun ModerationTabContent(
         }
 
         // Section: List Affiliates
-        AffiliationListSection(title = strings.ownersPlural, list = owners, onRemove = onRevokeAffiliation)
-        AffiliationListSection(title = strings.adminsPlural, list = admins, onRemove = onRevokeAffiliation)
-        AffiliationListSection(title = strings.membersPlural, list = members, onRemove = onRevokeAffiliation)
-        AffiliationListSection(title = strings.outcastsBannedPlural, list = outcasts, onRemove = onRevokeAffiliation)
+        AffiliationListSection(title = strings.ownersPlural, list = owners, canRemove = isOwner, onRemove = onRevokeAffiliation)
+        AffiliationListSection(title = strings.adminsPlural, list = admins, canRemove = isOwner, onRemove = onRevokeAffiliation)
+        AffiliationListSection(title = strings.membersPlural, list = members, canRemove = isOwnerOrAdmin, onRemove = onRevokeAffiliation)
+        AffiliationListSection(title = strings.outcastsBannedPlural, list = outcasts, canRemove = isOwnerOrAdmin, onRemove = onRevokeAffiliation)
         
         Spacer(modifier = Modifier.height(8.dp))
     }
@@ -1310,6 +1404,7 @@ fun ModerationTabContent(
 fun AffiliationListSection(
     title: String,
     list: List<MucAffiliate>,
+    canRemove: Boolean = true,
     onRemove: (String) -> Unit
 ) {
     if (list.isNotEmpty()) {
@@ -1321,7 +1416,7 @@ fun AffiliationListSection(
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
             list.forEach { affiliate ->
-                AffiliateItem(affiliate = affiliate, onRemove = { onRemove(affiliate.jid) })
+                AffiliateItem(affiliate = affiliate, canRemove = canRemove, onRemove = { onRemove(affiliate.jid) })
             }
         }
     }
@@ -1330,6 +1425,7 @@ fun AffiliationListSection(
 @Composable
 fun AffiliateItem(
     affiliate: MucAffiliate,
+    canRemove: Boolean = true,
     onRemove: () -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -1398,16 +1494,18 @@ fun AffiliateItem(
                 }
             }
 
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = strings.delete,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(20.dp)
-                )
+            if (canRemove) {
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = strings.delete,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }

@@ -413,13 +413,14 @@ fun <T> LazyListScope.jidAccordionSections(
     unreadCountForGroup: (JidAccordionGroup<T>) -> Int = { 0 },
     subtitleForGroup: (JidAccordionGroup<T>) -> String? = { null },
     forceExpandMatching: Boolean = false,
+    defaultExpanded: Boolean = false,
     emptySectionText: String,
     itemKey: (JidAccordionGroup<T>, T) -> Any,
     itemContent: @Composable LazyItemScope.(T) -> Unit
 ) {
     groups.forEachIndexed { groupIndex, group ->
         val isExpanded = expandedKeys[group.accountKey]
-            ?: if (forceExpandMatching) true else group.items.isNotEmpty()
+            ?: if (forceExpandMatching) true else defaultExpanded
         val borderColorKey = group.accountKey
 
         item(key = "${sectionTagPrefix}_acc_header_$borderColorKey") {

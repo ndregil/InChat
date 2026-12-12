@@ -148,10 +148,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.ContactStoryGroup
 import com.ndregil.inchat.data.model.StoryMediaType
 import com.ndregil.inchat.data.model.ThemePreferences
 import com.ndregil.inchat.data.model.UserStory
+import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.data.network.Xep0055SearchState
 import com.ndregil.inchat.data.network.Xep0055UserResult
 import com.ndregil.inchat.ui.XmppViewModel
@@ -198,6 +200,8 @@ fun FeedScreen(
     val stories by viewModel.stories.collectAsStateWithLifecycle()
     val rosterContacts by viewModel.rosterContacts.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
+    val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
+    val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
     val myAvatar by viewModel.myAvatar.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingFeed.collectAsStateWithLifecycle()
     val isPublishing by viewModel.isPublishingFeed.collectAsStateWithLifecycle()
@@ -217,11 +221,70 @@ fun FeedScreen(
 
     val openReportCount = remember(jelajahReports) { jelajahReports.count { it.status == "OPEN" } }
     val bannedJidSet = remember(jelajahBannedUsers) { jelajahBannedUsers.map { it.jid.lowercase() }.toSet() }
-    val isBannedFromJelajah = currentUserJelajahBan != null && !googleAdminState.isAdmin
 
     val myJid = currentAccount.jid.trim().substringBefore("/").lowercase()
     val myNick = currentAccount.nickname.ifBlank {
         currentAccount.username.ifBlank { myJid.substringBefore("@").ifBlank { "Saya" } }
+    }
+    val ownJids = remember(savedAccounts, myJid) {
+        buildSet {
+            if (myJid.isNotBlank()) add(myJid)
+            savedAccounts.forEach { acc ->
+                val clean = acc.jid.trim().substringBefore("/").lowercase()
+                if (clean.isNotBlank()) add(clean)
+            }
+        }
+    }
+    val defaultFeedAccountJid = remember(myJid, savedAccounts) {
+        myJid.takeIf { it.isNotBlank() }
+            ?: savedAccounts.firstOrNull()?.jid?.trim()?.substringBefore("/")?.lowercase()
+    }
+    var selectedFeedAccountJid by rememberSaveable(defaultFeedAccountJid) {
+        mutableStateOf(defaultFeedAccountJid)
+    }
+    LaunchedEffect(savedAccounts, myJid) {
+        if (savedAccounts.size <= 1) {
+            selectedFeedAccountJid = myJid.takeIf { it.isNotBlank() }
+        } else if (selectedFeedAccountJid.isNullOrBlank() || savedAccounts.none {
+                it.jid.trim().substringBefore("/").equals(selectedFeedAccountJid, ignoreCase = true)
+            }
+        ) {
+            selectedFeedAccountJid = defaultFeedAccountJid
+        }
+    }
+    val activePostingAccount = remember(selectedFeedAccountJid, savedAccounts, currentAccount) {
+        selectedFeedAccountJid?.let { tj ->
+            savedAccounts.find { it.jid.trim().substringBefore("/").equals(tj, ignoreCase = true) }
+        } ?: currentAccount
+    }
+    val activePostingNick = activePostingAccount.nickname.ifBlank {
+        activePostingAccount.username.ifBlank {
+            activePostingAccount.jid.substringBefore("@").ifBlank { myNick }
+        }
+    }
+    val activePostingAvatar = remember(selectedFeedAccountJid, myAvatar, savedAccounts) {
+        val tj = selectedFeedAccountJid
+        if (!tj.isNullOrBlank() && savedAccounts.size > 1) {
+            viewModel.getAccountAvatar(tj) ?: myAvatar
+        } else {
+            myAvatar
+        }
+    }
+    val isBannedFromJelajah = remember(savedAccounts, bannedJidSet, currentUserJelajahBan, googleAdminState.isAdmin) {
+        if (googleAdminState.isAdmin) false
+        else if (savedAccounts.size > 1) {
+            savedAccounts.all { bannedJidSet.contains(it.jid.trim().substringBefore("/").lowercase()) }
+        } else {
+            currentUserJelajahBan != null
+        }
+    }
+    val isSelectedAccountBannedFromJelajah = remember(selectedFeedAccountJid, bannedJidSet, currentUserJelajahBan, googleAdminState.isAdmin) {
+        if (googleAdminState.isAdmin) false
+        else {
+            val clean = selectedFeedAccountJid.orEmpty().trim().substringBefore("/").lowercase()
+            if (clean.isNotBlank()) bannedJidSet.contains(clean) || (currentUserJelajahBan?.jid?.equals(clean, ignoreCase = true) == true)
+            else currentUserJelajahBan != null
+        }
     }
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Beranda, 1 = Jelajah, 2 = Temukan
@@ -471,13 +534,21 @@ fun FeedScreen(
         }
     }
 
-    val myStories = remember(stories, myJid) {
-        stories.filter { it.isMine || (myJid.isNotBlank() && it.senderJid.trim().substringBefore("/").equals(myJid, ignoreCase = true)) }
+    val myStories = remember(stories, ownJids) {
+        stories.filter {
+            val clean = it.senderJid.trim().substringBefore("/").lowercase()
+            it.isMine || ownJids.contains(clean)
+        }
+            .sortedByDescending { it.isMine }
+            .distinctBy { it.id }
             .sortedByDescending { it.timestamp }
     }
 
-    val contactStoryGroups = remember(stories, rosterContacts, myJid) {
-        stories.filter { !it.isMine && !(myJid.isNotBlank() && it.senderJid.trim().substringBefore("/").equals(myJid, ignoreCase = true)) }
+    val contactStoryGroups = remember(stories, rosterContacts, ownJids) {
+        stories.filter {
+            val clean = it.senderJid.trim().substringBefore("/").lowercase()
+            !it.isMine && !ownJids.contains(clean)
+        }
             .groupBy { it.senderJid.trim().substringBefore("/").lowercase() }
             .map { (jid, list) ->
                 val contact = rosterContacts.find { it.jid.trim().substringBefore("/").equals(jid, ignoreCase = true) }
@@ -956,8 +1027,8 @@ fun FeedScreen(
                 if (!(selectedTab == 1 && isBannedFromJelajah)) {
                     item(key = "quick_composer") {
                         FeedQuickComposerCard(
-                            myAvatar = myAvatar,
-                            myName = myNick,
+                            myAvatar = activePostingAvatar,
+                            myName = activePostingNick,
                             placeholder = if (selectedTab == 0) {
                                 strings.feedQuickHomePlaceholder
                             } else {
@@ -1080,8 +1151,9 @@ fun FeedScreen(
                         val authorClean = post.authorJid.trim().substringBefore("/").lowercase()
                         val isJelajahPost = post.source == FeedSource.PUBSUB
                         val storyRef = post.storyRef
+                        val isOwnPost = ownJids.contains(authorClean) || (storyRef?.isMine == true)
                         val canOwnerDelete = when {
-                            storyRef != null && storyRef.isMine -> true
+                            storyRef != null && isOwnPost -> true
                             isJelajahPost && googleAdminState.uid != null && post.authorUid == googleAdminState.uid -> true
                             else -> false
                         }
@@ -1089,10 +1161,11 @@ fun FeedScreen(
                         FeedPostCard(
                             post = post,
                             myJid = myJid,
+                            ownJids = ownJids,
                             showCommentButton = true,
                             isJelajahAdmin = isJelajahPost && googleAdminState.isAdmin,
                             isAuthorBanned = isAuthorBanned,
-                            onLikeClick = { viewModel.toggleLikePost(post) },
+                            onLikeClick = { viewModel.toggleLikePost(post, selectedFeedAccountJid) },
                             onCommentClick = {
                                 if (activeCommentPostId != post.id) {
                                     newCommentText = ""
@@ -1106,7 +1179,7 @@ fun FeedScreen(
                             onFollowClick = { viewModel.toggleFollowAuthor(post.authorJid) },
                             onSendMessageClick = { onStartDirectChat(post.authorJid, post.authorName) },
                             onDeleteStoryClick = when {
-                                storyRef != null && storyRef.isMine -> {
+                                storyRef != null && isOwnPost -> {
                                     { viewModel.deleteStory(post.id) }
                                 }
                                 canOwnerDelete && !googleAdminState.isAdmin -> {
@@ -1130,8 +1203,7 @@ fun FeedScreen(
                                 val postMediaUrl = post.mediaUrl
                                 when {
                                     storyRef != null -> {
-                                        val isMine = storyRef.isMine ||
-                                            (myJid.isNotBlank() && post.authorJid.equals(myJid, ignoreCase = true))
+                                        val isMine = storyRef.isMine || ownJids.contains(authorClean)
                                         viewingStoryGroupTarget = post.authorJid to isMine
                                     }
                                     post.mediaType == FeedMediaType.VIDEO && !postMediaUrl.isNullOrBlank() -> {
@@ -1158,7 +1230,11 @@ fun FeedScreen(
         FeedCommentsFullScreenView(
             post = activeCommentPost,
             targetCommentId = targetScrollCommentId,
-            myNickname = myNick,
+            myNickname = activePostingNick,
+            savedAccounts = savedAccounts,
+            selectedAccountJid = selectedFeedAccountJid,
+            onSelectAccountJid = { selectedFeedAccountJid = it },
+            accountConnectionStatuses = accountConnectionStatuses,
             commentText = newCommentText,
             onCommentTextChange = { if (it.length <= 1000) newCommentText = it },
             pendingAttachment = pendingCommentAttachment,
@@ -1166,10 +1242,10 @@ fun FeedScreen(
             replyingToComment = replyingToComment,
             onReplyToComment = { target -> replyingToComment = target },
             onCancelReply = { replyingToComment = null },
-            onLikeComment = { comment -> viewModel.toggleLikeComment(activeCommentPost, comment) },
+            onLikeComment = { comment -> viewModel.toggleLikeComment(activeCommentPost, comment, selectedFeedAccountJid) },
             isJelajahAdmin = isJelajahComments && googleAdminState.isAdmin,
             isJelajahPost = isJelajahComments,
-            isJelajahBanned = isJelajahComments && isBannedFromJelajah,
+            isJelajahBanned = isJelajahComments && isSelectedAccountBannedFromJelajah,
             onAdminDeleteComment = { comment ->
                 adminDeleteConfirmComment = activeCommentPost.id to comment.id
             },
@@ -1184,8 +1260,8 @@ fun FeedScreen(
             },
             avatarForJid = { authorJid ->
                 val clean = authorJid.trim().substringBefore("/").lowercase()
-                if (myJid.isNotBlank() && clean.equals(myJid, ignoreCase = true)) {
-                    myAvatar
+                if (ownJids.contains(clean)) {
+                    viewModel.getAccountAvatar(clean) ?: myAvatar
                 } else {
                     rosterContacts.find {
                         it.jid.trim().substringBefore("/").equals(clean, ignoreCase = true)
@@ -1232,7 +1308,8 @@ fun FeedScreen(
                         replyToAuthorName = replyTarget?.authorName,
                         replyTargetJid = replyTarget?.authorJid,
                         replyTargetMessageId = replyTarget?.id,
-                        replyToTargetNick = targetNick
+                        replyToTargetNick = targetNick,
+                        accountJid = selectedFeedAccountJid
                     )
                     newCommentText = ""
                     pendingCommentAttachment = null
@@ -1243,10 +1320,10 @@ fun FeedScreen(
             onPostMediaClick = {
                 val commentPostStoryRef = activeCommentPost.storyRef
                 val commentPostMediaUrl = activeCommentPost.mediaUrl
+                val commentAuthorClean = activeCommentPost.authorJid.trim().substringBefore("/").lowercase()
                 when {
                     commentPostStoryRef != null -> {
-                        val isMine = commentPostStoryRef.isMine ||
-                            (myJid.isNotBlank() && activeCommentPost.authorJid.equals(myJid, ignoreCase = true))
+                        val isMine = commentPostStoryRef.isMine || ownJids.contains(commentAuthorClean)
                         viewingStoryGroupTarget = activeCommentPost.authorJid to isMine
                     }
                     activeCommentPost.mediaType == FeedMediaType.VIDEO && !commentPostMediaUrl.isNullOrBlank() -> {
@@ -1329,6 +1406,16 @@ fun FeedScreen(
                         ) {
                             Icon(Icons.Default.Close, contentDescription = strings.close)
                         }
+                    }
+
+                    if (savedAccounts.size > 1) {
+                        FeedAccountSelectorRow(
+                            savedAccounts = savedAccounts,
+                            selectedAccountJid = selectedFeedAccountJid,
+                            onSelectAccountJid = { selectedFeedAccountJid = it },
+                            accountConnectionStatuses = accountConnectionStatuses,
+                            testTagPrefix = "feed_dialog_account"
+                        )
                     }
 
                     OutlinedTextField(
@@ -1511,7 +1598,8 @@ fun FeedScreen(
                                             mediaUri = attUri,
                                             backgroundColorHex = bgHex,
                                             targetTab = selectedTab,
-                                            alsoShareToOther = alsoShareToOtherTab
+                                            alsoShareToOther = alsoShareToOtherTab,
+                                            accountJid = selectedFeedAccountJid
                                         )
                                         newPostText = ""
                                         selectedAttachment = null
@@ -1519,7 +1607,9 @@ fun FeedScreen(
                                         showCreateDialog = false
                                     }
                                 },
-                                enabled = !isPublishing && (newPostText.isNotBlank() || selectedAttachment != null),
+                                enabled = !isPublishing &&
+                                    (newPostText.isNotBlank() || selectedAttachment != null) &&
+                                    !(selectedTab == 1 && isSelectedAccountBannedFromJelajah),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("btn_publish_post")
@@ -2058,6 +2148,7 @@ private fun FeedPendingAttachmentPreview(
 fun FeedPostCard(
     post: FeedPost,
     myJid: String,
+    ownJids: Set<String> = emptySet(),
     showCommentButton: Boolean = true,
     isJelajahAdmin: Boolean = false,
     isAuthorBanned: Boolean = false,
@@ -2076,7 +2167,8 @@ fun FeedPostCard(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val cleanMyJid = myJid.trim().substringBefore("/").lowercase()
     val authorBare = post.authorJid.trim().substringBefore("/").lowercase()
-    val isMyPost = cleanMyJid.isNotBlank() && authorBare.equals(cleanMyJid, ignoreCase = true)
+    val isMyPost = (cleanMyJid.isNotBlank() && authorBare.equals(cleanMyJid, ignoreCase = true)) ||
+        ownJids.contains(authorBare)
     val canFollowAuthor = !isMyPost &&
         authorBare.contains("@") &&
         !authorBare.equals(com.ndregil.inchat.data.repository.XmppRepository.JELAJAH_MUC_JID, ignoreCase = true)
@@ -2157,10 +2249,17 @@ fun FeedPostCard(
                                 )
                             }
                         }
+                        val timestampStr = sdf.format(Date(post.timestamp))
                         Text(
-                            text = sdf.format(Date(post.timestamp)),
+                            text = if (isMyPost && ownJids.size > 1 && authorBare.isNotBlank()) {
+                                "$authorBare • $timestampStr"
+                            } else {
+                                timestampStr
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -2579,10 +2678,75 @@ private fun FeedAvatarCircle(
 }
 
 @Composable
+private fun FeedAccountSelectorRow(
+    savedAccounts: List<XmppAccount>,
+    selectedAccountJid: String?,
+    onSelectAccountJid: (String) -> Unit,
+    accountConnectionStatuses: Map<String, ConnectionStatus>,
+    testTagPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    if (savedAccounts.size <= 1) return
+
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_row"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item(key = "${testTagPrefix}_label") {
+            Text(
+                text = strings.postAsAccountPrefix,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 2.dp)
+            )
+        }
+        items(
+            items = savedAccounts,
+            key = { it.jid.trim().substringBefore("/").lowercase() }
+        ) { acc ->
+            val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
+            val isSelected = selectedAccountJid.equals(cleanJid, ignoreCase = true)
+            val isConnected = accountConnectionStatuses[cleanJid] == ConnectionStatus.CONNECTED
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSelectAccountJid(cleanJid) },
+                leadingIcon = {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) Color(0xFF22C55E) else Color(0xFF9CA3AF))
+                    )
+                },
+                label = {
+                    Text(
+                        text = cleanJid,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                modifier = Modifier.testTag("${testTagPrefix}_$cleanJid")
+            )
+        }
+    }
+}
+
+@Composable
 private fun FeedCommentsFullScreenView(
     post: FeedPost,
     targetCommentId: String? = null,
     myNickname: String = "",
+    savedAccounts: List<XmppAccount> = emptyList(),
+    selectedAccountJid: String? = null,
+    onSelectAccountJid: ((String) -> Unit)? = null,
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     commentText: String,
     onCommentTextChange: (String) -> Unit,
     pendingAttachment: PendingAttachment?,
@@ -2937,6 +3101,17 @@ private fun FeedCommentsFullScreenView(
                                 previewHeightDp = 115
                             )
                         }
+                    }
+
+                    if (savedAccounts.size > 1 && onSelectAccountJid != null) {
+                        FeedAccountSelectorRow(
+                            savedAccounts = savedAccounts,
+                            selectedAccountJid = selectedAccountJid,
+                            onSelectAccountJid = onSelectAccountJid,
+                            accountConnectionStatuses = accountConnectionStatuses,
+                            testTagPrefix = "feed_comment_account",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
                     }
 
                     if (isJelajahBanned) {

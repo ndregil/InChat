@@ -1196,4 +1196,9 @@ object IndonesianStrings : AppStrings {
     override val emptyAccountSectionLabel = "Belum ada item untuk akun ini"
     override val expandSectionDesc = "Buka daftar akun"
     override val collapseSectionDesc = "Tutup daftar akun"
+    override val postAsAccountPrefix = "Kirim sebagai:"
+    override val statusTargetAccountLabel = "Terapkan untuk:"
+    override val allAccountsOption = "Semua Akun"
+    override val postAuthorAccountLabel = "Akun pengirim:"
+    override val sendFromNicknameFormat = "Kirim dari %1\$s..."
 }

@@ -79,7 +79,9 @@ fun ManageBookmarksScreen(
     onAddBookmarkWithAccount: ((roomJid: String, roomName: String, nickname: String, password: String?, accountJid: String?) -> Unit)? = null,
     currentAccountJid: String = "",
     accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
-    getAccountAvatar: ((String) -> ByteArray?)? = null
+    getAccountAvatar: ((String) -> ByteArray?)? = null,
+    onOpenRoomAdminPanel: ((String) -> Unit)? = null,
+    onOpenRoomAdminPanelForRoom: ((XmppRoom) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     var colorPickerRoom by remember { mutableStateOf<XmppRoom?>(null) }
@@ -486,17 +488,18 @@ fun ManageBookmarksScreen(
                                     )
                                     HorizontalDivider()
                                     DropdownMenuItem(
-                                        text = { Text(strings.roomConfigurationMenu) },
+                                        text = { Text(strings.roomModerationMenu) },
                                         onClick = {
                                             menuExpandedRoomKey = null
-                                            if (onOpenRoomConfigForRoom != null) {
-                                                onOpenRoomConfigForRoom(room)
+                                            if (onOpenRoomAdminPanelForRoom != null) {
+                                                onOpenRoomAdminPanelForRoom(room)
                                             } else {
-                                                onOpenRoomConfig(room.jid)
+                                                onOpenRoomAdminPanel?.invoke(room.jid)
                                             }
                                         },
-                                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) }
+                                        leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null) }
                                     )
+
                                     HorizontalDivider()
                                     DropdownMenuItem(
                                         text = { Text(strings.delete, color = MaterialTheme.colorScheme.error) },

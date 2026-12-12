@@ -7,6 +7,7 @@ import com.ndregil.inchat.data.model.OccupantAffiliation
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.PublicDirectoryRoom
 import com.ndregil.inchat.data.model.RoomOccupant
+import com.ndregil.inchat.data.model.RoomServerConfig
 import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.data.model.XmppMessage
 import com.ndregil.inchat.ui.i18n.AppStrings
@@ -532,14 +533,22 @@ class MultiUserChatManager(
             try { answerForm.setAnswer("muc#roomconfig_allowinvites", allowInvites) } catch (e: Exception) { Log.d(TAG, "allowinvites field skipped: ${e.message}") }
 
             if (maxUsers != null) {
-                try {
-                    answerForm.setAnswer("muc#roomconfig_maxusers", maxUsers.toString())
-                } catch (e: Exception) {
+                val candidates = if (maxUsers <= 0) listOf("0", "none") else listOf(maxUsers.toString())
+                var applied = false
+                for (candidate in candidates) {
+                    if (applied) break
                     try {
-                        answerForm.setAnswer("muc#roomconfig_maxusers", listOf(maxUsers.toString()))
-                    } catch (e2: Exception) {
-                        Log.d(TAG, "maxusers field skipped: ${e2.message}")
+                        answerForm.setAnswer("muc#roomconfig_maxusers", candidate)
+                        applied = true
+                    } catch (_: Exception) {
+                        try {
+                            answerForm.setAnswer("muc#roomconfig_maxusers", listOf(candidate))
+                            applied = true
+                        } catch (_: Exception) {}
                     }
+                }
+                if (!applied) {
+                    Log.d(TAG, "maxusers field skipped for value $maxUsers")
                 }
             }
 
@@ -563,6 +572,9 @@ class MultiUserChatManager(
             } else {
                 try {
                     answerForm.setAnswer("muc#roomconfig_passwordprotectedroom", false)
+                    try {
+                        answerForm.setAnswer("muc#roomconfig_roomsecret", "")
+                    } catch (_: Exception) {}
                 } catch (e: Exception) { Log.d(TAG, "passwordprotectedroom reset skipped: ${e.message}") }
             }
 
@@ -817,6 +829,135 @@ class MultiUserChatManager(
             Result.success(info)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to get room info for $roomJid: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetches the full existing XEP-0045 muc#owner configuration form from the server
+     * (falling back gracefully to disco#info when the user is not an owner).
+     */
+    suspend fun getRoomConfiguration(roomJid: String): Result<RoomServerConfig> = withContext(Dispatchers.IO) {
+        try {
+            val bareJid = JidCreate.entityBareFrom(roomJid.trim())
+            val info: RoomInfo? = runCatching { getSmackMucManager().getRoomInfo(bareJid) }.getOrNull()
+            val muc = getOrCreateMultiUserChat(roomJid)
+
+            if (muc != null) {
+                try {
+                    val configForm = muc.configurationForm
+                    val fields = configForm.dataForm.fields
+
+                    fun findField(vararg names: String) = fields.firstOrNull { field ->
+                        names.any { it.equals(field.fieldName, ignoreCase = true) }
+                    }
+
+                    fun strValue(vararg names: String): String? =
+                        findField(*names)?.firstValue?.toString()?.trim()
+
+                    fun boolValue(vararg names: String, default: Boolean): Boolean {
+                        val raw = strValue(*names)?.lowercase() ?: return default
+                        return when (raw) {
+                            "1", "true", "yes" -> true
+                            "0", "false", "no" -> false
+                            else -> default
+                        }
+                    }
+
+                    val maxUsersRaw = strValue("muc#roomconfig_maxusers")
+                    val parsedMaxUsers = when {
+                        maxUsersRaw.isNullOrBlank() -> 0
+                        maxUsersRaw.equals("none", ignoreCase = true) -> 0
+                        maxUsersRaw.equals("unlimited", ignoreCase = true) -> 0
+                        else -> maxUsersRaw.toIntOrNull() ?: 0
+                    }
+
+                    val rawWhois = strValue("muc#roomconfig_whois")?.lowercase()
+                    val parsedWhois = when (rawWhois) {
+                        "moderators", "anyone" -> rawWhois
+                        else -> "anyone"
+                    }
+
+                    val passwordProtected = boolValue(
+                        "muc#roomconfig_passwordprotectedroom",
+                        default = info?.isPasswordProtected ?: false
+                    )
+                    val secret = if (passwordProtected) {
+                        strValue("muc#roomconfig_roomsecret").orEmpty()
+                    } else {
+                        ""
+                    }
+
+                    return@withContext Result.success(
+                        RoomServerConfig(
+                            roomJid = bareJid.toString(),
+                            roomName = strValue("muc#roomconfig_roomname")?.takeIf { it.isNotBlank() }
+                                ?: info?.name?.takeIf { it.isNotBlank() }
+                                ?: "",
+                            description = strValue("muc#roomconfig_roomdesc")
+                                ?: info?.description
+                                ?: "",
+                            subject = strValue("muc#roomconfig_roomsubject")?.takeIf { it.isNotBlank() }
+                                ?: info?.subject
+                                ?: "",
+                            isPersistent = boolValue(
+                                "muc#roomconfig_persistentroom",
+                                default = info?.isPersistent ?: true
+                            ),
+                            isPublic = boolValue("muc#roomconfig_publicroom", default = true),
+                            isMembersOnly = boolValue(
+                                "muc#roomconfig_membersonly",
+                                default = info?.isMembersOnly ?: false
+                            ),
+                            isModerated = boolValue(
+                                "muc#roomconfig_moderatedroom",
+                                default = info?.isModerated ?: false
+                            ),
+                            allowSubjectChange = boolValue(
+                                "muc#roomconfig_changesubject",
+                                "x-muc#roomconfig_changesubject",
+                                default = info?.isSubjectModifiable ?: true
+                            ),
+                            isPasswordProtected = passwordProtected,
+                            password = secret,
+                            maxUsers = parsedMaxUsers,
+                            enableLogging = boolValue("muc#roomconfig_enablelogging", default = true),
+                            allowInvites = boolValue("muc#roomconfig_allowinvites", default = true),
+                            whois = parsedWhois,
+                            loadedFromServerForm = true
+                        )
+                    )
+                } catch (formErr: Exception) {
+                    Log.w(TAG, "muc.configurationForm unavailable for $roomJid (${formErr.message}), using disco#info fallback")
+                }
+            }
+
+            if (info != null) {
+                return@withContext Result.success(
+                    RoomServerConfig(
+                        roomJid = bareJid.toString(),
+                        roomName = info.name.orEmpty(),
+                        description = info.description.orEmpty(),
+                        subject = info.subject.orEmpty(),
+                        isPersistent = info.isPersistent,
+                        isPublic = true,
+                        isMembersOnly = info.isMembersOnly,
+                        isModerated = info.isModerated,
+                        allowSubjectChange = info.isSubjectModifiable,
+                        isPasswordProtected = info.isPasswordProtected,
+                        password = "",
+                        maxUsers = 0,
+                        enableLogging = true,
+                        allowInvites = true,
+                        whois = "anyone",
+                        loadedFromServerForm = false
+                    )
+                )
+            }
+
+            Result.failure(IllegalStateException("Konfigurasi ruangan $roomJid tidak dapat diambil."))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to get room configuration for $roomJid: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -1249,7 +1390,7 @@ class MultiUserChatManager(
      * Grants membership affiliation to a user or domain JID.
      */
     suspend fun grantMembership(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             muc.grantMembership(parseMucAffiliationJid(jid))
             Result.success(Unit)
@@ -1262,7 +1403,7 @@ class MultiUserChatManager(
      * Revokes membership affiliation from a user or domain JID.
      */
     suspend fun revokeMembership(roomJid: String, jid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room not joined"))
+        val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
             muc.revokeMembership(parseMucAffiliationJid(jid))
             Result.success(Unit)
@@ -2192,7 +2333,7 @@ class MultiUserChatManager(
                     val role = when {
                         occupant?.affiliation == MUCAffiliation.owner -> OccupantRole.OWNER
                         occupant?.affiliation == MUCAffiliation.admin -> OccupantRole.ADMIN
-                        occupant?.role == MUCRole.moderator -> OccupantRole.ADMIN
+                        occupant?.role == MUCRole.moderator -> OccupantRole.MODERATOR
                         occupant?.role == MUCRole.participant -> OccupantRole.PARTICIPANT
                         occupant?.role == MUCRole.visitor -> OccupantRole.VISITOR
                         else -> OccupantRole.MEMBER

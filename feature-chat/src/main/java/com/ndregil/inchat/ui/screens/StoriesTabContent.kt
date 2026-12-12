@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -68,6 +69,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -117,10 +120,12 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.ndregil.inchat.ui.util.appStringResource
+import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.ContactStoryGroup
 import com.ndregil.inchat.data.model.RosterContact
 import com.ndregil.inchat.data.model.StoryMediaType
 import com.ndregil.inchat.data.model.UserStory
+import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.ui.XmppViewModel
 import com.ndregil.inchat.ui.components.PreviewVideoPlayer
 import com.ndregil.inchat.ui.components.StoryVideoPlayer
@@ -145,6 +150,7 @@ fun StoriesTabContent(
     myAvatar: ByteArray?,
     myNickname: String,
     myJid: String,
+    ownJids: Set<String> = emptySet(),
     onPublishStory: (text: String, mediaUri: Uri?, bgColor: String) -> Unit,
     onDeleteStory: (storyId: String) -> Unit,
     onMarkViewed: (storyId: String) -> Unit,
@@ -290,9 +296,19 @@ fun StoriesTabContent(
         }
     }
 
+    val effectiveOwnJids = remember(ownJids, myJid) {
+        val cleanMy = myJid.trim().substringBefore("/").lowercase()
+        if (cleanMy.isNotBlank()) ownJids + cleanMy else ownJids
+    }
+
     // Separate my stories from contacts' stories
-    val myStories = remember(stories, myJid) {
-        stories.filter { it.isMine || it.senderJid.equals(myJid, ignoreCase = true) }
+    val myStories = remember(stories, effectiveOwnJids) {
+        stories.filter {
+            val cleanSender = it.senderJid.trim().substringBefore("/").lowercase()
+            it.isMine || effectiveOwnJids.contains(cleanSender)
+        }
+            .sortedByDescending { it.isMine }
+            .distinctBy { it.id }
             .sortedByDescending { it.timestamp }
     }
 
@@ -303,8 +319,11 @@ fun StoriesTabContent(
     }
 
     // Group contacts stories by senderJid
-    val contactStoryGroups = remember(stories, contacts, myJid) {
-        val nonMyStories = stories.filter { !it.isMine && !it.senderJid.equals(myJid, ignoreCase = true) }
+    val contactStoryGroups = remember(stories, contacts, effectiveOwnJids) {
+        val nonMyStories = stories.filter {
+            val cleanSender = it.senderJid.trim().substringBefore("/").lowercase()
+            !it.isMine && !effectiveOwnJids.contains(cleanSender)
+        }
         val grouped = nonMyStories.groupBy { it.senderJid }
         grouped.map { (jid, storyList) ->
             val contact = contacts.find { it.jid.equals(jid, ignoreCase = true) }
@@ -913,7 +932,20 @@ private fun DefaultAvatar(name: String, hasStories: Boolean) {
 @Composable
 fun StoryComposerOverlay(viewModel: XmppViewModel) {
     val composerState by viewModel.storyComposerState.collectAsStateWithLifecycle()
+    val composerInitialAccountJid by viewModel.storyComposerAccountJid.collectAsStateWithLifecycle()
     val isPublishing by viewModel.isPublishingStory.collectAsStateWithLifecycle()
+    val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
+    val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
+    val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
+
+    val defaultAccountJid = remember(composerInitialAccountJid, currentAccount.jid, savedAccounts) {
+        (composerInitialAccountJid?.takeIf { it.isNotBlank() }
+            ?: currentAccount.jid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() }
+            ?: savedAccounts.firstOrNull()?.jid?.trim()?.substringBefore("/")?.lowercase())
+    }
+    var selectedAccountJid by rememberSaveable(composerState, defaultAccountJid) {
+        mutableStateOf(defaultAccountJid)
+    }
 
     AnimatedVisibility(
         visible = composerState !is XmppViewModel.StoryComposerState.None,
@@ -925,10 +957,14 @@ fun StoryComposerOverlay(viewModel: XmppViewModel) {
                 CreateTextStoryContent(
                     onDismiss = { viewModel.closeStoryComposer() },
                     onPublish = { text, bgColor ->
-                        viewModel.publishStory(text, null, bgColor)
+                        viewModel.publishStory(text, null, bgColor, accountJid = selectedAccountJid)
                         viewModel.closeStoryComposer()
                     },
-                    isPublishing = isPublishing
+                    isPublishing = isPublishing,
+                    savedAccounts = savedAccounts,
+                    selectedAccountJid = selectedAccountJid,
+                    onSelectAccountJid = { selectedAccountJid = it },
+                    accountConnectionStatuses = accountConnectionStatuses
                 )
             }
             is XmppViewModel.StoryComposerState.MediaStory -> {
@@ -936,13 +972,89 @@ fun StoryComposerOverlay(viewModel: XmppViewModel) {
                     imageUri = state.imageUri,
                     onDismiss = { viewModel.closeStoryComposer() },
                     onPublish = { caption ->
-                        viewModel.publishStory(caption, state.imageUri, "#0284C7")
+                        viewModel.publishStory(caption, state.imageUri, "#0284C7", accountJid = selectedAccountJid)
                         viewModel.closeStoryComposer()
                     },
-                    isPublishing = isPublishing
+                    isPublishing = isPublishing,
+                    savedAccounts = savedAccounts,
+                    selectedAccountJid = selectedAccountJid,
+                    onSelectAccountJid = { selectedAccountJid = it },
+                    accountConnectionStatuses = accountConnectionStatuses
                 )
             }
             is XmppViewModel.StoryComposerState.None -> Unit
+        }
+    }
+}
+
+@Composable
+private fun StoryAccountSelectorRow(
+    savedAccounts: List<XmppAccount>,
+    selectedAccountJid: String?,
+    onSelectAccountJid: (String) -> Unit,
+    accountConnectionStatuses: Map<String, ConnectionStatus>,
+    modifier: Modifier = Modifier
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    if (savedAccounts.size <= 1) return
+
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("story_composer_account_row"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item(key = "story_post_as_label") {
+            Text(
+                text = strings.postAsAccountPrefix,
+                color = Color.White.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 2.dp)
+            )
+        }
+        items(
+            items = savedAccounts,
+            key = { it.jid.trim().substringBefore("/").lowercase() }
+        ) { acc ->
+            val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
+            val isSelected = selectedAccountJid.equals(cleanJid, ignoreCase = true)
+            val isConnected = accountConnectionStatuses[cleanJid] == ConnectionStatus.CONNECTED
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSelectAccountJid(cleanJid) },
+                leadingIcon = {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) Color(0xFF22C55E) else Color(0xFF9CA3AF))
+                    )
+                },
+                label = {
+                    Text(
+                        text = cleanJid,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color.Black.copy(alpha = 0.35f),
+                    labelColor = Color.White,
+                    selectedContainerColor = Color.White,
+                    selectedLabelColor = Color(0xFF0F172A)
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = Color.White.copy(alpha = 0.35f),
+                    selectedBorderColor = Color.White
+                ),
+                modifier = Modifier.testTag("story_account_chip_$cleanJid")
+            )
         }
     }
 }
@@ -987,7 +1099,11 @@ fun CreateTextStoryDialog(
 fun CreateTextStoryContent(
     onDismiss: () -> Unit,
     onPublish: (text: String, bgColor: String) -> Unit,
-    isPublishing: Boolean
+    isPublishing: Boolean,
+    savedAccounts: List<XmppAccount> = emptyList(),
+    selectedAccountJid: String? = null,
+    onSelectAccountJid: ((String) -> Unit)? = null,
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val presetColors = listOf(
@@ -1037,6 +1153,16 @@ fun CreateTextStoryContent(
                 ) {
                     Icon(Icons.Default.Palette, contentDescription = strings.changeColor, tint = Color.White)
                 }
+            }
+
+            if (savedAccounts.size > 1 && onSelectAccountJid != null) {
+                StoryAccountSelectorRow(
+                    savedAccounts = savedAccounts,
+                    selectedAccountJid = selectedAccountJid,
+                    onSelectAccountJid = onSelectAccountJid,
+                    accountConnectionStatuses = accountConnectionStatuses,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
 
             // Center big text (scrollable when keyboard reduces height)
@@ -1157,7 +1283,11 @@ fun CreateMediaStoryContent(
     imageUri: Uri,
     onDismiss: () -> Unit,
     onPublish: (caption: String) -> Unit,
-    isPublishing: Boolean
+    isPublishing: Boolean,
+    savedAccounts: List<XmppAccount> = emptyList(),
+    selectedAccountJid: String? = null,
+    onSelectAccountJid: ((String) -> Unit)? = null,
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
@@ -1252,6 +1382,15 @@ fun CreateMediaStoryContent(
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
+                if (savedAccounts.size > 1 && onSelectAccountJid != null) {
+                    StoryAccountSelectorRow(
+                        savedAccounts = savedAccounts,
+                        selectedAccountJid = selectedAccountJid,
+                        onSelectAccountJid = onSelectAccountJid,
+                        accountConnectionStatuses = accountConnectionStatuses,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,

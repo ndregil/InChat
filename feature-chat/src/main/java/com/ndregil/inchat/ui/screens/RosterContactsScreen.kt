@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.RosterContact
 import com.ndregil.inchat.data.model.ThemePreferences
 import com.ndregil.inchat.data.model.UserPresence
@@ -167,6 +168,8 @@ fun RosterContactsScreen(
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
     val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
+    val accountPresences by viewModel.accountPresences.collectAsStateWithLifecycle()
+    val accountStatusMessages by viewModel.accountStatusMessages.collectAsStateWithLifecycle()
     val avatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
     val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
     val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
@@ -174,6 +177,17 @@ fun RosterContactsScreen(
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val storyPublishError by viewModel.storyPublishError.collectAsStateWithLifecycle()
     val myAvatar by viewModel.myAvatar.collectAsStateWithLifecycle()
+
+    val ownJids = remember(savedAccounts, currentAccount.jid) {
+        buildSet {
+            val focusedClean = currentAccount.jid.trim().substringBefore("/").lowercase()
+            if (focusedClean.isNotBlank()) add(focusedClean)
+            savedAccounts.forEach { acc ->
+                val clean = acc.jid.trim().substringBefore("/").lowercase()
+                if (clean.isNotBlank()) add(clean)
+            }
+        }
+    }
 
     val context = LocalContext.current
 
@@ -446,9 +460,11 @@ fun RosterContactsScreen(
                         onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
                         modifier = Modifier.height(38.dp),
                         text = {
-                            val unseenCount = remember(stories, currentAccount.jid) {
-                                stories.filter { !it.isMine && !it.senderJid.equals(currentAccount.jid, ignoreCase = true) && !it.isViewed }
-                                    .map { it.senderJid }
+                            val unseenCount = remember(stories, ownJids) {
+                                stories.filter {
+                                    val clean = it.senderJid.trim().substringBefore("/").lowercase()
+                                    !it.isMine && !ownJids.contains(clean) && !it.isViewed
+                                }.map { it.senderJid.trim().substringBefore("/").lowercase() }
                                     .distinct()
                                     .size
                             }
@@ -511,6 +527,7 @@ fun RosterContactsScreen(
                         myAvatar = myAvatar,
                         myNickname = currentAccount.nickname.ifBlank { currentAccount.jid.substringBefore("@") },
                         myJid = currentAccount.jid,
+                        ownJids = ownJids,
                         onPublishStory = { text, mediaUri, bgColor ->
                             viewModel.publishStory(text, mediaUri, bgColor)
                         },
@@ -521,8 +538,8 @@ fun RosterContactsScreen(
                             viewModel.markStoryViewed(storyId)
                         },
                         onStartDirectChat = onStartDirectChat,
-                        onOpenTextComposer = { viewModel.openTextStoryComposer() },
-                        onOpenMediaComposer = { uri -> viewModel.openMediaStoryComposer(uri) },
+                        onOpenTextComposer = { viewModel.openTextStoryComposer(currentAccount.jid.ifBlank { null }) },
+                        onOpenMediaComposer = { uri -> viewModel.openMediaStoryComposer(uri, currentAccount.jid.ifBlank { null }) },
                         isPublishing = isPublishingStory,
                         paddingValues = paddingValues
                     )
@@ -535,10 +552,11 @@ fun RosterContactsScreen(
                             .padding(paddingValues)
                             .padding(horizontal = 10.dp)
                     ) {
+                        var selectedAvatarTargetAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
                         val avatarPickerLauncher = rememberLauncherForActivityResult(
                             contract = ActivityResultContracts.GetContent()
                         ) { uri: Uri? ->
-                            uri?.let { viewModel.updateAvatar(it) }
+                            uri?.let { viewModel.updateAvatar(it, selectedAvatarTargetAccountJid) }
                         }
 
                         // User Presence Status & Broadcast Card
@@ -547,9 +565,24 @@ fun RosterContactsScreen(
                             statusMessage = myStatusMessage,
                             currentAccount = currentAccount,
                             myAvatar = myAvatar,
-                            onUpdateAvatarClick = { avatarPickerLauncher.launch("image/*") },
+                            onUpdateAvatarClick = {
+                                selectedAvatarTargetAccountJid = currentAccount.jid.ifBlank { null }
+                                avatarPickerLauncher.launch("image/*")
+                            },
                             onPresenceChange = { newPresence, newStatusMsg ->
                                 viewModel.updateMyPresence(newPresence, newStatusMsg)
+                            },
+                            savedAccounts = savedAccounts,
+                            accountPresences = accountPresences,
+                            accountStatusMessages = accountStatusMessages,
+                            accountConnectionStatuses = accountConnectionStatuses,
+                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                            onUpdateAvatarForAccount = { targetJid ->
+                                selectedAvatarTargetAccountJid = targetJid
+                                avatarPickerLauncher.launch("image/*")
+                            },
+                            onPresenceChangeForAccount = { newPresence, newStatusMsg, targetJid ->
+                                viewModel.updateMyPresence(newPresence, newStatusMsg, targetJid)
                             },
                             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
                         )
@@ -1590,24 +1623,78 @@ fun UserPresenceControlCard(
     myAvatar: ByteArray? = null,
     onUpdateAvatarClick: (() -> Unit)? = null,
     onPresenceChange: (UserPresence, String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    savedAccounts: List<XmppAccount> = emptyList(),
+    accountPresences: Map<String, UserPresence> = emptyMap(),
+    accountStatusMessages: Map<String, String> = emptyMap(),
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    getAccountAvatar: ((String) -> ByteArray?)? = null,
+    onUpdateAvatarForAccount: ((String?) -> Unit)? = null,
+    onPresenceChangeForAccount: ((UserPresence, String, String?) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
-    var isExpanded by rememberSaveable { mutableStateOf(false) }
-    var customMessageInput by rememberSaveable { mutableStateOf(statusMessage) }
-    var lastSyncedStatusMessage by rememberSaveable { mutableStateOf(statusMessage) }
-    var updateFeedback by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(statusMessage) {
-        if (statusMessage != lastSyncedStatusMessage) {
-            if (!isExpanded || customMessageInput == lastSyncedStatusMessage) {
-                customMessageInput = statusMessage
+    val focusedCleanJid = remember(currentAccount.jid) {
+        currentAccount.jid.trim().substringBefore("/").lowercase()
+    }
+    var selectedTargetJid by rememberSaveable {
+        mutableStateOf<String?>(focusedCleanJid.takeIf { it.isNotBlank() })
+    }
+    val hasMultiAccount = savedAccounts.size > 1
+    LaunchedEffect(savedAccounts, focusedCleanJid) {
+        if (!hasMultiAccount) {
+            selectedTargetJid = null
+        } else if (selectedTargetJid != null && savedAccounts.none {
+                it.jid.trim().substringBefore("/").equals(selectedTargetJid, ignoreCase = true)
             }
-            lastSyncedStatusMessage = statusMessage
+        ) {
+            selectedTargetJid = focusedCleanJid.takeIf { it.isNotBlank() }
+        }
+    }
+    val effectiveTargetJid = if (hasMultiAccount) selectedTargetJid else null
+    val targetAccount = remember(effectiveTargetJid, savedAccounts, currentAccount) {
+        effectiveTargetJid?.let { tj ->
+            savedAccounts.find { it.jid.trim().substringBefore("/").equals(tj, ignoreCase = true) }
+        } ?: currentAccount
+    }
+    val displayedPresence = if (effectiveTargetJid != null) {
+        accountPresences[effectiveTargetJid] ?: currentPresence
+    } else {
+        currentPresence
+    }
+    val displayedStatusMessage = if (effectiveTargetJid != null) {
+        accountStatusMessages[effectiveTargetJid] ?: statusMessage
+    } else {
+        statusMessage
+    }
+    val displayedAvatar = remember(effectiveTargetJid, myAvatar, getAccountAvatar) {
+        if (effectiveTargetJid != null) {
+            getAccountAvatar?.invoke(effectiveTargetJid) ?: myAvatar
+        } else {
+            myAvatar
         }
     }
 
-    val presenceColor = when (currentPresence) {
+    var isExpanded by rememberSaveable { mutableStateOf(false) }
+    var customMessageInput by rememberSaveable { mutableStateOf(displayedStatusMessage) }
+    var lastSyncedStatusMessage by rememberSaveable { mutableStateOf(displayedStatusMessage) }
+    var lastSyncedTargetJid by rememberSaveable { mutableStateOf(effectiveTargetJid) }
+    var updateFeedback by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(displayedStatusMessage, effectiveTargetJid) {
+        if (effectiveTargetJid != lastSyncedTargetJid) {
+            customMessageInput = displayedStatusMessage
+            lastSyncedStatusMessage = displayedStatusMessage
+            lastSyncedTargetJid = effectiveTargetJid
+            updateFeedback = null
+        } else if (displayedStatusMessage != lastSyncedStatusMessage) {
+            if (!isExpanded || customMessageInput == lastSyncedStatusMessage) {
+                customMessageInput = displayedStatusMessage
+            }
+            lastSyncedStatusMessage = displayedStatusMessage
+        }
+    }
+
+    val presenceColor = when (displayedPresence) {
         UserPresence.ONLINE -> OnlineGreen
         UserPresence.CHAT -> Color(0xFF0D9488)
         UserPresence.AWAY -> AwayAmber
@@ -1616,7 +1703,7 @@ fun UserPresenceControlCard(
         UserPresence.OFFLINE -> OfflineGray
     }
 
-    val presenceTitle = when (currentPresence) {
+    val presenceTitle = when (displayedPresence) {
         UserPresence.ONLINE -> strings.presenceOnline
         UserPresence.CHAT -> strings.presenceChat
         UserPresence.AWAY -> strings.presenceAway
@@ -1634,6 +1721,23 @@ fun UserPresenceControlCard(
             Triple(UserPresence.DND, strings.presenceDnd, DndRed),
             Triple(UserPresence.OFFLINE, strings.presenceOffline, OfflineGray)
         )
+    }
+
+    fun dispatchPresence(presence: UserPresence, msg: String) {
+        if (onPresenceChangeForAccount != null) {
+            onPresenceChangeForAccount(presence, msg, effectiveTargetJid)
+        } else {
+            onPresenceChange(presence, msg)
+        }
+    }
+
+    fun triggerAvatarChange() {
+        val avatarTarget = effectiveTargetJid ?: focusedCleanJid.takeIf { it.isNotBlank() }
+        if (onUpdateAvatarForAccount != null) {
+            onUpdateAvatarForAccount(avatarTarget)
+        } else {
+            onUpdateAvatarClick?.invoke()
+        }
     }
 
     Card(
@@ -1662,12 +1766,12 @@ fun UserPresenceControlCard(
                 // User Avatar with Presence dot & Photo Camera Edit Badge
                 Box(
                     contentAlignment = Alignment.BottomEnd,
-                    modifier = Modifier.clickable { onUpdateAvatarClick?.invoke() }
+                    modifier = Modifier.clickable { triggerAvatarChange() }
                 ) {
-                    val avatarImageBitmap = remember(myAvatar) {
-                        if (myAvatar != null && myAvatar.isNotEmpty()) {
+                    val avatarImageBitmap = remember(displayedAvatar) {
+                        if (displayedAvatar != null && displayedAvatar.isNotEmpty()) {
                             runCatching {
-                                BitmapFactory.decodeByteArray(myAvatar, 0, myAvatar.size)?.asImageBitmap()
+                                BitmapFactory.decodeByteArray(displayedAvatar, 0, displayedAvatar.size)?.asImageBitmap()
                             }.getOrNull()
                         } else null
                     }
@@ -1688,9 +1792,9 @@ fun UserPresenceControlCard(
                                 contentScale = ContentScale.Crop
                             )
                         } else {
-                            val initialsSource = currentAccount.nickname.ifBlank {
-                                currentAccount.username.ifBlank {
-                                    currentAccount.jid.substringBefore("@")
+                            val initialsSource = targetAccount.nickname.ifBlank {
+                                targetAccount.username.ifBlank {
+                                    targetAccount.jid.substringBefore("@")
                                 }
                             }
                             Text(
@@ -1727,12 +1831,20 @@ fun UserPresenceControlCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val headerName = if (hasMultiAccount && effectiveTargetJid == null) {
+                            strings.allAccountsOption
+                        } else {
+                            targetAccount.nickname.ifBlank {
+                                targetAccount.username.ifBlank { targetAccount.jid.substringBefore("@") }
+                            }
+                        }
                         Text(
-                            text = currentAccount.nickname,
+                            text = headerName,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
 
                         Surface(
@@ -1750,7 +1862,7 @@ fun UserPresenceControlCard(
                     }
 
                     Text(
-                        text = if (statusMessage.isNotBlank()) statusMessage else strings.noStatusMessage,
+                        text = if (displayedStatusMessage.isNotBlank()) displayedStatusMessage else strings.noStatusMessage,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1770,6 +1882,80 @@ fun UserPresenceControlCard(
                 }
             }
 
+            // Per-JID target selector when multiple accounts exist
+            if (hasMultiAccount) {
+                Spacer(modifier = Modifier.height(4.dp))
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("status_target_account_row"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "status_target_label") {
+                        Text(
+                            text = strings.statusTargetAccountLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(end = 2.dp)
+                        )
+                    }
+                    item(key = "status_target_all") {
+                        val isAllSelected = effectiveTargetJid == null
+                        FilterChip(
+                            selected = isAllSelected,
+                            onClick = { selectedTargetJid = null },
+                            label = {
+                                Text(
+                                    text = strings.allAccountsOption,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isAllSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            modifier = Modifier.testTag("status_target_all")
+                        )
+                    }
+                    items(
+                        items = savedAccounts,
+                        key = { it.jid.trim().substringBefore("/").lowercase() }
+                    ) { acc ->
+                        val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
+                        val isSelected = effectiveTargetJid.equals(cleanJid, ignoreCase = true)
+                        val connState = accountConnectionStatuses[cleanJid] ?: ConnectionStatus.DISCONNECTED
+                        val accPres = accountPresences[cleanJid]
+                        val dotColor = when {
+                            connState != ConnectionStatus.CONNECTED -> OfflineGray
+                            accPres == UserPresence.DND -> DndRed
+                            accPres == UserPresence.AWAY || accPres == UserPresence.XA -> AwayAmber
+                            else -> OnlineGreen
+                        }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { selectedTargetJid = cleanJid },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = cleanJid,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            modifier = Modifier.testTag("status_target_$cleanJid")
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
 
             // Quick Presence Option Selector Chips
@@ -1780,13 +1966,14 @@ fun UserPresenceControlCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(presenceOptions, key = { it.first.name }) { (presence, label, color) ->
-                    val isSelected = currentPresence == presence
+                    val isSelected = displayedPresence == presence
                     FilterChip(
                         selected = isSelected,
                         onClick = {
                             lastSyncedStatusMessage = customMessageInput
-                            onPresenceChange(presence, customMessageInput)
-                            updateFeedback = "${strings.statusBroadcasted}: $label"
+                            dispatchPresence(presence, customMessageInput)
+                            val targetSuffix = effectiveTargetJid?.let { " (${it.substringBefore("@")})" }.orEmpty()
+                            updateFeedback = "${strings.statusBroadcasted}$targetSuffix: $label"
                         },
                         leadingIcon = {
                             Box(
@@ -1820,7 +2007,7 @@ fun UserPresenceControlCard(
                         .padding(top = 10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onUpdateAvatarClick?.invoke() },
+                        onClick = { triggerAvatarChange() },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 10.dp),
@@ -1833,8 +2020,13 @@ fun UserPresenceControlCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
+                        val avatarBtnText = if (effectiveTargetJid != null) {
+                            "${strings.changeProfilePhotoXmpp} (${effectiveTargetJid.substringBefore("@")})"
+                        } else {
+                            strings.changeProfilePhotoXmpp
+                        }
                         Text(
-                            text = strings.changeProfilePhotoXmpp,
+                            text = avatarBtnText,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.5.sp,
                             color = MaterialTheme.colorScheme.primary
@@ -1864,8 +2056,9 @@ fun UserPresenceControlCard(
                             IconButton(
                                 onClick = {
                                     lastSyncedStatusMessage = customMessageInput
-                                    onPresenceChange(currentPresence, customMessageInput)
-                                    updateFeedback = strings.statusUpdatedFeedback
+                                    dispatchPresence(displayedPresence, customMessageInput)
+                                    val targetSuffix = effectiveTargetJid?.let { " (${it.substringBefore("@")})" }.orEmpty()
+                                    updateFeedback = "${strings.statusUpdatedFeedback}$targetSuffix"
                                 },
                                 modifier = Modifier.testTag("apply_presence_status_btn")
                             ) {
@@ -1905,8 +2098,9 @@ fun UserPresenceControlCard(
                                 onClick = {
                                     customMessageInput = preset
                                     lastSyncedStatusMessage = preset
-                                    onPresenceChange(currentPresence, preset)
-                                    updateFeedback = "${strings.statusBroadcasted}: \"$preset\""
+                                    dispatchPresence(displayedPresence, preset)
+                                    val targetSuffix = effectiveTargetJid?.let { " (${it.substringBefore("@")})" }.orEmpty()
+                                    updateFeedback = "${strings.statusBroadcasted}$targetSuffix: \"$preset\""
                                 },
                                 label = { Text(preset, fontSize = 10.sp) },
                                 modifier = Modifier.testTag("preset_${preset.take(8).trim()}")

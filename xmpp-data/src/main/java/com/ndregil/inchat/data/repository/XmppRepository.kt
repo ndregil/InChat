@@ -5371,7 +5371,8 @@ class XmppRepository(
                 database.roomDao().insertOrUpdateRoom(
                     existing.copy(
                         name = roomName ?: existing.name,
-                        topic = subject ?: description ?: existing.topic
+                        topic = subject ?: existing.topic,
+                        password = password?.ifBlank { null }
                     )
                 )
             }
@@ -5381,6 +5382,10 @@ class XmppRepository(
 
     suspend fun getRoomInfo(roomJid: String, accountJid: String? = null): Result<org.jivesoftware.smackx.muc.RoomInfo> {
         return resolveSession(accountJid, roomJid).smackMucManager.getRoomInfo(roomJid)
+    }
+
+    suspend fun getRoomConfiguration(roomJid: String, accountJid: String? = null): Result<com.ndregil.inchat.data.model.RoomServerConfig> {
+        return resolveSession(accountJid, roomJid).smackMucManager.getRoomConfiguration(roomJid)
     }
 
     suspend fun updateRoomNickname(roomJid: String, nickname: String, accountJid: String? = null): Result<Unit> {
@@ -8066,12 +8071,6 @@ class XmppRepository(
         _isPublishingExplorePost.value = true
         val postId = java.util.UUID.randomUUID().toString()
         try {
-            val activeBan = _currentUserJelajahBan.value
-            if (activeBan != null && !_googleAdminState.value.isAdmin) {
-                return@withContext Result.failure(
-                    Exception("Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }}).")
-                )
-            }
             val session = resolveSession(accountJid)
             val account = session.accountModel.takeIf { it.jid.isNotBlank() } ?: currentAccount.value
             val rawJid = session.accountJid.ifBlank {
@@ -8083,6 +8082,13 @@ class XmppRepository(
             if (myJid.isBlank()) {
                 return@withContext Result.failure(
                     Exception("Hubungkan akun XMPP Anda terlebih dahulu sebelum memposting ke Jelajah.")
+                )
+            }
+            val activeBan = _jelajahBannedUsers.value.find { it.jid.equals(myJid, ignoreCase = true) }
+                ?: _currentUserJelajahBan.value?.takeIf { it.jid.isBlank() || it.jid.equals(myJid, ignoreCase = true) }
+            if (activeBan != null && !_googleAdminState.value.isAdmin) {
+                return@withContext Result.failure(
+                    Exception("Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }}).")
                 )
             }
             val myName = account.nickname.ifBlank {
@@ -8163,7 +8169,9 @@ class XmppRepository(
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
-                if (_currentUserJelajahBan.value != null && !_googleAdminState.value.isAdmin) return@launch
+                val activeBan = _jelajahBannedUsers.value.find { it.jid.equals(myJid, ignoreCase = true) }
+                    ?: _currentUserJelajahBan.value?.takeIf { it.jid.isBlank() || it.jid.equals(myJid, ignoreCase = true) }
+                if (activeBan != null && !_googleAdminState.value.isAdmin) return@launch
                 try {
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
                     var targetAuthorBare = ""
@@ -8262,11 +8270,6 @@ class XmppRepository(
                 _isSendingFeedComment.value = true
                 _feedCommentError.value = null
                 try {
-                    val activeBan = _currentUserJelajahBan.value
-                    if (activeBan != null && !_googleAdminState.value.isAdmin) {
-                        _feedCommentError.value = "Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }})."
-                        return@launch
-                    }
                     val session = resolveSession(accountJid)
                     val account = session.accountModel.takeIf { it.jid.isNotBlank() } ?: currentAccount.value
                     val rawJid = session.accountJid.ifBlank {
@@ -8277,6 +8280,12 @@ class XmppRepository(
                     val myJid = rawJid.trim().substringBefore("/").lowercase()
                     if (myJid.isBlank()) {
                         _feedCommentError.value = "Hubungkan akun XMPP terlebih dahulu untuk mengirim komentar."
+                        return@launch
+                    }
+                    val activeBan = _jelajahBannedUsers.value.find { it.jid.equals(myJid, ignoreCase = true) }
+                        ?: _currentUserJelajahBan.value?.takeIf { it.jid.isBlank() || it.jid.equals(myJid, ignoreCase = true) }
+                    if (activeBan != null && !_googleAdminState.value.isAdmin) {
+                        _feedCommentError.value = "Akun Anda sedang diblokir dari Jelajah (${activeBan.reason.ifBlank { "Melanggar aturan" }})."
                         return@launch
                     }
                     val myName = account.nickname.ifBlank {
@@ -8639,7 +8648,9 @@ class XmppRepository(
             val isFirestorePost = post.source == FeedSource.PUBSUB || _firestoreJelajahPosts.value.any { it.id == post.id }
             if (isFirestorePost) {
                 if (myJid.isBlank()) return@launch
-                if (_currentUserJelajahBan.value != null && !_googleAdminState.value.isAdmin) return@launch
+                val activeBan = _jelajahBannedUsers.value.find { it.jid.equals(myJid, ignoreCase = true) }
+                    ?: _currentUserJelajahBan.value?.takeIf { it.jid.isBlank() || it.jid.equals(myJid, ignoreCase = true) }
+                if (activeBan != null && !_googleAdminState.value.isAdmin) return@launch
                 try {
                     val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
                     firestoreDb.runTransaction { transaction ->
@@ -9190,8 +9201,11 @@ class XmppRepository(
             } catch (_: Exception) {
             }
         }
-        _userPresence.value = presence
-        _userStatusMessage.value = statusMessage
+        val focusedJid = focusedSessionOrNull()?.accountJid
+        if (accountJid.isNullOrBlank() || focusedJid == null || normalizeBareJid(accountJid).equals(focusedJid, ignoreCase = true)) {
+            _userPresence.value = presence
+            _userStatusMessage.value = statusMessage
+        }
         refreshAggregateConnectionStates()
     }
 
