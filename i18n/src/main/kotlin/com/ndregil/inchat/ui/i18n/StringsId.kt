@@ -582,6 +582,10 @@ object IndonesianStrings : AppStrings {
     override val workManagerDesc = "Penjadwalan sistem modern (Latar Belakang)"
     override val startAction = "Mulai"
     override val stopAction = "Hentikan"
+    override val batteryOptPopupTitle = "Optimasi Baterai"
+    override val batteryOptPopupMessage = "Nonaktifkan optimasi baterai agar InChat tidak dimatikan oleh sistem saat layar mati, sehingga koneksi tetap aktif dan pesan tetap masuk."
+    override val batteryOptPopupAllowBtn = "Nonaktifkan Optimasi"
+    override val batteryOptPopupLaterBtn = "Nanti"
     override val autoTranslateTitle = "Otomatis Terjemahkan Pesan"
     override val autoTranslateOnDesc = "Pesan masuk di kontak & room otomatis diterjemahkan"
     override val autoTranslateOffDesc = "Penerjemah otomatis dinonaktifkan"
@@ -1200,5 +1204,6 @@ object IndonesianStrings : AppStrings {
     override val statusTargetAccountLabel = "Terapkan untuk:"
     override val allAccountsOption = "Semua Akun"
     override val postAuthorAccountLabel = "Akun pengirim:"
-    override val sendFromNicknameFormat = "Kirim dari %1\$s..."
+    override val sendFromNicknameFormat = "Kirim dari %1\$s"
+    override val alreadyJoinedBadge = "Sudah bergabung"
 }

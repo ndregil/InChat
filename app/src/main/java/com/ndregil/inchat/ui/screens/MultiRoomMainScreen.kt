@@ -281,6 +281,7 @@ fun MultiRoomMainScreen(
     var roomConfigInfo by remember { mutableStateOf<org.jivesoftware.smackx.muc.RoomInfo?>(null) }
     var pendingConfirmActionType by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomJid by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingConfirmRoomAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomName by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomIsGroup by rememberSaveable { mutableStateOf(false) }
 
@@ -324,6 +325,8 @@ fun MultiRoomMainScreen(
     val isRosterOpen by viewModel.isRosterSheetOpen.collectAsStateWithLifecycle()
     val isStanzaConsoleOpen by viewModel.isStanzaConsoleOpen.collectAsStateWithLifecycle()
     val isJoinCreateOpen by viewModel.isJoinCreateDialogOpen.collectAsStateWithLifecycle()
+    val discoverAccountJid by viewModel.discoverAccountJid.collectAsStateWithLifecycle()
+    var joinCreatePreferredAccountJid by rememberSaveable { mutableStateOf("") }
     val isThemeWallpaperOpen by viewModel.isThemeWallpaperDialogOpen.collectAsStateWithLifecycle()
     val isRoomConfigOpen by viewModel.isRoomConfigOpen.collectAsStateWithLifecycle()
     val isAdminPanelOpen by viewModel.isAdminPanelOpen.collectAsStateWithLifecycle()
@@ -1287,7 +1290,13 @@ fun MultiRoomMainScreen(
                                             Icon(Icons.Default.Search, contentDescription = strings.searchRoomDesc, modifier = Modifier.size(19.dp))
                                         }
 
-                                        val isInsideGroupRoomPage = activeRoom?.isGroupChat == true && roomPagerState.currentPage > 0
+                                        val pageRoom = if (roomPagerState.currentPage > 0) {
+                                            activeWindows.getOrNull(roomPagerState.currentPage - 1)
+                                        } else {
+                                            null
+                                        }
+                                        val menuRoom = activeRoom?.takeIf { it.isGroupChat } ?: pageRoom
+                                        val isInsideGroupRoomPage = menuRoom?.isGroupChat == true && roomPagerState.currentPage > 0
                                         if (isInsideGroupRoomPage) {
                                             Box {
                                                 IconButton(
@@ -1306,7 +1315,7 @@ fun MultiRoomMainScreen(
                                                 leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                 onClick = {
                                                     showRoomMenu = false
-                                                    activeRoom?.let { viewModel.loadRoomInfo(it.jid, it.accountJid.ifBlank { null }) }
+                                                    menuRoom?.let { viewModel.loadRoomInfo(it.jid, it.accountJid.ifBlank { null }) }
                                                     showTopicDetailDialog = true
                                                 }
                                             )
@@ -1318,7 +1327,7 @@ fun MultiRoomMainScreen(
                                                     viewModel.isJoinCreateDialogOpen.value = true
                                                 }
                                             )
-                                            val isBookmarked = activeRoom?.isBookmarked == true
+                                            val isBookmarked = menuRoom?.isBookmarked == true
                                             DropdownMenuItem(
                                                 text = { Text(if (isBookmarked) strings.removeFromSavedRoomsMenu else strings.saveRoomToFavoritesMenu) },
                                                 leadingIcon = {
@@ -1331,7 +1340,7 @@ fun MultiRoomMainScreen(
                                                 modifier = Modifier.testTag("menu_toggle_bookmark"),
                                                 onClick = {
                                                     showRoomMenu = false
-                                                    activeRoom?.let { viewModel.toggleSaveRoom(it.jid) }
+                                                    menuRoom?.let { viewModel.toggleSaveRoom(it.jid, it.accountJid.ifBlank { null }) }
                                                 }
                                             )
                                             DropdownMenuItem(
@@ -1348,7 +1357,7 @@ fun MultiRoomMainScreen(
                                                 onClick = {
                                                     showRoomMenu = false
                                                     isConfigNicknameOnly = true
-                                                    activeRoom?.let { room ->
+                                                    menuRoom?.let { room ->
                                                         coroutineScope.launch {
                                                             val info = viewModel.repository.getRoomInfo(room.jid, room.accountJid.ifBlank { null })
                                                             roomConfigInfo = info.getOrNull()
@@ -1357,16 +1366,16 @@ fun MultiRoomMainScreen(
                                                     }
                                                 }
                                             )
-                                            val menuIsOwner = activeRoom?.myRole == OccupantRole.OWNER || activeRoom?.myAffiliation == OccupantAffiliation.OWNER
-                                            val menuIsAdmin = !menuIsOwner && (activeRoom?.myRole == OccupantRole.ADMIN || activeRoom?.myAffiliation == OccupantAffiliation.ADMIN)
-                                            val menuIsModerator = !menuIsOwner && !menuIsAdmin && activeRoom?.myRole == OccupantRole.MODERATOR
+                                            val menuIsOwner = menuRoom?.myRole == OccupantRole.OWNER || menuRoom?.myAffiliation == OccupantAffiliation.OWNER
+                                            val menuIsAdmin = !menuIsOwner && (menuRoom?.myRole == OccupantRole.ADMIN || menuRoom?.myAffiliation == OccupantAffiliation.ADMIN)
+                                            val menuIsModerator = !menuIsOwner && !menuIsAdmin && menuRoom?.myRole == OccupantRole.MODERATOR
                                             if (menuIsOwner || menuIsAdmin) {
                                                 DropdownMenuItem(
                                                     text = { Text(if (menuIsOwner) strings.configAndManageRoomMenu else strings.roomModerationMenu) },
                                                     leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                     onClick = {
                                                         showRoomMenu = false
-                                                        activeRoom?.let { room ->
+                                                        menuRoom?.let { room ->
                                                             viewModel.openAdminPanel(room.jid, room.accountJid.ifBlank { null })
                                                         }
                                                     }
@@ -1377,24 +1386,24 @@ fun MultiRoomMainScreen(
                                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                     onClick = {
                                                         showRoomMenu = false
-                                                        editTopicText = activeRoom?.topic.orEmpty()
+                                                        editTopicText = menuRoom?.topic.orEmpty()
                                                         viewModel.isTopicModalOpen.value = true
                                                     }
                                                 )
                                             }
-                                            if (activeRoom != null) {
-                                                if (activeRoom!!.isJoined) {
+                                            if (menuRoom != null) {
+                                                if (menuRoom.isJoined) {
                                                     DropdownMenuItem(
                                                         text = { Text(strings.leaveThisRoomMenu) },
                                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                                        modifier = Modifier.testTag("menu_leave_room"),
                                                         onClick = {
                                                             showRoomMenu = false
-                                                            activeRoom?.let { room ->
-                                                                pendingConfirmActionType = RoomActionConfirmationType.LEAVE_ROOM.name
-                                                                pendingConfirmRoomJid = room.jid
-                                                                pendingConfirmRoomName = room.name
-                                                                pendingConfirmRoomIsGroup = room.isGroupChat
-                                                            }
+                                                            pendingConfirmActionType = RoomActionConfirmationType.LEAVE_ROOM.name
+                                                            pendingConfirmRoomJid = menuRoom.jid
+                                                            pendingConfirmRoomAccountJid = menuRoom.accountJid.ifBlank { null }
+                                                            pendingConfirmRoomName = menuRoom.name
+                                                            pendingConfirmRoomIsGroup = menuRoom.isGroupChat
                                                         }
                                                     )
                                                 } else {
@@ -1403,10 +1412,13 @@ fun MultiRoomMainScreen(
                                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                         onClick = {
                                                             showRoomMenu = false
-                                                            activeRoom?.let { room ->
-                                                                val nick = room.myNickname.ifBlank { currentAccount.nickname.ifBlank { currentAccount.username } }
-                                                                viewModel.joinRoom(room.jid, nick, room.password)
-                                                            }
+                                                            val nick = menuRoom.myNickname.ifBlank { currentAccount.nickname.ifBlank { currentAccount.username } }
+                                                            viewModel.joinRoom(
+                                                                roomJid = menuRoom.jid,
+                                                                nickname = nick,
+                                                                password = menuRoom.password,
+                                                                accountJid = menuRoom.accountJid.ifBlank { null }
+                                                            )
                                                         }
                                                     )
                                                 }
@@ -1416,9 +1428,10 @@ fun MultiRoomMainScreen(
                                                 leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null) },
                                                 onClick = {
                                                     showRoomMenu = false
-                                                    activeRoom?.let { room ->
+                                                    menuRoom?.let { room ->
                                                         pendingConfirmActionType = RoomActionConfirmationType.CLEAR_CHAT_HISTORY.name
                                                         pendingConfirmRoomJid = room.jid
+                                                        pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
                                                         pendingConfirmRoomName = room.name
                                                         pendingConfirmRoomIsGroup = room.isGroupChat
                                                     }
@@ -1429,9 +1442,10 @@ fun MultiRoomMainScreen(
                                                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                                                 onClick = {
                                                     showRoomMenu = false
-                                                    activeRoom?.let { room ->
+                                                    menuRoom?.let { room ->
                                                         pendingConfirmActionType = RoomActionConfirmationType.DELETE_ROOM_OR_BOOKMARK.name
                                                         pendingConfirmRoomJid = room.jid
+                                                        pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
                                                         pendingConfirmRoomName = room.name
                                                         pendingConfirmRoomIsGroup = room.isGroupChat
                                                     }
@@ -1717,7 +1731,7 @@ fun MultiRoomMainScreen(
                                             roomPagerState.currentPage == page &&
                                             activeRoom?.jid.equals(room.jid, ignoreCase = true),
                                         unreadCount = room.unreadCount,
-                                        onMarkRead = { viewModel.markRoomAsRead(room.jid) }
+                                        onMarkRead = { viewModel.markRoomAsRead(room.jid, room.accountJid.ifBlank { null }) }
                                     )
 
                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1871,10 +1885,13 @@ fun MultiRoomMainScreen(
                                                 Spacer(Modifier.width(8.dp))
                                                 Button(
                                                     onClick = {
-                                                        activeRoom?.let { room ->
-                                                            val nick = room.myNickname.ifBlank { currentAccount.nickname.ifBlank { currentAccount.username } }
-                                                            viewModel.joinRoom(room.jid, nick, room.password)
-                                                        }
+                                                        val nick = room.myNickname.ifBlank { currentAccount.nickname.ifBlank { currentAccount.username } }
+                                                        viewModel.joinRoom(
+                                                            roomJid = room.jid,
+                                                            nickname = nick,
+                                                            password = room.password,
+                                                            accountJid = room.accountJid.ifBlank { null }
+                                                        )
                                                     },
                                                     shape = RoundedCornerShape(12.dp)
                                                 ) {
@@ -2576,11 +2593,12 @@ fun MultiRoomMainScreen(
                                                         activeRoom?.let { room ->
                                                             val targetBare = room.jid.trim().substringBefore("/").lowercase()
                                                             if (isDirectContactBlocked) {
-                                                                viewModel.unblockContact(targetBare)
+                                                                viewModel.unblockContact(targetBare, room.accountJid.ifBlank { null })
                                                                 Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
                                                             } else {
                                                                 pendingConfirmActionType = RoomActionConfirmationType.BLOCK_CONTACT.name
                                                                 pendingConfirmRoomJid = targetBare
+                                                                pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
                                                                 pendingConfirmRoomName = directDisplayName.ifBlank { targetBare }
                                                                 pendingConfirmRoomIsGroup = false
                                                             }
@@ -2596,6 +2614,7 @@ fun MultiRoomMainScreen(
                                                         activeRoom?.let { room ->
                                                             pendingConfirmActionType = RoomActionConfirmationType.CLEAR_CHAT_HISTORY.name
                                                             pendingConfirmRoomJid = room.jid
+                                                            pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
                                                             pendingConfirmRoomName = room.name
                                                             pendingConfirmRoomIsGroup = room.isGroupChat
                                                         }
@@ -2609,6 +2628,7 @@ fun MultiRoomMainScreen(
                                                         activeRoom?.let { room ->
                                                             pendingConfirmActionType = RoomActionConfirmationType.CLOSE_CONVERSATION.name
                                                             pendingConfirmRoomJid = room.jid
+                                                            pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
                                                             pendingConfirmRoomName = room.name
                                                             pendingConfirmRoomIsGroup = room.isGroupChat
                                                         }
@@ -2899,68 +2919,174 @@ fun MultiRoomMainScreen(
                     // Public MUC Directory, Manual Disco Server & Local Service Discovery
                     val discoveredServices by viewModel.discoveredServices.collectAsStateWithLifecycle()
                     val isServicesLoading by viewModel.isServicesLoading.collectAsStateWithLifecycle()
-                    val serverDiscoResult by viewModel.serverDiscoResult.collectAsStateWithLifecycle()
-                    val isDiscoServerLoading by viewModel.isDiscoServerLoading.collectAsStateWithLifecycle()
-                    
-                    LaunchedEffect(connectionStatus) {
-                        if (directoryRooms.isEmpty()) {
-                            viewModel.loadDirectory()
-                        }
-                        if (connectionStatus == ConnectionStatus.CONNECTED && discoveredServices.isEmpty()) {
-                            viewModel.discoverLocalServices()
+                    val serverDiscoResult by viewModel.discoverServerDiscoResult.collectAsStateWithLifecycle()
+                    val isDiscoServerLoading by viewModel.isDiscoverServerDiscoLoading.collectAsStateWithLifecycle()
+                    val directoryAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+                    val mergedJoinedAndSavedRooms = remember(savedRooms, allRooms) {
+                        (savedRooms + allRooms).distinctBy {
+                            "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
                         }
                     }
-                    
+                    val activeDiscoverAccount = remember(discoverAccountJid, savedAccounts, currentAccount) {
+                        val clean = discoverAccountJid.trim().substringBefore("/").lowercase()
+                        savedAccounts.find {
+                            it.jid.trim().substringBefore("/").equals(clean, ignoreCase = true)
+                        } ?: currentAccount
+                    }
+                    val activeDiscoverConnStatus = remember(activeDiscoverAccount.jid, accountConnectionStatuses, focusedConnectionStatus) {
+                        val clean = activeDiscoverAccount.jid.trim().substringBefore("/").lowercase()
+                        if (clean.isNotBlank()) accountConnectionStatuses[clean] ?: focusedConnectionStatus else focusedConnectionStatus
+                    }
+
+                    LaunchedEffect(activeDiscoverAccount.jid, activeDiscoverConnStatus) {
+                        if (directoryRooms.isEmpty()) {
+                            viewModel.loadDirectory(accountJid = activeDiscoverAccount.jid.ifBlank { null })
+                        }
+                        if (activeDiscoverConnStatus == ConnectionStatus.CONNECTED && discoveredServices.isEmpty()) {
+                            viewModel.discoverLocalServices(activeDiscoverAccount.jid.ifBlank { null })
+                        }
+                    }
+
                     RoomDirectoryScreen(
                         directoryRooms = directoryRooms,
                         discoveredServices = discoveredServices,
-                        joinedRooms = allRooms,
+                        joinedRooms = mergedJoinedAndSavedRooms,
                         isLoading = isDirectoryLoading,
                         isServicesLoading = isServicesLoading,
-                        serverDomain = currentAccount.domain,
-                        onRefresh = { query -> viewModel.loadDirectory(query) },
-                        onDiscoverLocal = { viewModel.discoverLocalServices() },
+                        serverDomain = activeDiscoverAccount.domain.ifBlank { currentAccount.domain },
+                        onRefresh = { query ->
+                            viewModel.loadDirectory(query, accountJid = activeDiscoverAccount.jid.ifBlank { null })
+                        },
+                        onDiscoverLocal = {
+                            viewModel.discoverLocalServices(activeDiscoverAccount.jid.ifBlank { null })
+                        },
                         onJoinRoom = { dirRoom ->
                             viewModel.joinOrCreateRoom(
                                 roomJid = dirRoom.jid,
                                 roomName = dirRoom.name,
-                                nickname = currentAccount.nickname,
-                                topic = dirRoom.description
+                                nickname = activeDiscoverAccount.nickname,
+                                topic = dirRoom.description,
+                                accountJid = activeDiscoverAccount.jid.ifBlank { null }
                             )
                             activeNavIndex = if (isMucJid(dirRoom.jid)) 0 else 1
                         },
                         onSaveRoom = { dirRoom ->
-                            viewModel.saveRoom(
-                                roomJid = dirRoom.jid,
-                                roomName = dirRoom.name,
-                                nickname = currentAccount.nickname,
-                                topic = dirRoom.description
-                            )
+                            val cleanAcct = activeDiscoverAccount.jid.trim().substringBefore("/").lowercase()
+                            val alreadyBookmarked = mergedJoinedAndSavedRooms.any {
+                                it.jid.equals(dirRoom.jid, ignoreCase = true) && it.isBookmarked &&
+                                    (cleanAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.trim().substringBefore("/").lowercase() == cleanAcct)
+                            }
+                            if (alreadyBookmarked) {
+                                viewModel.toggleSaveRoom(dirRoom.jid, activeDiscoverAccount.jid.ifBlank { null })
+                            } else {
+                                viewModel.saveRoom(
+                                    roomJid = dirRoom.jid,
+                                    roomName = dirRoom.name,
+                                    nickname = activeDiscoverAccount.nickname,
+                                    topic = dirRoom.description,
+                                    accountJid = activeDiscoverAccount.jid.ifBlank { null }
+                                )
+                            }
                         },
                         onSelectJoinedRoom = { jid ->
-                            viewModel.selectRoom(jid)
+                            val acctArg = activeDiscoverAccount.jid.ifBlank { null }
+                            viewModel.selectRoom(jid, acctArg)
+                            if (!isMucJid(jid)) isDirectConversationOpen = true
                             activeNavIndex = if (isMucJid(jid)) 0 else 1
                         },
                         onOpenCreateRoom = {
+                            joinCreatePreferredAccountJid = activeDiscoverAccount.jid
                             viewModel.isJoinCreateDialogOpen.value = true
                         },
                         serverDiscoResult = serverDiscoResult,
                         isDiscoServerLoading = isDiscoServerLoading,
                         onDiscoServer = { targetJid, node ->
-                            viewModel.discoServer(targetJid, node)
+                            viewModel.discoServer(targetJid, node, accountJid = activeDiscoverAccount.jid.ifBlank { null })
                         },
                         onJoinDiscoveredRoom = { discRoom ->
                             viewModel.joinOrCreateRoom(
                                 roomJid = discRoom.jid,
                                 roomName = discRoom.name,
-                                nickname = currentAccount.nickname,
-                                topic = discRoom.description.ifBlank { discRoom.subject }
+                                nickname = activeDiscoverAccount.nickname,
+                                topic = discRoom.description.ifBlank { discRoom.subject },
+                                accountJid = activeDiscoverAccount.jid.ifBlank { null }
                             )
                             activeNavIndex = if (isMucJid(discRoom.jid)) 0 else 1
                         },
-                        avatarRevision = viewModel.avatarRevision.collectAsStateWithLifecycle().value,
-                        getRoomAvatar = { jid -> viewModel.getRoomAvatar(jid) },
-                        onOpenDrawer = { coroutineScope.launch { drawerState.open() } }
+                        avatarRevision = directoryAvatarRev,
+                        getRoomAvatar = { jid ->
+                            viewModel.getRoomAvatar(jid, activeDiscoverAccount.jid.ifBlank { null })
+                        },
+                        onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                        availableAccounts = savedAccounts,
+                        selectedAccountJid = discoverAccountJid,
+                        onSelectAccountJid = { acct -> viewModel.selectDiscoverAccount(acct) },
+                        accountConnectionStatuses = accountConnectionStatuses,
+                        onJoinRoomWithAccount = { dirRoom, acct ->
+                            val targetAcctObj = savedAccounts.find {
+                                it.jid.trim().substringBefore("/").equals(acct?.trim()?.substringBefore("/"), ignoreCase = true)
+                            } ?: activeDiscoverAccount
+                            viewModel.joinOrCreateRoom(
+                                roomJid = dirRoom.jid,
+                                roomName = dirRoom.name,
+                                nickname = targetAcctObj.nickname,
+                                topic = dirRoom.description,
+                                accountJid = acct
+                            )
+                            activeNavIndex = if (isMucJid(dirRoom.jid)) 0 else 1
+                        },
+                        onSaveRoomWithAccount = { dirRoom, acct ->
+                            val cleanAcct = acct?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                            val targetAcctObj = savedAccounts.find {
+                                it.jid.trim().substringBefore("/").equals(cleanAcct, ignoreCase = true)
+                            } ?: activeDiscoverAccount
+                            val alreadyBookmarked = mergedJoinedAndSavedRooms.any {
+                                it.jid.equals(dirRoom.jid, ignoreCase = true) && it.isBookmarked &&
+                                    (cleanAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.trim().substringBefore("/").lowercase() == cleanAcct)
+                            }
+                            if (alreadyBookmarked) {
+                                viewModel.toggleSaveRoom(dirRoom.jid, acct)
+                            } else {
+                                viewModel.saveRoom(
+                                    roomJid = dirRoom.jid,
+                                    roomName = dirRoom.name,
+                                    nickname = targetAcctObj.nickname,
+                                    topic = dirRoom.description,
+                                    accountJid = acct
+                                )
+                            }
+                        },
+                        onSelectJoinedRoomWithAccount = { jid, acct ->
+                            viewModel.selectRoom(jid, acct)
+                            if (!isMucJid(jid)) isDirectConversationOpen = true
+                            activeNavIndex = if (isMucJid(jid)) 0 else 1
+                        },
+                        onJoinDiscoveredRoomWithAccount = { discRoom, acct ->
+                            val targetAcctObj = savedAccounts.find {
+                                it.jid.trim().substringBefore("/").equals(acct?.trim()?.substringBefore("/"), ignoreCase = true)
+                            } ?: activeDiscoverAccount
+                            viewModel.joinOrCreateRoom(
+                                roomJid = discRoom.jid,
+                                roomName = discRoom.name,
+                                nickname = targetAcctObj.nickname,
+                                topic = discRoom.description.ifBlank { discRoom.subject },
+                                accountJid = acct
+                            )
+                            activeNavIndex = if (isMucJid(discRoom.jid)) 0 else 1
+                        },
+                        onDiscoverLocalForAccount = { acct ->
+                            viewModel.discoverLocalServices(acct)
+                        },
+                        onDiscoServerForAccount = { targetJid, node, acct ->
+                            viewModel.discoServer(targetJid, node, accountJid = acct)
+                        },
+                        onOpenCreateRoomForAccount = { acct ->
+                            joinCreatePreferredAccountJid = acct.orEmpty()
+                            viewModel.isJoinCreateDialogOpen.value = true
+                        },
+                        getRoomAvatarForAccount = { jid, acct ->
+                            viewModel.getRoomAvatar(jid, acct)
+                        }
                     )
                 }
 
@@ -2981,6 +3107,8 @@ fun MultiRoomMainScreen(
                                     roomName = room.name,
                                     nickname = nick,
                                     topic = room.topic,
+                                    password = room.password.orEmpty(),
+                                    saveToBookmarks = false,
                                     accountJid = acctArg
                                 )
                                 showBookmarksScreen = false
@@ -3516,20 +3644,29 @@ fun MultiRoomMainScreen(
     if (isJoinCreateOpen) {
         val joinStatus by viewModel.joinStatus.collectAsStateWithLifecycle()
         val isJoinLoading by viewModel.isJoinLoading.collectAsStateWithLifecycle()
-        
+        val initialJoinAcct = joinCreatePreferredAccountJid.ifBlank {
+            if (activeNavIndex == 3) discoverAccountJid else currentAccount.jid
+        }
+
         JoinCreateRoomDialog(
             defaultNickname = currentAccount.nickname,
             isLoading = isJoinLoading,
             status = joinStatus,
             defaultMucDomain = currentAccount.domain.trim().takeIf { it.isNotBlank() }?.let { "conference.$it" } ?: "",
-            onDismiss = { 
-                viewModel.isJoinCreateDialogOpen.value = false 
+            onDismiss = {
+                joinCreatePreferredAccountJid = ""
+                viewModel.isJoinCreateDialogOpen.value = false
                 viewModel.clearJoinStatus()
             },
             onJoinOrCreate = { jid, name, nick, topic, pwd, save ->
                 viewModel.joinOrCreateRoom(jid, name, nick, topic, pwd, save)
-                // activeNavIndex = 0 // Removed to keep dialog open if failure occurs
-            }
+            },
+            availableAccounts = savedAccounts,
+            selectedAccountJid = initialJoinAcct,
+            onJoinOrCreateWithAccount = { jid, name, nick, topic, pwd, save, acct ->
+                viewModel.joinOrCreateRoom(jid, name, nick, topic, pwd, save, accountJid = acct)
+            },
+            accountConnectionStatuses = accountConnectionStatuses
         )
     }
 
@@ -3884,11 +4021,13 @@ fun MultiRoomMainScreen(
         runCatching { RoomActionConfirmationType.valueOf(typeName) }.getOrNull()
     }
     val confirmTargetJid = pendingConfirmRoomJid
+    val confirmTargetAccountJid = pendingConfirmRoomAccountJid?.ifBlank { null }
     if (confirmActionEnum != null && !confirmTargetJid.isNullOrBlank()) {
         val displayRoomName = pendingConfirmRoomName?.ifBlank { confirmTargetJid } ?: confirmTargetJid
         val clearPendingAction = {
             pendingConfirmActionType = null
             pendingConfirmRoomJid = null
+            pendingConfirmRoomAccountJid = null
             pendingConfirmRoomName = null
             pendingConfirmRoomIsGroup = false
         }
@@ -3947,23 +4086,23 @@ fun MultiRoomMainScreen(
                     onClick = {
                         when (confirmActionEnum) {
                             RoomActionConfirmationType.DELETE_ROOM_OR_BOOKMARK -> {
-                                viewModel.deleteRoom(confirmTargetJid)
+                                viewModel.deleteRoom(confirmTargetJid, confirmTargetAccountJid)
                             }
                             RoomActionConfirmationType.CLEAR_CHAT_HISTORY -> {
-                                viewModel.clearRoomChatHistory(confirmTargetJid)
+                                viewModel.clearRoomChatHistory(confirmTargetJid, confirmTargetAccountJid)
                                 if (!pendingConfirmRoomIsGroup) {
                                     isDirectConversationOpen = false
                                 }
                             }
                             RoomActionConfirmationType.LEAVE_ROOM -> {
-                                viewModel.leaveRoom(confirmTargetJid)
+                                viewModel.leaveRoom(confirmTargetJid, confirmTargetAccountJid)
                             }
                             RoomActionConfirmationType.CLOSE_CONVERSATION -> {
-                                viewModel.closeConversation(confirmTargetJid)
+                                viewModel.closeConversation(confirmTargetJid, confirmTargetAccountJid)
                                 isDirectConversationOpen = false
                             }
                             RoomActionConfirmationType.BLOCK_CONTACT -> {
-                                viewModel.blockContact(confirmTargetJid)
+                                viewModel.blockContact(confirmTargetJid, confirmTargetAccountJid)
                                 Toast.makeText(context, strings.contactBlockedToast, Toast.LENGTH_SHORT).show()
                             }
                         }

@@ -140,7 +140,7 @@ fun OccupantRosterSheet(
     val dndCount = occupants.count { it.presence == UserPresence.DND }
 
     val filteredOccupants = remember(occupants, searchQuery, selectedRoleFilter) {
-        occupants.filter { occ ->
+        val filtered = occupants.filter { occ ->
             val matchesSearch = searchQuery.isBlank() ||
                 occ.nickname.contains(searchQuery, ignoreCase = true) ||
                 occ.statusText.contains(searchQuery, ignoreCase = true) ||
@@ -154,6 +154,19 @@ fun OccupantRosterSheet(
             }
             matchesSearch && matchesRole
         }
+        filtered.sortedWith(
+            compareBy<RoomOccupant> { occupant ->
+                val isOwner = occupant.role == OccupantRole.OWNER || occupant.affiliation == OccupantAffiliation.OWNER
+                val isAdmin = !isOwner && (occupant.role == OccupantRole.ADMIN || occupant.affiliation == OccupantAffiliation.ADMIN)
+                val isModerator = !isOwner && !isAdmin && (occupant.role == OccupantRole.MODERATOR)
+                when {
+                    isOwner -> 0
+                    isAdmin -> 1
+                    isModerator -> 2
+                    else -> 3
+                }
+            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.nickname }
+        )
     }
 
     androidx.compose.ui.window.Dialog(

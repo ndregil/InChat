@@ -597,6 +597,10 @@ interface AppStrings {
     val workManagerDesc: String
     val startAction: String
     val stopAction: String
+    val batteryOptPopupTitle: String
+    val batteryOptPopupMessage: String
+    val batteryOptPopupAllowBtn: String
+    val batteryOptPopupLaterBtn: String
     val autoTranslateTitle: String
     val autoTranslateOnDesc: String
     val autoTranslateOffDesc: String
@@ -1208,7 +1212,8 @@ interface AppStrings {
     val statusTargetAccountLabel: String get() = "Apply to:"
     val allAccountsOption: String get() = "All Accounts"
     val postAuthorAccountLabel: String get() = "Author account:"
-    val sendFromNicknameFormat: String get() = "Send from %1\$s..."
+    val sendFromNicknameFormat: String get() = "Send from %1\$s"
+    val alreadyJoinedBadge: String get() = "Joined"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

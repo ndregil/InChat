@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -135,7 +136,7 @@ class XmppConnectionService(
     private fun hasAnyReconnectableAccount(): Boolean {
         val accounts = repository.savedAccountsListSnapshot()
         if (accounts.isEmpty()) {
-            return repository.connectionErrorType.value != ConnectionErrorType.AUTH_FAILED
+            return false
         }
         val errorTypes = repository.accountConnectionErrorTypes.value
         val enabledAccounts = accounts.filter { it.isActive }
@@ -149,9 +150,7 @@ class XmppConnectionService(
     private fun hasDisconnectedEnabledAccount(): Boolean {
         val accounts = repository.savedAccountsListSnapshot()
         if (accounts.isEmpty()) {
-            val status = repository.connectionStatus.value
-            return (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) &&
-                repository.connectionErrorType.value != ConnectionErrorType.AUTH_FAILED
+            return false
         }
         val statuses = repository.accountConnectionStatuses.value
         val errorTypes = repository.accountConnectionErrorTypes.value
@@ -192,10 +191,11 @@ class XmppConnectionService(
             kotlinx.coroutines.flow.combine(
                 repository.connectionStatus,
                 repository.accountConnectionStatuses,
+                repository.accountConnectionErrorTypes,
                 repository.savedAccounts
-            ) { _, _, _ ->
+            ) { _, _, _, _ ->
                 hasDisconnectedEnabledAccount()
-            }.collectLatest { needsReconnect ->
+            }.distinctUntilChanged().collectLatest { needsReconnect ->
                 if (needsReconnect) {
                     isNetworkAvailable = checkInternetAvailable()
                     if (isNetworkAvailable) {

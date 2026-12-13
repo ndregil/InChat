@@ -950,6 +950,11 @@ class XmppConnectionManager(
     private var tcpConnection: XMPPTCPConnection? = null
 
     @Volatile
+    private var connectingConnection: XMPPTCPConnection? = null
+
+    private val connectGeneration = AtomicLong(0L)
+
+    @Volatile
     private var mucManager: MultiUserChatManager? = null
 
     @Volatile
@@ -1249,9 +1254,14 @@ class XmppConnectionManager(
             return@withContext Result.failure(IllegalStateException("Reconnect sedang berjalan"))
         }
 
+        val myGen = connectGeneration.get()
         var localConnection: XMPPTCPConnection? = null
         try {
             connectInProgress = true
+            if (myGen != connectGeneration.get()) {
+                _connectionStatus.value = ConnectionStatus.DISCONNECTED
+                return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
+            }
             _connectionStatus.value = ConnectionStatus.CONNECTING
             clearLastError()
 
@@ -1438,8 +1448,21 @@ class XmppConnectionManager(
                 Log.w(TAG, "onBeforeConnectPrepared warning: ${e.message}")
             }
 
+            if (myGen != connectGeneration.get()) {
+                shutdownCancelledConnection(connection)
+                _connectionStatus.value = ConnectionStatus.DISCONNECTED
+                return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
+            }
+
+            connectingConnection = connection
             connection.connect()
             Log.i(TAG, "TCP connection established.")
+
+            if (myGen != connectGeneration.get()) {
+                shutdownCancelledConnection(connection)
+                _connectionStatus.value = ConnectionStatus.DISCONNECTED
+                return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
+            }
 
             _connectionStatus.value = ConnectionStatus.AUTHENTICATING
             val resourcePart = Resourcepart.from(resource)
@@ -1449,10 +1472,17 @@ class XmppConnectionManager(
                 throw SmackException.SmackSaslException("Password diperlukan untuk autentikasi.")
             }
 
+            if (myGen != connectGeneration.get()) {
+                shutdownCancelledConnection(connection)
+                _connectionStatus.value = ConnectionStatus.DISCONNECTED
+                return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
+            }
+
             if (!connection.isAuthenticated) {
                 throw IllegalStateException("Autentikasi gagal: koneksi belum terautentikasi.")
             }
 
+            connectingConnection = null
             tcpConnection = connection
             mucManager = MultiUserChatManager.getInstanceFor(connection)
             chatManager = org.jivesoftware.smack.chat2.ChatManager.getInstanceFor(connection)
@@ -1512,6 +1542,14 @@ class XmppConnectionManager(
             clearLastError()
             Result.success(connection)
         } catch (e: Exception) {
+            val wasCancelled = e is kotlinx.coroutines.CancellationException || myGen != connectGeneration.get()
+            if (wasCancelled) {
+                Log.i(TAG, "Connect/Login cancelled (${e.message})")
+                shutdownCancelledConnection(localConnection)
+                safeDisconnectInternal()
+                _connectionStatus.value = ConnectionStatus.DISCONNECTED
+                return@withContext Result.failure(e)
+            }
             val isTransient = isTransientSocketDisconnect(e)
             if (isTransient) {
                 Log.w(TAG, "Connect/Login interrupted (network/transient): ${extractDeepestMessage(e)}")
@@ -1543,6 +1581,7 @@ class XmppConnectionManager(
             safeDisconnectInternal()
             Result.failure(e)
         } finally {
+            connectingConnection = null
             connectInProgress = false
         }
     }
@@ -1694,13 +1733,33 @@ class XmppConnectionManager(
         }
     }
 
+    private fun shutdownCancelledConnection(conn: XMPPTCPConnection?) {
+        if (conn == null) return
+        try {
+            ReconnectionManager.getInstanceFor(conn).disableAutomaticReconnection()
+        } catch (_: Exception) {}
+        try {
+            conn.removeConnectionListener(smackConnectionListener)
+            conn.instantShutdown()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed shutting down cancelled connection: ${e.message}")
+        }
+    }
+
     suspend fun disconnect() = withContext(Dispatchers.IO) {
+        connectGeneration.incrementAndGet()
+        val inflight = connectingConnection
+        connectingConnection = null
+        if (inflight != null && inflight !== tcpConnection) {
+            shutdownCancelledConnection(inflight)
+        }
         val hadConnection = tcpConnection != null
         sendUnavailablePresence()
         safeDisconnectInternal()
         if (!hadConnection) {
             notifySessionResetListeners()
         }
+        clearLastError()
         _connectionStatus.value = ConnectionStatus.DISCONNECTED
     }
 

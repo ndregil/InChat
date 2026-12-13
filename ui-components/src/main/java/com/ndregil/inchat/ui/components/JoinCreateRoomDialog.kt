@@ -1,5 +1,6 @@
 package com.ndregil.inchat.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,11 +12,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -77,7 +80,8 @@ fun JoinCreateRoomDialog(
     onJoinOrCreate: (roomJid: String, roomName: String, nickname: String, topic: String, password: String, saveToBookmarks: Boolean) -> Unit,
     availableAccounts: List<com.ndregil.inchat.data.model.XmppAccount> = emptyList(),
     selectedAccountJid: String = "",
-    onJoinOrCreateWithAccount: ((roomJid: String, roomName: String, nickname: String, topic: String, password: String, saveToBookmarks: Boolean, accountJid: String?) -> Unit)? = null
+    onJoinOrCreateWithAccount: ((roomJid: String, roomName: String, nickname: String, topic: String, password: String, saveToBookmarks: Boolean, accountJid: String?) -> Unit)? = null,
+    accountConnectionStatuses: Map<String, com.ndregil.inchat.data.model.ConnectionStatus> = emptyMap()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Buat Room, 1 = Gabung Room
@@ -208,30 +212,48 @@ fun JoinCreateRoomDialog(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
-                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                availableAccounts.forEach { acc ->
-                                    val isChosen = acc.jid.equals(chosenAccountJid, ignoreCase = true)
-                                    FilterChip(
-                                        selected = isChosen,
-                                        onClick = { chosenAccountJid = acc.jid },
-                                        label = {
-                                            Text(
-                                                text = acc.jid,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .height(28.dp)
-                                            .testTag("chip_join_account_${acc.jid}")
-                                    )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            availableAccounts.forEach { acc ->
+                                val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
+                                val isChosen = acc.jid.equals(chosenAccountJid, ignoreCase = true) ||
+                                    cleanJid.equals(chosenAccountJid.trim().substringBefore("/"), ignoreCase = true)
+                                val connStatus = accountConnectionStatuses[cleanJid]
+                                    ?: com.ndregil.inchat.data.model.ConnectionStatus.DISCONNECTED
+                                val dotColor = when {
+                                    !acc.isActive -> com.ndregil.inchat.ui.theme.OfflineGray
+                                    connStatus == com.ndregil.inchat.data.model.ConnectionStatus.CONNECTED -> com.ndregil.inchat.ui.theme.OnlineGreen
+                                    connStatus == com.ndregil.inchat.data.model.ConnectionStatus.CONNECTING ||
+                                        connStatus == com.ndregil.inchat.data.model.ConnectionStatus.AUTHENTICATING -> com.ndregil.inchat.ui.theme.AwayAmber
+                                    connStatus == com.ndregil.inchat.data.model.ConnectionStatus.ERROR -> com.ndregil.inchat.ui.theme.DndRed
+                                    else -> com.ndregil.inchat.ui.theme.OfflineGray
                                 }
+                                FilterChip(
+                                    selected = isChosen,
+                                    onClick = { chosenAccountJid = acc.jid },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = acc.jid,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("chip_join_account_${acc.jid}")
+                                )
                             }
                         }
                     }

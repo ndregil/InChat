@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import org.jivesoftware.smack.XMPPConnection
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Isolated XMPP session container for a single saved/enabled account.
@@ -79,6 +80,7 @@ class XmppAccountSession(
     val postOmemoSyncedRoomsForSession = ConcurrentHashMap.newKeySet<String>()
     val postOmemoSyncAttemptsForSession = ConcurrentHashMap<String, Int>()
     val omemoDecryptFailureCounts = ConcurrentHashMap<String, Int>()
+    val manuallyLeftRooms = ConcurrentHashMap.newKeySet<String>()
 
     val processedStanzaIdsLock = Any()
     val processedStanzaIds = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
@@ -97,6 +99,11 @@ class XmppAccountSession(
 
     @Volatile
     var isReleased: Boolean = false
+
+    val sessionEpoch = AtomicLong(0L)
+
+    @Volatile
+    var activeConnectJob: Job? = null
 
     init {
         smackCallManager.isBlockedChecker = { jid ->
@@ -120,8 +127,20 @@ class XmppAccountSession(
         }
     }
 
+    suspend fun cancelInFlightConnect() {
+        isReleased = true
+        sessionEpoch.incrementAndGet()
+        activeConnectJob?.cancel()
+        activeConnectJob = null
+        runCatching { smackConnectionManager.disconnect() }
+    }
+
     suspend fun disconnectAndRelease(leaveRooms: Boolean = true) {
         isReleased = true
+        sessionEpoch.incrementAndGet()
+        activeConnectJob?.cancel()
+        activeConnectJob = null
+        manuallyLeftRooms.clear()
         resetSessionTracking()
         mamSyncJobs.values.forEach { runCatching { it.cancel() } }
         mamSyncJobs.clear()
