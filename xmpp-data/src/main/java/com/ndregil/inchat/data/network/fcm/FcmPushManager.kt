@@ -92,6 +92,7 @@ object FcmPushManager {
     private const val KEY_FEED_LIKES_ENABLED = "feed_likes_enabled"
     private const val KEY_USER_CLOSED_APP = "user_closed_app"
     private const val KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested"
+    private const val KEY_BATTERY_OPT_PROMPT_SHOWN = "battery_opt_prompt_shown"
     private const val KEY_REG_ACCOUNT_JID = "xep0357_account_jid"
     private const val KEY_REG_PUSH_JID = "xep0357_push_jid"
     private const val KEY_REG_PUSH_NODE = "xep0357_push_node"
@@ -327,6 +328,16 @@ object FcmPushManager {
     fun markNotificationPermissionRequested(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_NOTIF_PERM_REQUESTED, true).apply()
+    }
+
+    fun hasShownBatteryOptimizationPrompt(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_BATTERY_OPT_PROMPT_SHOWN, false)
+    }
+
+    fun markBatteryOptimizationPromptShown(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_BATTERY_OPT_PROMPT_SHOWN, true).apply()
     }
 
     private fun normalizeAccountKey(accountJid: String): String =

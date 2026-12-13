@@ -91,7 +91,11 @@ fun AccountConnectionScreen(
         if (focusedKey.isNotBlank()) accountConnectionStatuses[focusedKey] ?: connectionStatus else connectionStatus
     }
     val focusedErrorMessage = remember(focusedKey, accountConnectionErrors, lastErrorMessage) {
-        if (focusedKey.isNotBlank()) accountConnectionErrors[focusedKey] ?: lastErrorMessage else lastErrorMessage
+        if (focusedKey.isNotBlank()) {
+            if (accountConnectionErrors.containsKey(focusedKey)) accountConnectionErrors[focusedKey] else lastErrorMessage
+        } else {
+            lastErrorMessage
+        }
     }
     var activeTabMode by remember(initialTab) {
         mutableIntStateOf(if (initialTab == 2) 2 else 1)
@@ -483,10 +487,13 @@ fun AccountConnectionScreen(
                                     selected = isSelected,
                                     onClick = {
                                         jidInput = acc.jid
+                                        passwordInput = ""
                                         nicknameInput = acc.nickname
                                         hostInput = acc.host
                                         portInput = acc.port.toString()
+                                        statusMsgInput = acc.statusMessage
                                         useTls = acc.useTls
+                                        showLoginAdvancedOptions = acc.host.isNotBlank() || acc.port != 5222 || !acc.useTls
                                         loginValidationError = null
                                     },
                                     label = {

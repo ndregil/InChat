@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -339,6 +341,7 @@ fun DiscoveredMucRoomsList(
 /**
  * Individual card item for a discovered MUC room with room avatar and explicit 'Join' button.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiscoveredRoomCardItem(
     room: DiscoveredRoom,
@@ -348,6 +351,7 @@ fun DiscoveredRoomCardItem(
     onBookmark: (() -> Unit)? = null,
     avatarBytes: ByteArray? = null,
     isBookmarked: Boolean = false,
+    joinedAccountJids: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -517,11 +521,11 @@ fun DiscoveredRoomCardItem(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Action Buttons Row: Bookmark & Join Button
-            Row(
+            // Action Buttons Row: Bookmark, Open Chat & Join Button
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (onBookmark != null) {
                     OutlinedButton(
@@ -540,11 +544,28 @@ fun DiscoveredRoomCardItem(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(if (isBookmarked) strings.savedBadge else strings.saveBtnShort, fontSize = 12.sp)
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
                 }
 
-                // Explicit, prominent Material 3 Join button
+                if (!isAlreadyJoined && joinedAccountJids.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onOpen,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_joined_other_room_button_${room.jid}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("${strings.openChatBtn} (${joinedAccountJids.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Explicit, prominent Material 3 Join / Open button
                 if (isAlreadyJoined) {
                     Button(
                         onClick = onOpen,

@@ -230,7 +230,7 @@ class XmppForegroundService : Service() {
                         String.format(
                             appStrings.accountsOnlineSummaryFormat,
                             snapshot.connectedCount,
-                            snapshot.enabledCount
+                            snapshot.savedCount
                         )
                     } else {
                         null

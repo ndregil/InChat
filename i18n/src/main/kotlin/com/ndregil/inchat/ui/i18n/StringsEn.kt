@@ -582,6 +582,10 @@ object EnglishStrings : AppStrings {
     override val workManagerDesc = "Modern system scheduling (Background)"
     override val startAction = "Start"
     override val stopAction = "Stop"
+    override val batteryOptPopupTitle = "Battery Optimization"
+    override val batteryOptPopupMessage = "Disable battery optimization so the system doesn't kill InChat when the screen is off, keeping your connection active and messages arriving."
+    override val batteryOptPopupAllowBtn = "Disable Optimization"
+    override val batteryOptPopupLaterBtn = "Later"
     override val autoTranslateTitle = "Auto-Translate Messages"
     override val autoTranslateOnDesc = "Incoming messages in contacts & rooms are translated automatically"
     override val autoTranslateOffDesc = "Automatic translator disabled"
@@ -1200,5 +1204,6 @@ object EnglishStrings : AppStrings {
     override val statusTargetAccountLabel = "Apply to:"
     override val allAccountsOption = "All Accounts"
     override val postAuthorAccountLabel = "Author account:"
-    override val sendFromNicknameFormat = "Send from %1\$s..."
+    override val sendFromNicknameFormat = "Send from %1\$s"
+    override val alreadyJoinedBadge = "Joined"
 }

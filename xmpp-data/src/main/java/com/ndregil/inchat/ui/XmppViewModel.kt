@@ -128,10 +128,31 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         return normalizeAccountKey(currentAccount.value.jid)
     }
 
+    private fun ensureForegroundServiceIfRunningAllowed() {
+        try {
+            if (!FcmPushManager.isUserClosedApp(getApplication())) {
+                com.ndregil.inchat.data.network.fcm.XmppForegroundService.startService(getApplication())
+            }
+        } catch (e: Exception) {
+            Log.w("XmppViewModel", "Unable to start foreground service: ${e.message}")
+        }
+    }
+
+    private suspend fun stopForegroundServiceIfNoEnabledAccounts() {
+        if (!repository.hasAnyEnabledAccount()) {
+            try {
+                com.ndregil.inchat.data.network.fcm.XmppForegroundService.stopService(getApplication())
+            } catch (e: Exception) {
+                Log.e("XmppViewModel", "Error stopping foreground service: ${e.message}")
+            }
+        }
+    }
+
     fun switchToSavedAccount(jid: String) {
         viewModelScope.launch {
             clearSelectedRoom()
             currentInputText.value = ""
+            ensureForegroundServiceIfRunningAllowed()
             repository.switchToSavedAccount(jid)
         }
     }
@@ -147,12 +168,19 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             if (!enabled && _selectedRoomAccountJid.value?.equals(normalizeAccountKey(jid), ignoreCase = true) == true) {
                 clearSelectedRoom()
             }
+            if (enabled) {
+                ensureForegroundServiceIfRunningAllowed()
+            }
             repository.setAccountEnabled(jid, enabled)
+            if (!enabled) {
+                stopForegroundServiceIfNoEnabledAccounts()
+            }
         }
     }
 
     fun reconnectAccount(jid: String) {
         viewModelScope.launch {
+            ensureForegroundServiceIfRunningAllowed()
             repository.reconnectAccount(jid)
         }
     }
@@ -163,6 +191,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 clearSelectedRoom()
             }
             repository.signOut(jid)
+            stopForegroundServiceIfNoEnabledAccounts()
         }
     }
     val stanzaLogs: StateFlow<List<StanzaLog>> = repository.stanzaLogs
@@ -738,15 +767,50 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
     // Saved / Bookmarked rooms
     val savedRooms: StateFlow<List<XmppRoom>> = combine(groupRooms, roomConfigs) { rooms, configs ->
+        val configByComposite = configs.associateBy { roomCompositeKey(it.accountJid, it.roomJid) }
         val bookmarkedComposite = configs.filter { it.isBookmarked }
             .map { roomCompositeKey(it.accountJid, it.roomJid) }
             .toSet()
         val bookmarkedBare = configs.filter { it.isBookmarked }.map { it.roomJid.lowercase() }.toSet()
-        rooms.filter { room ->
+        val matched = rooms.filter { room ->
             room.isBookmarked ||
                 bookmarkedComposite.contains(roomCompositeKey(room.accountJid, room.jid)) ||
                 (room.accountJid.isBlank() && bookmarkedBare.contains(room.jid.lowercase()))
+        }.map { room ->
+            val cfg = configByComposite[roomCompositeKey(room.accountJid, room.jid)]
+                ?: configs.firstOrNull {
+                    it.roomJid.equals(room.jid, ignoreCase = true) &&
+                        (room.accountJid.isBlank() || it.accountJid.isBlank())
+                }
+            if (cfg != null) {
+                room.copy(
+                    isBookmarked = room.isBookmarked || cfg.isBookmarked,
+                    isAutoJoin = room.isAutoJoin && cfg.isAutoJoin
+                )
+            } else {
+                room
+            }
         }
+        val matchedKeys = matched.map { roomCompositeKey(it.accountJid, it.jid) }.toSet()
+        val extraFromConfigs = configs.filter { cfg ->
+            cfg.isBookmarked && cfg.isGroupChat &&
+                !matchedKeys.contains(roomCompositeKey(cfg.accountJid, cfg.roomJid))
+        }.map { cfg ->
+            XmppRoom(
+                jid = cfg.roomJid,
+                name = cfg.roomName.ifBlank { "# " + cfg.roomJid.substringBefore("@") },
+                topic = cfg.subject,
+                myNickname = cfg.nickname,
+                isJoined = false,
+                isBookmarked = true,
+                colorHex = cfg.colorHex,
+                password = cfg.password,
+                isAutoJoin = cfg.isAutoJoin,
+                isGroupChat = true,
+                accountJid = cfg.accountJid
+            )
+        }
+        matched + extraFromConfigs
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -969,84 +1033,116 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val serverDiscoResult: StateFlow<ServerDiscoResult> = repository.serverDiscoResult
     val isDiscoServerLoading: StateFlow<Boolean> = repository.isDiscoServerLoading
 
-    // Local Service Discovery
-    private val _discoveredServices = MutableStateFlow<List<com.ndregil.inchat.data.model.DiscoveredItem>>(emptyList())
-    val discoveredServices: StateFlow<List<com.ndregil.inchat.data.model.DiscoveredItem>> = _discoveredServices.asStateFlow()
+    private val _discoverAccountJid = MutableStateFlow("")
+    val discoverAccountJid: StateFlow<String> = combine(
+        _discoverAccountJid,
+        currentAccount,
+        savedAccounts
+    ) { selected, current, saved ->
+        val cleanSelected = normalizeAccountKey(selected)
+        if (cleanSelected.isNotBlank() && saved.any { normalizeAccountKey(it.jid) == cleanSelected }) {
+            cleanSelected
+        } else {
+            val curClean = normalizeAccountKey(current.jid)
+            if (curClean.isNotBlank()) curClean
+            else normalizeAccountKey(saved.firstOrNull { it.isActive }?.jid ?: saved.firstOrNull()?.jid)
+        }
+    }.distinctUntilChanged().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = ""
+    )
 
-    private val _isServicesLoading = MutableStateFlow(false)
-    val isServicesLoading: StateFlow<Boolean> = _isServicesLoading.asStateFlow()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val discoverServerDiscoResult: StateFlow<ServerDiscoResult> = discoverAccountJid
+        .flatMapLatest { acct -> repository.observeServerDiscoResult(acct) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ServerDiscoResult())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val isDiscoverServerDiscoLoading: StateFlow<Boolean> = discoverAccountJid
+        .flatMapLatest { acct -> repository.observeIsDiscoServerLoading(acct) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    // Local Service Discovery (scoped per account JID)
+    private val _discoveredServicesByAccount = MutableStateFlow<Map<String, List<com.ndregil.inchat.data.model.DiscoveredItem>>>(emptyMap())
+    private val _servicesLoadingAccounts = MutableStateFlow<Set<String>>(emptySet())
+
+    val discoveredServices: StateFlow<List<com.ndregil.inchat.data.model.DiscoveredItem>> = combine(
+        _discoveredServicesByAccount,
+        discoverAccountJid
+    ) { map, acct ->
+        val clean = normalizeAccountKey(acct)
+        map[clean] ?: map[""] ?: emptyList()
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val isServicesLoading: StateFlow<Boolean> = combine(
+        _servicesLoadingAccounts,
+        discoverAccountJid
+    ) { loadingSet, acct ->
+        loadingSet.contains(normalizeAccountKey(acct))
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = false
+    )
+
+    fun selectDiscoverAccount(accountJid: String) {
+        val clean = normalizeAccountKey(accountJid)
+        if (clean.isBlank()) return
+        _discoverAccountJid.value = clean
+        val hasCached = _discoveredServicesByAccount.value[clean]?.isNotEmpty() == true
+        if (!hasCached && accountConnectionStatuses.value[clean] == ConnectionStatus.CONNECTED) {
+            discoverLocalServices(clean)
+        }
+    }
 
     fun discoverLocalServices(accountJid: String? = null) {
         viewModelScope.launch {
-            _isServicesLoading.value = true
-            val acct = normalizeAccountKey(accountJid ?: currentAccount.value.jid)
-            val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
+            val acct = normalizeAccountKey(accountJid ?: discoverAccountJid.value.ifBlank { currentAccount.value.jid })
+            _servicesLoadingAccounts.value = _servicesLoadingAccounts.value + acct
+            val accModel = savedAccounts.value.find { normalizeAccountKey(it.jid) == acct } ?: currentAccount.value
             val domain = accModel.domain.ifBlank { "trashserver.net" }
+            val fallbackItems = listOf(
+                com.ndregil.inchat.data.model.DiscoveredItem(
+                    jid = "conference.$domain",
+                    name = "Multi-User Chat (MUC)",
+                    node = "rooms"
+                ),
+                com.ndregil.inchat.data.model.DiscoveredItem(
+                    jid = "upload.$domain",
+                    name = "HTTP File Upload (XEP-0363)",
+                    node = "upload"
+                ),
+                com.ndregil.inchat.data.model.DiscoveredItem(
+                    jid = "proxy.$domain",
+                    name = "SOCKS5 Bytestreams Proxy",
+                    node = "bytestreams"
+                ),
+                com.ndregil.inchat.data.model.DiscoveredItem(
+                    jid = "pubsub.$domain",
+                    name = "Publish-Subscribe (PubSub / PEP)",
+                    node = "pubsub"
+                ),
+                com.ndregil.inchat.data.model.DiscoveredItem(
+                    jid = "vjud.$domain",
+                    name = "User Directory (JUD / XEP-0055)",
+                    node = "directory"
+                )
+            )
             try {
                 val result = repository.discoverItems(domain, accountJid = acct.ifBlank { null })
                 val items = result.getOrElse { emptyList() }
-                if (items.isNotEmpty()) {
-                    _discoveredServices.value = items
-                } else {
-                    _discoveredServices.value = listOf(
-                        com.ndregil.inchat.data.model.DiscoveredItem(
-                            jid = "conference.$domain",
-                            name = "Multi-User Chat (MUC)",
-                            node = "rooms"
-                        ),
-                        com.ndregil.inchat.data.model.DiscoveredItem(
-                            jid = "upload.$domain",
-                            name = "HTTP File Upload (XEP-0363)",
-                            node = "upload"
-                        ),
-                        com.ndregil.inchat.data.model.DiscoveredItem(
-                            jid = "proxy.$domain",
-                            name = "SOCKS5 Bytestreams Proxy",
-                            node = "bytestreams"
-                        ),
-                        com.ndregil.inchat.data.model.DiscoveredItem(
-                            jid = "pubsub.$domain",
-                            name = "Publish-Subscribe (PubSub / PEP)",
-                            node = "pubsub"
-                        ),
-                        com.ndregil.inchat.data.model.DiscoveredItem(
-                            jid = "vjud.$domain",
-                            name = "User Directory (JUD / XEP-0055)",
-                            node = "directory"
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                val domain = currentAccount.value.domain.ifBlank { "trashserver.net" }
-                _discoveredServices.value = listOf(
-                    com.ndregil.inchat.data.model.DiscoveredItem(
-                        jid = "conference.$domain",
-                        name = "Multi-User Chat (MUC)",
-                        node = "rooms"
-                    ),
-                    com.ndregil.inchat.data.model.DiscoveredItem(
-                        jid = "upload.$domain",
-                        name = "HTTP File Upload (XEP-0363)",
-                        node = "upload"
-                    ),
-                    com.ndregil.inchat.data.model.DiscoveredItem(
-                        jid = "proxy.$domain",
-                        name = "SOCKS5 Bytestreams Proxy",
-                        node = "bytestreams"
-                    ),
-                    com.ndregil.inchat.data.model.DiscoveredItem(
-                        jid = "pubsub.$domain",
-                        name = "Publish-Subscribe (PubSub / PEP)",
-                        node = "pubsub"
-                    ),
-                    com.ndregil.inchat.data.model.DiscoveredItem(
-                        jid = "vjud.$domain",
-                        name = "User Directory (JUD / XEP-0055)",
-                        node = "directory"
-                    )
+                _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (
+                    acct to if (items.isNotEmpty()) items else fallbackItems
                 )
+            } catch (e: Exception) {
+                _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (acct to fallbackItems)
             } finally {
-                _isServicesLoading.value = false
+                _servicesLoadingAccounts.value = _servicesLoadingAccounts.value - acct
             }
         }
     }
@@ -1466,8 +1562,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         val existingRoom = allRooms.value.find { room ->
             room.jid.equals(trimmedJid, ignoreCase = true) &&
                 (requestedAcct.isBlank() || room.accountJid.equals(requestedAcct, ignoreCase = true))
-        } ?: allRooms.value.find { it.jid.equals(trimmedJid, ignoreCase = true) }
-        val canonicalJid = existingRoom?.jid ?: trimmedJid
+        } ?: if (requestedAcct.isBlank()) {
+            allRooms.value.find { it.jid.equals(trimmedJid, ignoreCase = true) }
+        } else null
+        val anyAccountRoom = existingRoom ?: allRooms.value.find { it.jid.equals(trimmedJid, ignoreCase = true) }
+        val canonicalJid = existingRoom?.jid ?: anyAccountRoom?.jid ?: trimmedJid
         val resolvedAcct = requestedAcct.ifBlank {
             normalizeAccountKey(existingRoom?.accountJid).ifBlank { resolveSelectedAccount(canonicalJid) }
         }
@@ -1481,21 +1580,26 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             _roomMessageLimits.value = _roomMessageLimits.value + (limitKey to DEFAULT_LIMIT)
         }
         viewModelScope.launch {
-            // Check if it's already in the room list and if it's NOT joined yet
+            // Check if it's already in the room list for the target account and if it's NOT joined yet
             val room = existingRoom ?: allRooms.value.find {
                 it.jid.equals(canonicalJid, ignoreCase = true) &&
                     (resolvedAcct.isBlank() || it.accountJid.equals(resolvedAcct, ignoreCase = true))
-            } ?: allRooms.value.find { it.jid.equals(canonicalJid, ignoreCase = true) }
-            if (room != null && room.isGroupChat && !room.isJoined) {
+            } ?: if (requestedAcct.isBlank()) {
+                allRooms.value.find { it.jid.equals(canonicalJid, ignoreCase = true) }
+            } else null
+            val acctModel = savedAccounts.value.find {
+                normalizeAccountKey(it.jid) == resolvedAcct
+            } ?: currentAccount.value
+            val isGroup = room?.isGroupChat ?: anyAccountRoom?.isGroupChat ?: repository.isMucJid(canonicalJid, resolvedAcct.ifBlank { null })
+            if (isGroup && (room == null || !room.isJoined)) {
                 Log.i("XmppViewModel", "[$resolvedAcct] Selected room $canonicalJid is not joined. Triggering manual join...")
-                // Trigger manual join without overriding selection if user navigates away during connect
                 joinOrCreateRoom(
-                    roomJid = room.jid,
-                    roomName = room.name,
-                    nickname = room.myNickname,
-                    topic = room.topic,
-                    password = room.password ?: "",
-                    saveToBookmarks = room.isBookmarked,
+                    roomJid = room?.jid ?: canonicalJid,
+                    roomName = room?.name ?: anyAccountRoom?.name ?: canonicalJid.substringBefore("@"),
+                    nickname = room?.myNickname?.ifBlank { acctModel.nickname } ?: acctModel.nickname,
+                    topic = room?.topic ?: anyAccountRoom?.topic ?: "",
+                    password = room?.password ?: "",
+                    saveToBookmarks = room?.isBookmarked ?: false,
                     selectOnSuccess = false,
                     accountJid = resolvedAcct.ifBlank { null }
                 )
@@ -2099,11 +2203,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun leaveRoom(roomJid: String, accountJid: String? = null) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         val currentRooms = allRooms.value
-        // Find another room to switch to (ONLY joined rooms)
-        val nextRoom = currentRooms.firstOrNull {
-            !(it.jid.equals(roomJid, ignoreCase = true) && (acct.isBlank() || it.accountJid.equals(acct, ignoreCase = true))) &&
-                it.isJoined
+        val isTargetRoom: (XmppRoom) -> Boolean = {
+            it.jid.equals(roomJid, ignoreCase = true) &&
+                (acct.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(acct, ignoreCase = true))
         }
+        // Switch only to another joined GROUP room (never a 1-on-1 DM), or back to room list (null)
+        val joinedOtherGroupRooms = currentRooms.filter { !isTargetRoom(it) && it.isGroupChat && it.isJoined }
+        val nextRoom = joinedOtherGroupRooms.firstOrNull {
+            acct.isNotBlank() && it.accountJid.equals(acct, ignoreCase = true)
+        } ?: joinedOtherGroupRooms.firstOrNull()
 
         // Move to the next room window or back to list immediately
         val matchesSelected = _selectedRoomJid.value?.equals(roomJid, ignoreCase = true) == true &&
@@ -2130,12 +2238,12 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val matchesSelected = _selectedRoomJid.value?.equals(roomJid, ignoreCase = true) == true &&
                 (_selectedRoomAccountJid.value.isNullOrBlank() || acct.isBlank() || _selectedRoomAccountJid.value.equals(acct, ignoreCase = true))
             if (matchesSelected) {
-                val next = allRooms.value.firstOrNull {
-                    !(it.jid.equals(roomJid, ignoreCase = true) && (acct.isBlank() || it.accountJid.equals(acct, ignoreCase = true))) &&
-                        it.isJoined
-                } ?: allRooms.value.firstOrNull {
-                    !(it.jid.equals(roomJid, ignoreCase = true) && (acct.isBlank() || it.accountJid.equals(acct, ignoreCase = true)))
+                val isTargetRoom: (XmppRoom) -> Boolean = {
+                    it.jid.equals(roomJid, ignoreCase = true) &&
+                        (acct.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(acct, ignoreCase = true))
                 }
+                val remainingGroups = allRooms.value.filter { !isTargetRoom(it) && it.isGroupChat }
+                val next = remainingGroups.firstOrNull { it.isJoined }
                 setSelectedRoomJid(next?.jid, next?.accountJid)
             }
         }
@@ -2548,19 +2656,37 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun connectAndRedirectIfAuthenticated(account: XmppAccount, password: String = "") {
+        ensureForegroundServiceIfRunningAllowed()
         repository.connect(account, password)
-        val normJid = normalizeAccountKey(
-            account.jid.ifBlank {
-                if (account.username.isNotBlank() && account.domain.isNotBlank()) "${account.username.trim()}@${account.domain.trim()}" else ""
+        val rawCandidateJid = account.jid.ifBlank {
+            if (account.username.isNotBlank() && account.domain.isNotBlank()) {
+                "${account.username.trim()}@${account.domain.trim()}"
+            } else {
+                ""
             }
+        }
+        val normJid = normalizeAccountKey(
+            com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeJid(rawCandidateJid)
         )
-        val acctStatus = accountConnectionStatuses.value[normJid]
-        val isAuthenticated = acctStatus == ConnectionStatus.CONNECTED ||
-            (normJid.isBlank() && connectionStatus.value == ConnectionStatus.CONNECTED) ||
-            repository.getSession(normJid)?.smackConnectionManager?.isAuthenticated() == true ||
-            repository.smackConnectionManager.isAuthenticated()
+        val acctStatus = if (normJid.isNotBlank()) accountConnectionStatuses.value[normJid] else null
+        val isAuthenticated = if (normJid.isNotBlank()) {
+            acctStatus == ConnectionStatus.CONNECTED ||
+                repository.getSession(normJid)?.smackConnectionManager?.isAuthenticated() == true
+        } else {
+            connectionStatus.value == ConnectionStatus.CONNECTED ||
+                repository.smackConnectionManager.isAuthenticated()
+        }
         if (isAuthenticated) {
             _navigateToContactsToken.value = System.nanoTime()
+        } else {
+            val targetErr = if (normJid.isNotBlank()) {
+                repository.accountConnectionErrors.value[normJid]
+            } else {
+                repository.connectionError.value
+            }
+            if (!targetErr.isNullOrBlank()) {
+                autoJoinToastStatus.value = "Gagal terhubung ($normJid): $targetErr"
+            }
         }
     }
 
@@ -2572,13 +2698,17 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addAndConnectAccount(jid: String, password: String, host: String, port: Int, useTls: Boolean) {
         viewModelScope.launch {
-            val username = jid.substringBefore("@")
-            val domain = jid.substringAfter("@")
+            val cleanJid = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeJid(jid.trim())
+            val username = cleanJid.substringBefore("@", "").trim()
+            val cleanDomain = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeDomain(
+                cleanJid.substringAfter("@", "")
+            )
+            val cleanHost = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeHost(host.trim(), cleanDomain)
             val account = XmppAccount(
-                jid = jid,
+                jid = if (username.isNotBlank() && cleanDomain.isNotBlank()) "$username@$cleanDomain" else cleanJid,
                 username = username,
-                domain = domain,
-                host = host,
+                domain = cleanDomain,
+                host = cleanHost,
                 port = port,
                 useTls = useTls
             )
@@ -2637,12 +2767,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut(onComplete: () -> Unit = {}) {
         setSelectedRoomJid(null)
         viewModelScope.launch {
-            try {
-                com.ndregil.inchat.data.network.fcm.XmppForegroundService.stopService(getApplication())
-            } catch (e: Exception) {
-                Log.e("XmppViewModel", "Error stopping service on sign out: ${e.message}")
-            }
             repository.signOut()
+            stopForegroundServiceIfNoEnabledAccounts()
             onComplete()
         }
     }

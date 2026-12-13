@@ -3,9 +3,12 @@ package com.ndregil.inchat.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,14 +23,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
@@ -36,7 +42,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
@@ -57,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Surface
@@ -97,16 +103,51 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ndregil.inchat.data.model.ConnectionStatus
+import com.ndregil.inchat.data.model.DiscoveredRoom
 import com.ndregil.inchat.data.model.PublicDirectoryRoom
 import com.ndregil.inchat.data.model.ServerDiscoResult
+import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.data.model.XmppRoom
 import com.ndregil.inchat.ui.components.DiscoveredRoomCardItem
 import com.ndregil.inchat.ui.components.RoomAvatarBadge
 import com.ndregil.inchat.ui.components.XmppServiceType
+import com.ndregil.inchat.ui.theme.AwayAmber
+import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
+import com.ndregil.inchat.ui.theme.OfflineGray
+import com.ndregil.inchat.ui.theme.OnlineGreen
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+private sealed class PendingDiscoverAccountAction {
+    abstract val roomJid: String
+    abstract val roomName: String
+
+    data class SaveDirectoryRoom(val room: PublicDirectoryRoom) : PendingDiscoverAccountAction() {
+        override val roomJid: String get() = room.jid
+        override val roomName: String get() = room.name
+    }
+
+    data class JoinDirectoryRoom(val room: PublicDirectoryRoom) : PendingDiscoverAccountAction() {
+        override val roomJid: String get() = room.jid
+        override val roomName: String get() = room.name
+    }
+
+    data class JoinDiscoveredRoom(val room: DiscoveredRoom) : PendingDiscoverAccountAction() {
+        override val roomJid: String get() = room.jid
+        override val roomName: String get() = room.name.ifBlank { room.jid }
+    }
+
+    data class OpenRoom(
+        override val roomJid: String,
+        override val roomName: String
+    ) : PendingDiscoverAccountAction()
+}
+
+private fun normalizeDiscoverBareJid(jid: String): String =
+    jid.trim().substringBefore("/").lowercase()
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RoomDirectoryScreen(
     directoryRooms: List<PublicDirectoryRoom>,
@@ -124,15 +165,57 @@ fun RoomDirectoryScreen(
     serverDiscoResult: ServerDiscoResult = ServerDiscoResult(),
     isDiscoServerLoading: Boolean = false,
     onDiscoServer: (String, String?) -> Unit = { _, _ -> },
-    onJoinDiscoveredRoom: ((com.ndregil.inchat.data.model.DiscoveredRoom) -> Unit)? = null,
+    onJoinDiscoveredRoom: ((DiscoveredRoom) -> Unit)? = null,
     avatarRevision: Int = 0,
     getRoomAvatar: ((String) -> ByteArray?)? = null,
-    onOpenDrawer: (() -> Unit)? = null
+    onOpenDrawer: (() -> Unit)? = null,
+    availableAccounts: List<XmppAccount> = emptyList(),
+    selectedAccountJid: String = "",
+    onSelectAccountJid: ((String) -> Unit)? = null,
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    onJoinRoomWithAccount: ((PublicDirectoryRoom, String?) -> Unit)? = null,
+    onSaveRoomWithAccount: ((PublicDirectoryRoom, String?) -> Unit)? = null,
+    onSelectJoinedRoomWithAccount: ((String, String?) -> Unit)? = null,
+    onJoinDiscoveredRoomWithAccount: ((DiscoveredRoom, String?) -> Unit)? = null,
+    onDiscoverLocalForAccount: ((String?) -> Unit)? = null,
+    onDiscoServerForAccount: ((String, String?, String?) -> Unit)? = null,
+    onOpenCreateRoomForAccount: ((String?) -> Unit)? = null,
+    getRoomAvatarForAccount: ((String, String?) -> ByteArray?)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
     // Compose BOM 2024.10.00 belum memiliki LocalClipboard (Compose 1.8+); pertahankan LocalClipboardManager.
     val clipboardManager = LocalClipboardManager.current
+
+    val hasMultiAccount = availableAccounts.size > 1
+    var fallbackSelectedAccountJid by rememberSaveable {
+        mutableStateOf(
+            normalizeDiscoverBareJid(
+                selectedAccountJid.ifBlank {
+                    availableAccounts.firstOrNull { it.isActive }?.jid
+                        ?: availableAccounts.firstOrNull()?.jid.orEmpty()
+                }
+            )
+        )
+    }
+    val effectiveSelectedAcct = remember(selectedAccountJid, fallbackSelectedAccountJid, availableAccounts) {
+        val explicit = normalizeDiscoverBareJid(selectedAccountJid)
+        val local = normalizeDiscoverBareJid(fallbackSelectedAccountJid)
+        when {
+            explicit.isNotBlank() && (availableAccounts.isEmpty() || availableAccounts.any { normalizeDiscoverBareJid(it.jid) == explicit }) -> explicit
+            local.isNotBlank() && (availableAccounts.isEmpty() || availableAccounts.any { normalizeDiscoverBareJid(it.jid) == local }) -> local
+            else -> normalizeDiscoverBareJid(
+                availableAccounts.firstOrNull { it.isActive }?.jid
+                    ?: availableAccounts.firstOrNull()?.jid.orEmpty()
+            )
+        }
+    }
+    val selectedAccountObj = remember(availableAccounts, effectiveSelectedAcct) {
+        availableAccounts.find { normalizeDiscoverBareJid(it.jid) == effectiveSelectedAcct }
+    }
+    val effectiveServerDomain = remember(selectedAccountObj, serverDomain) {
+        selectedAccountObj?.domain?.takeIf { it.isNotBlank() } ?: serverDomain
+    }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var discoInput by rememberSaveable(serverDiscoResult.targetJid) {
@@ -144,6 +227,7 @@ fun RoomDirectoryScreen(
     var showComplianceDialog by remember { mutableStateOf(false) }
     var discoveryMode by rememberSaveable { mutableIntStateOf(0) } // 0: Global Search, 1: Disco Server, 2: Local Services
     var selectedService by remember { mutableStateOf<com.ndregil.inchat.data.model.DiscoveredItem?>(null) }
+    var pendingAccountAction by remember { mutableStateOf<PendingDiscoverAccountAction?>(null) }
 
     var hasRequestedInitialDirectory by rememberSaveable { mutableStateOf(false) }
     var lastDispatchedSearchQuery by rememberSaveable { mutableStateOf(searchQuery) }
@@ -151,6 +235,57 @@ fun RoomDirectoryScreen(
     fun dispatchDirectorySearch(query: String) {
         lastDispatchedSearchQuery = query
         onRefresh(query)
+    }
+
+    fun dispatchDiscoverLocal(targetAcct: String = effectiveSelectedAcct) {
+        val acctArg = targetAcct.ifBlank { null }
+        if (onDiscoverLocalForAccount != null) {
+            onDiscoverLocalForAccount(acctArg)
+        } else {
+            onDiscoverLocal()
+        }
+    }
+
+    fun dispatchDiscoServer(target: String, node: String?, acctOverride: String = effectiveSelectedAcct) {
+        val acctArg = acctOverride.ifBlank { null }
+        if (onDiscoServerForAccount != null) {
+            onDiscoServerForAccount(target, node, acctArg)
+        } else {
+            onDiscoServer(target, node)
+        }
+    }
+
+    fun executeSaveForAccount(room: PublicDirectoryRoom, targetAcct: String?) {
+        if (onSaveRoomWithAccount != null) {
+            onSaveRoomWithAccount(room, targetAcct)
+        } else {
+            onSaveRoom?.invoke(room)
+        }
+    }
+
+    fun executeJoinDirectoryForAccount(room: PublicDirectoryRoom, targetAcct: String?) {
+        if (onJoinRoomWithAccount != null) {
+            onJoinRoomWithAccount(room, targetAcct)
+        } else {
+            onJoinRoom(room)
+        }
+    }
+
+    fun executeJoinDiscoveredForAccount(room: DiscoveredRoom, targetAcct: String?) {
+        when {
+            onJoinDiscoveredRoomWithAccount != null -> onJoinDiscoveredRoomWithAccount(room, targetAcct)
+            onJoinDiscoveredRoom != null -> onJoinDiscoveredRoom(room)
+            onJoinRoomWithAccount != null -> onJoinRoomWithAccount(room.toPublicDirectoryRoom(), targetAcct)
+            else -> onJoinRoom(room.toPublicDirectoryRoom())
+        }
+    }
+
+    fun executeOpenRoomForAccount(roomJid: String, targetAcct: String?) {
+        if (onSelectJoinedRoomWithAccount != null) {
+            onSelectJoinedRoomWithAccount(roomJid, targetAcct)
+        } else {
+            onSelectJoinedRoom(roomJid)
+        }
     }
 
     LaunchedEffect(discoveryMode) {
@@ -186,7 +321,7 @@ fun RoomDirectoryScreen(
         discoInput = clean
         discoFilterQuery = ""
         activeDiscoNode = node
-        onDiscoServer(clean, node)
+        dispatchDiscoServer(clean, node)
     }
 
     selectedService?.let { service ->
@@ -273,11 +408,15 @@ fun RoomDirectoryScreen(
                         Text(strings.discoThisService, fontSize = 13.sp)
                     }
 
-                    if (serviceType.isMuc && onOpenCreateRoom != null) {
+                    if (serviceType.isMuc && (onOpenCreateRoomForAccount != null || onOpenCreateRoom != null)) {
                         OutlinedButton(
                             onClick = {
                                 selectedService = null
-                                onOpenCreateRoom()
+                                if (onOpenCreateRoomForAccount != null) {
+                                    onOpenCreateRoomForAccount(effectiveSelectedAcct.ifBlank { null })
+                                } else {
+                                    onOpenCreateRoom?.invoke()
+                                }
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -317,9 +456,30 @@ fun RoomDirectoryScreen(
         )
     }
 
+    pendingAccountAction?.let { action ->
+        DiscoverActionAccountPickerDialog(
+            action = action,
+            availableAccounts = availableAccounts,
+            defaultSelectedAccountJid = effectiveSelectedAcct,
+            joinedRooms = joinedRooms,
+            accountConnectionStatuses = accountConnectionStatuses,
+            onDismiss = { pendingAccountAction = null },
+            onConfirm = { chosenAccountJid ->
+                val targetAcct = chosenAccountJid.ifBlank { null }
+                when (action) {
+                    is PendingDiscoverAccountAction.SaveDirectoryRoom -> executeSaveForAccount(action.room, targetAcct)
+                    is PendingDiscoverAccountAction.JoinDirectoryRoom -> executeJoinDirectoryForAccount(action.room, targetAcct)
+                    is PendingDiscoverAccountAction.JoinDiscoveredRoom -> executeJoinDiscoveredForAccount(action.room, targetAcct)
+                    is PendingDiscoverAccountAction.OpenRoom -> executeOpenRoomForAccount(action.roomJid, targetAcct)
+                }
+                pendingAccountAction = null
+            }
+        )
+    }
+
     if (showComplianceDialog) {
         com.ndregil.inchat.ui.components.ComplianceSuiteDialog(
-            serviceName = if (discoveryMode == 0) "search.jabber.network" else serverDomain,
+            serviceName = if (discoveryMode == 0) "search.jabber.network" else effectiveServerDomain,
             onDismiss = { showComplianceDialog = false }
         )
     }
@@ -367,7 +527,7 @@ fun RoomDirectoryScreen(
                                 text = when (discoveryMode) {
                                     0 -> "search.jabber.network"
                                     1 -> serverDiscoResult.targetJid.ifBlank { strings.xmppServiceDiscoveryTitle }
-                                    else -> serverDomain
+                                    else -> effectiveServerDomain
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontSize = 12.sp,
@@ -393,10 +553,10 @@ fun RoomDirectoryScreen(
                                     }
                                     val node = if (hasResult) activeDiscoNode else null
                                     if (target.isNotBlank()) {
-                                        onDiscoServer(target, node)
+                                        dispatchDiscoServer(target, node)
                                     }
                                 }
-                                else -> onDiscoverLocal()
+                                else -> dispatchDiscoverLocal()
                             }
                         },
                         modifier = Modifier.size(44.dp)
@@ -457,10 +617,25 @@ fun RoomDirectoryScreen(
                     onClick = {
                         if (discoveryMode != 2) discoHistory.clear()
                         discoveryMode = 2
-                        onDiscoverLocal()
+                        dispatchDiscoverLocal()
                     },
                     modifier = Modifier.height(38.dp),
                     text = { Text(strings.localServicesTab, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                )
+            }
+
+            if (hasMultiAccount) {
+                DiscoverAccountSelectorRow(
+                    availableAccounts = availableAccounts,
+                    selectedAccountJid = effectiveSelectedAcct,
+                    accountConnectionStatuses = accountConnectionStatuses,
+                    onSelectAccount = { cleanJid ->
+                        fallbackSelectedAccountJid = cleanJid
+                        onSelectAccountJid?.invoke(cleanJid)
+                        if (discoveryMode == 2) {
+                            dispatchDiscoverLocal(cleanJid)
+                        }
+                    }
                 )
             }
 
@@ -709,7 +884,7 @@ fun RoomDirectoryScreen(
                                 discoInput = backTarget.first
                                 discoFilterQuery = ""
                                 activeDiscoNode = backTarget.second
-                                onDiscoServer(backTarget.first, backTarget.second)
+                                dispatchDiscoServer(backTarget.first, backTarget.second)
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
@@ -743,7 +918,7 @@ fun RoomDirectoryScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${strings.serverServicesTitle} $serverDomain",
+                                text = "${strings.serverServicesTitle} $effectiveServerDomain",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
@@ -755,7 +930,7 @@ fun RoomDirectoryScreen(
                             )
                         }
                         IconButton(
-                            onClick = onDiscoverLocal,
+                            onClick = { dispatchDiscoverLocal() },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = strings.rescanAction, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
@@ -783,7 +958,7 @@ fun RoomDirectoryScreen(
                             text = when (discoveryMode) {
                                 0 -> strings.loadingGlobalRooms
                                 1 -> "${strings.discoveringServer} ${discoInput.trim().ifBlank { strings.serverFallback }}..."
-                                else -> "${strings.scanningLocalServer} $serverDomain..."
+                                else -> "${strings.scanningLocalServer} $effectiveServerDomain..."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -840,19 +1015,58 @@ fun RoomDirectoryScreen(
                         contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp)
                     ) {
                         items(uniqueDirectoryRooms, key = { it.jid }) { roomItem ->
-                            val isAlreadyJoined = joinedRooms.any { it.jid.equals(roomItem.jid, ignoreCase = true) && it.isJoined }
-                            val isBookmarked = joinedRooms.any { it.jid.equals(roomItem.jid, ignoreCase = true) && it.isBookmarked }
-                            val avatarBytes = remember(roomItem.jid, avatarRevision, getRoomAvatar) {
-                                getRoomAvatar?.invoke(roomItem.jid)
+                            val joinedForRoom = joinedRooms.filter {
+                                it.jid.equals(roomItem.jid, ignoreCase = true) && it.isJoined
+                            }
+                            val bookmarkedForRoom = joinedRooms.filter {
+                                it.jid.equals(roomItem.jid, ignoreCase = true) && it.isBookmarked
+                            }
+                            val isAlreadyJoined = joinedForRoom.any {
+                                !hasMultiAccount || effectiveSelectedAcct.isBlank() || it.accountJid.isBlank() ||
+                                    normalizeDiscoverBareJid(it.accountJid) == effectiveSelectedAcct
+                            }
+                            val isBookmarked = bookmarkedForRoom.any {
+                                !hasMultiAccount || effectiveSelectedAcct.isBlank() || it.accountJid.isBlank() ||
+                                    normalizeDiscoverBareJid(it.accountJid) == effectiveSelectedAcct
+                            }
+                            val joinedAccountJids = remember(joinedForRoom) {
+                                joinedForRoom.mapNotNull { r ->
+                                    normalizeDiscoverBareJid(r.accountJid).takeIf { it.isNotBlank() }
+                                }.distinct()
+                            }
+                            val avatarBytes = remember(roomItem.jid, effectiveSelectedAcct, avatarRevision, getRoomAvatarForAccount, getRoomAvatar) {
+                                getRoomAvatarForAccount?.invoke(roomItem.jid, effectiveSelectedAcct.ifBlank { null })
+                                    ?: getRoomAvatar?.invoke(roomItem.jid)
                             }
                             DirectoryRoomCard(
                                 roomItem = roomItem,
                                 isAlreadyJoined = isAlreadyJoined,
                                 isBookmarked = isBookmarked,
+                                joinedAccountJids = if (hasMultiAccount) joinedAccountJids else emptyList(),
                                 avatarBytes = avatarBytes,
-                                onSelectJoinedRoom = onSelectJoinedRoom,
-                                onJoinRoom = onJoinRoom,
-                                onSaveRoom = onSaveRoom
+                                onSelectJoinedRoom = { jid ->
+                                    if (hasMultiAccount) {
+                                        pendingAccountAction = PendingDiscoverAccountAction.OpenRoom(jid, roomItem.name)
+                                    } else {
+                                        executeOpenRoomForAccount(jid, effectiveSelectedAcct.ifBlank { null })
+                                    }
+                                },
+                                onJoinRoom = { dirRoom ->
+                                    if (hasMultiAccount) {
+                                        pendingAccountAction = PendingDiscoverAccountAction.JoinDirectoryRoom(dirRoom)
+                                    } else {
+                                        executeJoinDirectoryForAccount(dirRoom, effectiveSelectedAcct.ifBlank { null })
+                                    }
+                                },
+                                onSaveRoom = if (onSaveRoomWithAccount != null || onSaveRoom != null) {
+                                    { dirRoom ->
+                                        if (hasMultiAccount) {
+                                            pendingAccountAction = PendingDiscoverAccountAction.SaveDirectoryRoom(dirRoom)
+                                        } else {
+                                            executeSaveForAccount(dirRoom, effectiveSelectedAcct.ifBlank { null })
+                                        }
+                                    }
+                                } else null
                             )
                         }
                     }
@@ -919,7 +1133,7 @@ fun RoomDirectoryScreen(
                                         val hasResult = serverDiscoResult.targetJid.isNotBlank()
                                         val target = if (hasResult) serverDiscoResult.targetJid else discoInput.trim()
                                         val node = if (hasResult) activeDiscoNode else null
-                                        if (target.isNotBlank()) onDiscoServer(target, node)
+                                        if (target.isNotBlank()) dispatchDiscoServer(target, node)
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
@@ -1140,27 +1354,62 @@ fun RoomDirectoryScreen(
                                     filteredRooms,
                                     key = { "room_${it.jid}" }
                                 ) { room ->
-                                    val isAlreadyJoined = joinedRooms.any { it.jid.equals(room.jid, ignoreCase = true) && it.isJoined }
-                                    val isBookmarked = joinedRooms.any { it.jid.equals(room.jid, ignoreCase = true) && it.isBookmarked }
-                                    val avatarBytes = remember(room.jid, avatarRevision, getRoomAvatar) {
-                                        getRoomAvatar?.invoke(room.jid)
+                                    val joinedForRoom = joinedRooms.filter {
+                                        it.jid.equals(room.jid, ignoreCase = true) && it.isJoined
+                                    }
+                                    val bookmarkedForRoom = joinedRooms.filter {
+                                        it.jid.equals(room.jid, ignoreCase = true) && it.isBookmarked
+                                    }
+                                    val isAlreadyJoined = joinedForRoom.any {
+                                        !hasMultiAccount || effectiveSelectedAcct.isBlank() || it.accountJid.isBlank() ||
+                                            normalizeDiscoverBareJid(it.accountJid) == effectiveSelectedAcct
+                                    }
+                                    val isBookmarked = bookmarkedForRoom.any {
+                                        !hasMultiAccount || effectiveSelectedAcct.isBlank() || it.accountJid.isBlank() ||
+                                            normalizeDiscoverBareJid(it.accountJid) == effectiveSelectedAcct
+                                    }
+                                    val joinedAccountJids = remember(joinedForRoom) {
+                                        joinedForRoom.mapNotNull { r ->
+                                            normalizeDiscoverBareJid(r.accountJid).takeIf { it.isNotBlank() }
+                                        }.distinct()
+                                    }
+                                    val avatarBytes = remember(room.jid, effectiveSelectedAcct, avatarRevision, getRoomAvatarForAccount, getRoomAvatar) {
+                                        getRoomAvatarForAccount?.invoke(room.jid, effectiveSelectedAcct.ifBlank { null })
+                                            ?: getRoomAvatar?.invoke(room.jid)
                                     }
                                     DiscoveredRoomCardItem(
                                         room = room,
                                         isAlreadyJoined = isAlreadyJoined,
                                         isBookmarked = isBookmarked,
+                                        joinedAccountJids = if (hasMultiAccount) joinedAccountJids else emptyList(),
                                         avatarBytes = avatarBytes,
                                         onJoin = {
-                                            if (onJoinDiscoveredRoom != null) {
-                                                onJoinDiscoveredRoom(room)
+                                            if (hasMultiAccount) {
+                                                pendingAccountAction = PendingDiscoverAccountAction.JoinDiscoveredRoom(room)
                                             } else {
-                                                onJoinRoom(room.toPublicDirectoryRoom())
+                                                executeJoinDiscoveredForAccount(room, effectiveSelectedAcct.ifBlank { null })
                                             }
                                         },
-                                        onOpen = { onSelectJoinedRoom(room.jid) },
-                                        onBookmark = onSaveRoom?.let { saveFn ->
-                                            { saveFn(room.toPublicDirectoryRoom()) }
-                                        }
+                                        onOpen = {
+                                            if (hasMultiAccount) {
+                                                pendingAccountAction = PendingDiscoverAccountAction.OpenRoom(
+                                                    roomJid = room.jid,
+                                                    roomName = room.name.ifBlank { room.jid }
+                                                )
+                                            } else {
+                                                executeOpenRoomForAccount(room.jid, effectiveSelectedAcct.ifBlank { null })
+                                            }
+                                        },
+                                        onBookmark = if (onSaveRoomWithAccount != null || onSaveRoom != null) {
+                                            {
+                                                val asDir = room.toPublicDirectoryRoom()
+                                                if (hasMultiAccount) {
+                                                    pendingAccountAction = PendingDiscoverAccountAction.SaveDirectoryRoom(asDir)
+                                                } else {
+                                                    executeSaveForAccount(asDir, effectiveSelectedAcct.ifBlank { null })
+                                                }
+                                            }
+                                        } else null
                                     )
                                 }
                             }
@@ -1197,14 +1446,14 @@ fun RoomDirectoryScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "${strings.noLocalServicesDesc} $serverDomain",
+                                text = "${strings.noLocalServicesDesc} $effectiveServerDomain",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             Button(
-                                onClick = onDiscoverLocal,
+                                onClick = { dispatchDiscoverLocal() },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
@@ -1232,6 +1481,7 @@ fun RoomDirectoryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DirectoryRoomCard(
     roomItem: PublicDirectoryRoom,
@@ -1240,7 +1490,8 @@ fun DirectoryRoomCard(
     onJoinRoom: (PublicDirectoryRoom) -> Unit,
     onSaveRoom: ((PublicDirectoryRoom) -> Unit)? = null,
     avatarBytes: ByteArray? = null,
-    isBookmarked: Boolean = false
+    isBookmarked: Boolean = false,
+    joinedAccountJids: List<String> = emptyList()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val contactFontSizeSp = LocalThemePreferences.current.contactFontSizeSp
@@ -1362,17 +1613,19 @@ fun DirectoryRoomCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (onSaveRoom != null) {
                     // Catatan: pemanggil (onSaveRoom) bertanggung jawab melakukan logika toggle bookmark saat isBookmarked = true.
                     OutlinedButton(
                         onClick = { onSaveRoom(roomItem) },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_save_room_${roomItem.jid}")
                     ) {
                         Icon(
                             imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.Add,
@@ -1382,8 +1635,20 @@ fun DirectoryRoomCard(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(if (isBookmarked) strings.savedBadge else strings.saveRoomBtn, fontSize = 12.sp)
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
+                if (!isAlreadyJoined && joinedAccountJids.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onSelectJoinedRoom(roomItem.jid) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_open_chat_other_${roomItem.jid}")
+                    ) {
+                        Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("${strings.openChatBtn} (${joinedAccountJids.size})", fontSize = 12.sp)
+                    }
                 }
 
                 if (isAlreadyJoined) {
@@ -1394,7 +1659,9 @@ fun DirectoryRoomCard(
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         ),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_open_chat_${roomItem.jid}")
                     ) {
                         Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1404,7 +1671,9 @@ fun DirectoryRoomCard(
                     Button(
                         onClick = { onJoinRoom(roomItem) },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_join_room_${roomItem.jid}")
                     ) {
                         Icon(imageVector = Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1414,6 +1683,324 @@ fun DirectoryRoomCard(
             }
         }
     }
+}
+
+@Composable
+private fun DiscoverAccountSelectorRow(
+    availableAccounts: List<XmppAccount>,
+    selectedAccountJid: String,
+    accountConnectionStatuses: Map<String, ConnectionStatus>,
+    onSelectAccount: (String) -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .testTag("discover_account_selector_row"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item(key = "discover_acct_label") {
+            Text(
+                text = strings.selectAccountLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 2.dp)
+            )
+        }
+        items(
+            items = availableAccounts,
+            key = { normalizeDiscoverBareJid(it.jid) }
+        ) { acc ->
+            val cleanJid = normalizeDiscoverBareJid(acc.jid)
+            val isSelected = selectedAccountJid.equals(cleanJid, ignoreCase = true)
+            val status = accountConnectionStatuses[cleanJid] ?: ConnectionStatus.DISCONNECTED
+            val dotColor = when {
+                !acc.isActive -> OfflineGray
+                status == ConnectionStatus.CONNECTED -> OnlineGreen
+                status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> AwayAmber
+                status == ConnectionStatus.ERROR -> DndRed
+                else -> OfflineGray
+            }
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSelectAccount(cleanJid) },
+                leadingIcon = {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                },
+                label = {
+                    Text(
+                        text = cleanJid,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("discover_account_chip_$cleanJid")
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiscoverActionAccountPickerDialog(
+    action: PendingDiscoverAccountAction,
+    availableAccounts: List<XmppAccount>,
+    defaultSelectedAccountJid: String,
+    joinedRooms: List<XmppRoom>,
+    accountConnectionStatuses: Map<String, ConnectionStatus>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val joinedAccountsSet = remember(joinedRooms, action.roomJid) {
+        joinedRooms
+            .filter { it.jid.equals(action.roomJid, ignoreCase = true) && it.isJoined }
+            .mapNotNull { normalizeDiscoverBareJid(it.accountJid).takeIf { j -> j.isNotBlank() } }
+            .toSet()
+    }
+    val bookmarkedAccountsSet = remember(joinedRooms, action.roomJid) {
+        joinedRooms
+            .filter { it.jid.equals(action.roomJid, ignoreCase = true) && it.isBookmarked }
+            .mapNotNull { normalizeDiscoverBareJid(it.accountJid).takeIf { j -> j.isNotBlank() } }
+            .toSet()
+    }
+
+    val initialChoice = remember(action, defaultSelectedAccountJid, availableAccounts, joinedAccountsSet) {
+        val defClean = normalizeDiscoverBareJid(defaultSelectedAccountJid)
+        when (action) {
+            is PendingDiscoverAccountAction.OpenRoom -> {
+                if (defClean.isNotBlank() && joinedAccountsSet.contains(defClean)) defClean
+                else joinedAccountsSet.firstOrNull()
+                    ?: defClean.ifBlank { normalizeDiscoverBareJid(availableAccounts.firstOrNull()?.jid.orEmpty()) }
+            }
+            else -> {
+                defClean.ifBlank {
+                    normalizeDiscoverBareJid(
+                        availableAccounts.firstOrNull { it.isActive }?.jid
+                            ?: availableAccounts.firstOrNull()?.jid.orEmpty()
+                    )
+                }
+            }
+        }
+    }
+
+    var chosenAccountJid by remember(action, initialChoice) {
+        mutableStateOf(initialChoice)
+    }
+
+    val titleIcon = when (action) {
+        is PendingDiscoverAccountAction.SaveDirectoryRoom -> Icons.Default.Bookmark
+        is PendingDiscoverAccountAction.OpenRoom -> Icons.Default.Check
+        is PendingDiscoverAccountAction.JoinDirectoryRoom,
+        is PendingDiscoverAccountAction.JoinDiscoveredRoom -> Icons.AutoMirrored.Filled.Login
+    }
+    val titleText = when (action) {
+        is PendingDiscoverAccountAction.SaveDirectoryRoom -> strings.saveRoomBtn
+        is PendingDiscoverAccountAction.OpenRoom -> strings.openChatBtn
+        is PendingDiscoverAccountAction.JoinDirectoryRoom,
+        is PendingDiscoverAccountAction.JoinDiscoveredRoom -> strings.joinRoomBtn
+    }
+    val confirmText = when (action) {
+        is PendingDiscoverAccountAction.SaveDirectoryRoom -> {
+            if (bookmarkedAccountsSet.contains(normalizeDiscoverBareJid(chosenAccountJid))) {
+                strings.removeBookmark
+            } else {
+                strings.saveRoomBtn
+            }
+        }
+        is PendingDiscoverAccountAction.OpenRoom -> strings.openChatBtn
+        is PendingDiscoverAccountAction.JoinDirectoryRoom,
+        is PendingDiscoverAccountAction.JoinDiscoveredRoom -> strings.joinRoomBtn
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = titleIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "$titleText • ${strings.selectAccountLabel}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = action.roomName.ifBlank { action.roomJid },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = action.roomJid,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                availableAccounts.forEach { acc ->
+                    val cleanJid = normalizeDiscoverBareJid(acc.jid)
+                    val isSelected = chosenAccountJid.equals(cleanJid, ignoreCase = true)
+                    val status = accountConnectionStatuses[cleanJid] ?: ConnectionStatus.DISCONNECTED
+                    val dotColor = when {
+                        !acc.isActive -> OfflineGray
+                        status == ConnectionStatus.CONNECTED -> OnlineGreen
+                        status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> AwayAmber
+                        status == ConnectionStatus.ERROR -> DndRed
+                        else -> OfflineGray
+                    }
+                    val statusText = when {
+                        !acc.isActive -> strings.accountDisabledDesc
+                        status == ConnectionStatus.CONNECTED -> strings.statusConnected
+                        status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> strings.statusConnecting
+                        else -> strings.statusDisconnected
+                    }
+                    val isAccJoined = joinedAccountsSet.contains(cleanJid)
+                    val isAccBookmarked = bookmarkedAccountsSet.contains(cleanJid)
+                    val nickLabel = acc.nickname.ifBlank { acc.username.ifBlank { cleanJid.substringBefore("@") } }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { chosenAccountJid = cleanJid }
+                            .testTag("discover_picker_account_$cleanJid")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = { chosenAccountJid = cleanJid }
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cleanJid,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$nickLabel • $statusText",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (action is PendingDiscoverAccountAction.SaveDirectoryRoom && isAccBookmarked) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = strings.savedBadge,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else if (action !is PendingDiscoverAccountAction.SaveDirectoryRoom && isAccJoined) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = OnlineGreen.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = strings.alreadyJoinedBadge,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = OnlineGreen,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(chosenAccountJid) },
+                enabled = chosenAccountJid.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("discover_picker_confirm")
+            ) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("discover_picker_cancel")
+            ) {
+                Text(strings.cancel)
+            }
+        }
+    )
 }
 
 @Composable

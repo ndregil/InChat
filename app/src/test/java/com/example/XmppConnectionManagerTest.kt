@@ -530,4 +530,27 @@ class XmppConnectionManagerTest {
         // Stanza terbaru harus di indeks 0 (LIFO / Ring buffer addFirst)
         org.junit.Assert.assertTrue(logs.first().rawXml.contains("id=\"250\""))
     }
+
+    @Test
+    fun testDisconnectClearsErrorsAndAdvancesGeneration() {
+        val manager = XmppConnectionManager()
+        manager.setLastError("Autentikasi gagal", com.ndregil.inchat.data.model.ConnectionErrorType.AUTH_FAILED)
+        assertEquals("Autentikasi gagal", manager.lastError.value)
+        assertEquals(com.ndregil.inchat.data.model.ConnectionErrorType.AUTH_FAILED, manager.lastErrorType.value)
+
+        val genField = XmppConnectionManager::class.java
+            .getDeclaredField("connectGeneration")
+            .apply { isAccessible = true }
+        val genBefore = (genField.get(manager) as java.util.concurrent.atomic.AtomicLong).get()
+
+        kotlinx.coroutines.runBlocking {
+            manager.disconnect()
+        }
+
+        val genAfter = (genField.get(manager) as java.util.concurrent.atomic.AtomicLong).get()
+        assertEquals(ConnectionStatus.DISCONNECTED, manager.connectionStatus.value)
+        assertNull(manager.lastError.value)
+        assertNull(manager.lastErrorType.value)
+        org.junit.Assert.assertTrue(genAfter > genBefore)
+    }
 }

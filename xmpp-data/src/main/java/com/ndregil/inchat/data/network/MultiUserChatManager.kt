@@ -615,6 +615,10 @@ class MultiUserChatManager(
             }
         } catch (e: Exception) {
             Log.w(TAG, "muc.leave() error for $roomJid: ${e.message}")
+        } finally {
+            if (muc != null && muc.isJoined) {
+                resetSmackMucLocalState(muc)
+            }
         }
 
         // 2. Explicitly send unavailable presence (XEP-0045 Section 7.14) to guarantee room exit
@@ -640,8 +644,23 @@ class MultiUserChatManager(
             Log.w(TAG, "Failed sending explicit unavailable presence to $roomJid: ${e.message}")
         }
 
-        // 3. Remove registered listeners
-        val keysToRemove = setOfNotNull(roomJid, bareJidStr, bareJidStr.lowercase(), matchedKey)
+        // 3. Remove registered listeners and all case-insensitive variants of the room key
+        val trimmedInput = roomJid.trim()
+        val matchingActiveKeys = activeMucs.keys.filter {
+            it.equals(trimmedInput, ignoreCase = true) || it.equals(bareJidStr, ignoreCase = true)
+        }
+        val matchingNickKeys = roomNicknames.keys.filter {
+            it.equals(trimmedInput, ignoreCase = true) || it.equals(bareJidStr, ignoreCase = true)
+        }
+        val keysToRemove = buildSet {
+            add(roomJid)
+            add(trimmedInput)
+            add(bareJidStr)
+            add(bareJidStr.lowercase())
+            if (matchedKey != null) add(matchedKey)
+            addAll(matchingActiveKeys)
+            addAll(matchingNickKeys)
+        }
         detachMucListeners(keysToRemove, muc)
         for (key in keysToRemove) {
             activeMucs.remove(key)
@@ -654,13 +673,19 @@ class MultiUserChatManager(
 
         // 4. Remove room from occupants map
         val currentOccupants = _roomOccupants.value.toMutableMap()
+        val occKeysToRemove = currentOccupants.keys.filter {
+            it.equals(trimmedInput, ignoreCase = true) || it.equals(bareJidStr, ignoreCase = true)
+        }
+        occKeysToRemove.forEach { currentOccupants.remove(it) }
         currentOccupants.remove(roomJid)
         currentOccupants.remove(bareJidStr)
         if (matchedKey != null) currentOccupants.remove(matchedKey)
         _roomOccupants.value = currentOccupants
 
         // 5. Clear occupant caps cache for this room
-        roomOccupantCapsCache.keys.filter { it.startsWith("$bareJidStr/") || it.startsWith("$roomJid/") }.forEach {
+        roomOccupantCapsCache.keys.filter {
+            it.startsWith("$bareJidStr/", ignoreCase = true) || it.startsWith("$trimmedInput/", ignoreCase = true)
+        }.forEach {
             roomOccupantCapsCache.remove(it)
         }
 
