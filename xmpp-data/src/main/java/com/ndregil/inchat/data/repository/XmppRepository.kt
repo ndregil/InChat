@@ -33,6 +33,7 @@ import com.ndregil.inchat.data.network.MultiUserChatManager
 import com.ndregil.inchat.ui.i18n.getAppStrings
 import com.ndregil.inchat.data.network.RosterManager
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.delay
 import com.ndregil.inchat.core.AppRes
 import com.ndregil.inchat.core.AvatarCacheRegistry
 import com.ndregil.inchat.core.AvatarProvider
@@ -1390,8 +1391,11 @@ class XmppRepository(
             return@withContext
         }
         coroutineScope {
-            enabledAccounts.map { entity ->
+            enabledAccounts.mapIndexed { index, entity ->
                 async(Dispatchers.IO) {
+                    if (index > 0) {
+                        delay((index * 350L) + (Math.random() * 200).toLong())
+                    }
                     val cleanAcct = normalizeBareJid(entity.jid)
                     if (cleanAcct.isBlank()) return@async
                     val session = sessions[cleanAcct]
@@ -1572,8 +1576,11 @@ class XmppRepository(
             }
 
             coroutineScope {
-                accountsToCheck.map { savedAccountEntity ->
+                accountsToCheck.mapIndexed { index, savedAccountEntity ->
                     async(Dispatchers.IO) {
+                        if (index > 0) {
+                            delay((index * 400L) + (Math.random() * 300).toLong())
+                        }
                         val acctKey = normalizeBareJid(savedAccountEntity.jid)
                         if (acctKey.isBlank()) return@async
                         val session = getOrCreateSession(acctKey, savedAccountEntity.toModel())
