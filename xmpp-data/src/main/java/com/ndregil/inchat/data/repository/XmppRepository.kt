@@ -979,6 +979,17 @@ class XmppRepository(
                         autoJoinConfiguredRooms(acctKey)
                         refreshAllRoomOccupantCounts(acctKey)
                     }
+                } else if ((status == ConnectionStatus.ERROR || status == ConnectionStatus.DISCONNECTED) && !session.isReleased) {
+                    val currentError = session.smackConnectionManager.lastErrorType.value
+                    if (currentError != ConnectionErrorType.AUTH_FAILED) {
+                        Log.w("XmppRepository", "[$acctKey] Connection lost (status=$status, error=$currentError); scheduling auto-reconnect in 3s...")
+                        scope.launch {
+                            kotlinx.coroutines.delay(3000)
+                            if (!session.isReleased && (session.smackConnectionManager.connectionStatus.value == ConnectionStatus.ERROR || session.smackConnectionManager.connectionStatus.value == ConnectionStatus.DISCONNECTED)) {
+                                checkAndReconnectIfNeeded(targetAccountJid = acctKey)
+                            }
+                        }
+                    }
                 }
             }
         }
