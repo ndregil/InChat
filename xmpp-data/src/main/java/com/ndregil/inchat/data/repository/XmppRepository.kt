@@ -4581,7 +4581,7 @@ class XmppRepository(
                     } else {
                         Log.w("XmppRepository", "[$acct] Auto-join failed for $jid: ${res.exceptionOrNull()?.message}")
                     }
-                    kotlinx.coroutines.delay(1_200L + kotlin.random.Random.nextLong(300L, 700L))
+                    kotlinx.coroutines.delay(700L + kotlin.random.Random.nextLong(100L, 300L))
                 } catch (e: Exception) {
                     Log.w("XmppRepository", "[$acct] Auto-join Exception for $jid: ${e.message}")
                 }
