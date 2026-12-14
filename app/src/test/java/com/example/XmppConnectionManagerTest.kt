@@ -215,6 +215,17 @@ class XmppConnectionManagerTest {
                 org.jivesoftware.smack.SmackException.SecurityRequiredByClientException()
             )
         )
+
+        // <conflict/> stream error must NOT be retried transiently with the same resource
+        val conflictEx = org.jivesoftware.smack.XMPPException.StreamErrorException(
+            org.jivesoftware.smack.packet.StreamError(
+                org.jivesoftware.smack.packet.StreamError.Condition.conflict,
+                null,
+                emptyMap(),
+                emptyList()
+            )
+        )
+        assertFalse(XmppConnectionManager.isTransientSocketDisconnect(conflictEx))
     }
 
     @Test
@@ -296,6 +307,19 @@ class XmppConnectionManagerTest {
         assertEquals(
             com.ndregil.inchat.data.model.ConnectionErrorType.SERVER,
             XmppConnectionManager.classifyConnectionError(streamServerError, "example.com").errorType
+        )
+
+        val streamConflictError = org.jivesoftware.smack.XMPPException.StreamErrorException(
+            org.jivesoftware.smack.packet.StreamError(
+                org.jivesoftware.smack.packet.StreamError.Condition.conflict,
+                null,
+                emptyMap(),
+                emptyList()
+            )
+        )
+        assertEquals(
+            com.ndregil.inchat.data.model.ConnectionErrorType.CONFLICT,
+            XmppConnectionManager.classifyConnectionError(streamConflictError, "example.com").errorType
         )
 
         val unknownError = IllegalStateException("Unexpected internal state")
@@ -460,9 +484,9 @@ class XmppConnectionManagerTest {
     }
 
     @Test
-    fun testStreamResumptionDefaultFalseD5() {
+    fun testStreamResumptionDefaultTrueD5() {
         val manager = XmppConnectionManager()
-        assertFalse("streamResumptionEnabled must default to false", manager.streamResumptionEnabled)
+        org.junit.Assert.assertTrue("streamResumptionEnabled must default to true", manager.streamResumptionEnabled)
     }
 
     @Test

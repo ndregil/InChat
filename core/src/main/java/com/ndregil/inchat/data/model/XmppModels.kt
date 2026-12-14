@@ -19,6 +19,7 @@ enum class ConnectionErrorType {
     DNS,
     TIMEOUT,
     SERVER,
+    CONFLICT,
     UNKNOWN
 }
 
