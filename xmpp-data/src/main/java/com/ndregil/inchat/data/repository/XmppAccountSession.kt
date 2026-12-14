@@ -100,10 +100,31 @@ class XmppAccountSession(
     @Volatile
     var isReleased: Boolean = false
 
+    @Volatile
+    var waitingForNetwork: Boolean = false
+
+    @Volatile
+    var consecutiveConflictCount: Int = 0
+
+    @Volatile
+    var lastConflictHandledAtMs: Long = 0L
+
+    @Volatile
+    var conflictRecoveryInProgress: Boolean = false
+
     val sessionEpoch = AtomicLong(0L)
 
     @Volatile
     var activeConnectJob: Job? = null
+
+    @Volatile
+    var postConnectJoinJob: Job? = null
+
+    @Volatile
+    var fallbackReconnectJob: Job? = null
+
+    @Volatile
+    var conflictRecoveryJob: Job? = null
 
     init {
         smackCallManager.isBlockedChecker = { jid ->
@@ -118,6 +139,8 @@ class XmppAccountSession(
         omemoDecryptFailureCounts.clear()
         activeMamSyncRooms.clear()
         pendingPostOmemoMamSync.clear()
+        postConnectJoinJob?.cancel()
+        postConnectJoinJob = null
         synchronized(processedStanzaIdsLock) {
             processedStanzaIds.clear()
         }
@@ -132,6 +155,13 @@ class XmppAccountSession(
         sessionEpoch.incrementAndGet()
         activeConnectJob?.cancel()
         activeConnectJob = null
+        postConnectJoinJob?.cancel()
+        postConnectJoinJob = null
+        fallbackReconnectJob?.cancel()
+        fallbackReconnectJob = null
+        conflictRecoveryJob?.cancel()
+        conflictRecoveryJob = null
+        conflictRecoveryInProgress = false
         runCatching { smackConnectionManager.disconnect() }
     }
 
@@ -140,6 +170,13 @@ class XmppAccountSession(
         sessionEpoch.incrementAndGet()
         activeConnectJob?.cancel()
         activeConnectJob = null
+        postConnectJoinJob?.cancel()
+        postConnectJoinJob = null
+        fallbackReconnectJob?.cancel()
+        fallbackReconnectJob = null
+        conflictRecoveryJob?.cancel()
+        conflictRecoveryJob = null
+        conflictRecoveryInProgress = false
         manuallyLeftRooms.clear()
         resetSessionTracking()
         mamSyncJobs.values.forEach { runCatching { it.cancel() } }

@@ -104,6 +104,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -139,6 +140,9 @@ class XmppRepository(
         private const val OMEMO_RETRY_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
         private const val MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION = 2
         private const val MAM_SYNC_TOTAL_TIMEOUT_MS = 60_000L
+        private const val FALLBACK_RECONNECT_DELAY_MS = 22_000L
+        private const val PROBE_TIMEOUT_MS = 9_000L
+        private const val MAX_CONSECUTIVE_CONFLICT_RETRIES = 3
 
         private val INTERNAL_CONTROL_SUBJECTS = setOf(
             "INCHAT_FEED_COMMENT",
@@ -866,7 +870,8 @@ class XmppRepository(
             omemoEncryptionManager.prepareForConnection(conn, acctKey)
         }
         session.smackConnectionManager.onSessionStarted = { _ ->
-            Log.i("XmppRepository", "[$acctKey] Session started (resumed=false): resetting MUC session and group join status.")
+            Log.i("XmppRepository", "[$acctKey] Session started (resumed=false, trigger=smack_session_start): resetting MUC session, roster presence, and group join status.")
+            session.smackRosterManager.clearPresenceMap()
             session.smackMucManager.resetMucSession()
             scope.launch(Dispatchers.IO) {
                 try {
@@ -877,9 +882,10 @@ class XmppRepository(
             }
         }
         session.smackConnectionManager.onSessionReset = {
-            Log.i("XmppRepository", "[$acctKey] Connection torn down: resetting MUC session and group join status.")
+            Log.i("XmppRepository", "[$acctKey] Connection torn down: resetting MUC session, roster presence, and group join status.")
             session.resetSessionTracking()
             setActiveSelectedRoom(null, acctKey)
+            session.smackRosterManager.clearPresenceMap()
             session.smackMucManager.resetMucSession()
             scope.launch(Dispatchers.IO) {
                 try {
@@ -890,12 +896,19 @@ class XmppRepository(
             }
         }
         session.smackConnectionManager.onConnectionLostOrClosed = {
-            session.omemoReadyForSession = false
-            session.postOmemoSyncedRoomsForSession.clear()
-            session.postOmemoSyncAttemptsForSession.clear()
-            session.smackRosterManager.clearPresenceMap()
-            session.smackMucManager.clearAllOccupantsAndCache()
-            if (!session.smackConnectionManager.isStreamResumptionPossible()) {
+            val resumable = session.smackConnectionManager.isStreamResumptionPossible()
+            val errType = session.smackConnectionManager.lastErrorType.value
+            val errMsg = session.smackConnectionManager.lastError.value
+            Log.i(
+                "XmppRepository",
+                "[$acctKey] Connection lost/closed (resumable=$resumable, errorType=$errType, reason=$errMsg)."
+            )
+            if (!resumable) {
+                session.omemoReadyForSession = false
+                session.postOmemoSyncedRoomsForSession.clear()
+                session.postOmemoSyncAttemptsForSession.clear()
+                session.smackRosterManager.clearPresenceMap()
+                session.smackMucManager.clearAllOccupantsAndCache()
                 scope.launch(Dispatchers.IO) {
                     try {
                         database.roomDao().resetGroupJoinedForAccount(acctKey)
@@ -904,13 +917,27 @@ class XmppRepository(
                     }
                 }
             } else {
-                Log.d("XmppRepository", "[$acctKey] Preserving group joined status on connection loss: SM resumption possible.")
+                Log.d("XmppRepository", "[$acctKey] Preserving MUC/roster state on connection loss: SM resumption possible.")
+            }
+        }
+        session.smackConnectionManager.onReconnectFallbackNeeded = { reason ->
+            if (!session.isReleased && !session.waitingForNetwork && hasNetworkConnection()) {
+                val errType = session.smackConnectionManager.lastErrorType.value
+                if (!session.smackConnectionManager.isAutoReconnecting &&
+                    errType != ConnectionErrorType.AUTH_FAILED &&
+                    errType != ConnectionErrorType.TLS_CERTIFICATE &&
+                    errType != ConnectionErrorType.TLS_REQUIRED &&
+                    errType != ConnectionErrorType.CONFLICT
+                ) {
+                    Log.w("XmppRepository", "[$acctKey] Triggering immediate fallback reconnect (trigger=$reason).")
+                    checkAndReconnectIfNeeded(targetAccountJid = acctKey, trigger = reason)
+                }
             }
         }
         session.smackConnectionManager.onReconnectedAuthenticated = { conn, resumed ->
             scope.launch(Dispatchers.IO) {
                 try {
-                    Log.i("XmppRepository", "[$acctKey] onReconnectedAuthenticated (resumed=$resumed): running post-auth setup...")
+                    Log.i("XmppRepository", "[$acctKey] onReconnectedAuthenticated (resumed=$resumed, trigger=Smack): running post-auth setup.")
                     try {
                         session.smackConnectionManager.updatePresence(
                             session.userPresence.value,
@@ -924,37 +951,37 @@ class XmppRepository(
                     setupReceiptListener(session, conn)
                     setupIncomingStanzaListener(session)
 
+                    session.postConnectJoinJob?.cancel()
                     if (!resumed) {
-                        Log.i("XmppRepository", "[$acctKey] Fresh connection established. Reloading roster and auto-joining rooms.")
+                        Log.i("XmppRepository", "[$acctKey] Fresh reconnect (resumed=false): reloading roster and auto-joining rooms.")
                         session.smackRosterManager.loadContacts(forceReload = true)
-                        kotlinx.coroutines.delay(1500)
-                        autoJoinConfiguredRooms(acctKey)
-                        refreshAllRoomOccupantCounts(acctKey)
-                        scope.launch(Dispatchers.IO) {
+                        session.postConnectJoinJob = scope.launch(Dispatchers.IO) {
+                            kotlinx.coroutines.delay(1500)
+                            if (session.isReleased || !session.smackConnectionManager.isAuthenticated()) return@launch
+                            autoJoinConfiguredRooms(acctKey)
+                            refreshAllRoomOccupantCounts(acctKey)
                             kotlinx.coroutines.delay(8_000L)
+                            if (session.isReleased || !session.smackConnectionManager.isAuthenticated()) return@launch
                             verifyRoomMemberships(reason = "post_autojoin_8s", accountJid = acctKey)
                         }
                     } else {
-                        Log.i("XmppRepository", "[$acctKey] Connection resumed. Refreshing roster presence and occupant counts.")
-                        session.smackRosterManager.loadContacts(forceReload = false)
-                        val groupRooms = database.roomDao().getAllRoomsListForAccount(acctKey).filter { it.isGroupChat }
-                        groupRooms.forEach { room ->
-                            if (session.smackMucManager.isRoomJoined(room.jid)) {
-                                session.smackMucManager.refreshOccupants(room.jid)
-                            }
-                        }
+                        Log.i("XmppRepository", "[$acctKey] Stream resumed (resumed=true): preserving MUC/roster state, skipping room rejoin.")
                         refreshAllRoomOccupantCounts(acctKey)
                     }
 
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            omemoEncryptionManager.onConnectionReady(conn, acctKey)
-                        } catch (e: Exception) {
-                            Log.w("XmppRepository", "[$acctKey] OMEMO reconnect async init warning: ${e.message}")
+                    if (!resumed || !session.omemoReadyForSession) {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                omemoEncryptionManager.onConnectionReady(conn, acctKey)
+                            } catch (e: Exception) {
+                                Log.w("XmppRepository", "[$acctKey] OMEMO reconnect async init warning: ${e.message}")
+                            }
                         }
                     }
-                    scope.launch(Dispatchers.IO) {
-                        syncPushRegistrationIfConnected(forceUpdate = false, accountJid = acctKey)
+                    if (!resumed) {
+                        scope.launch(Dispatchers.IO) {
+                            syncPushRegistrationIfConnected(forceUpdate = false, accountJid = acctKey)
+                        }
                     }
                 } catch (e: Exception) {
                     Log.w("XmppRepository", "[$acctKey] Reconnect post-auth setup warning: ${e.message}")
@@ -966,28 +993,79 @@ class XmppRepository(
             session.smackConnectionManager.connectionStatus.collect { status ->
                 refreshAggregateConnectionStates()
                 if (status == ConnectionStatus.CONNECTED && !session.isReleased) {
-                    Log.i("XmppRepository", "[$acctKey] Connected: attaching stanza listener & syncing blocking list.")
+                    session.fallbackReconnectJob?.cancel()
+                    session.fallbackReconnectJob = null
+                    session.conflictRecoveryJob?.cancel()
+                    session.conflictRecoveryJob = null
+                    session.conflictRecoveryInProgress = false
+                    Log.i(
+                        "XmppRepository",
+                        "[$acctKey] Connected (resumed=${session.smackConnectionManager.lastAuthResumed}): attaching stanza listener & syncing blocking list."
+                    )
                     setupIncomingStanzaListener(session)
                     session.blockedContactsManager.syncWithServer(session.smackConnectionManager.getRawConnection())
 
-                    scope.launch {
-                        kotlinx.coroutines.delay(2000)
-                        val elapsedSinceLastJoin = System.currentTimeMillis() - session.lastAutoJoinCompletedAtMs
-                        if (session.autoJoinMutex.isLocked || elapsedSinceLastJoin < 5_000L) {
-                            return@launch
+                    if (session.consecutiveConflictCount > 0) {
+                        scope.launch(Dispatchers.IO) {
+                            kotlinx.coroutines.delay(15_000L)
+                            if (!session.isReleased &&
+                                session.smackConnectionManager.connectionStatus.value == ConnectionStatus.CONNECTED
+                            ) {
+                                session.consecutiveConflictCount = 0
+                                Log.i("XmppRepository", "[$acctKey] Connection stable for 15s; reset consecutive conflict counter.")
+                            }
                         }
-                        autoJoinConfiguredRooms(acctKey)
-                        refreshAllRoomOccupantCounts(acctKey)
                     }
                 } else if ((status == ConnectionStatus.ERROR || status == ConnectionStatus.DISCONNECTED) && !session.isReleased) {
                     val currentError = session.smackConnectionManager.lastErrorType.value
-                    if (currentError != ConnectionErrorType.AUTH_FAILED) {
-                        Log.w("XmppRepository", "[$acctKey] Connection lost (status=$status, error=$currentError); scheduling auto-reconnect in 3s...")
-                        scope.launch {
-                            kotlinx.coroutines.delay(3000)
-                            if (!session.isReleased && (session.smackConnectionManager.connectionStatus.value == ConnectionStatus.ERROR || session.smackConnectionManager.connectionStatus.value == ConnectionStatus.DISCONNECTED)) {
-                                checkAndReconnectIfNeeded(targetAccountJid = acctKey)
+                    val currentReason = session.smackConnectionManager.lastError.value
+                    if (currentError == ConnectionErrorType.CONFLICT) {
+                        scheduleConflictRecoveryIfNeeded(session)
+                    } else if (currentError != ConnectionErrorType.AUTH_FAILED &&
+                        currentError != ConnectionErrorType.TLS_CERTIFICATE &&
+                        currentError != ConnectionErrorType.TLS_REQUIRED
+                    ) {
+                        val smackActive = session.smackConnectionManager.isAutoReconnecting
+                        Log.i(
+                            "XmppRepository",
+                            "[$acctKey] Disconnected (status=$status, errorType=$currentError, smackAutoReconnect=$smackActive, reason=$currentReason); arming ${FALLBACK_RECONNECT_DELAY_MS}ms fallback."
+                        )
+                        session.fallbackReconnectJob?.cancel()
+                        session.fallbackReconnectJob = scope.launch(Dispatchers.IO) {
+                            kotlinx.coroutines.delay(FALLBACK_RECONNECT_DELAY_MS)
+                            if (session.isReleased) return@launch
+                            val latestStatus = session.smackConnectionManager.connectionStatus.value
+                            val latestError = session.smackConnectionManager.lastErrorType.value
+                            if (latestStatus != ConnectionStatus.ERROR && latestStatus != ConnectionStatus.DISCONNECTED) {
+                                return@launch
                             }
+                            if (latestError == ConnectionErrorType.AUTH_FAILED ||
+                                latestError == ConnectionErrorType.TLS_CERTIFICATE ||
+                                latestError == ConnectionErrorType.TLS_REQUIRED ||
+                                latestError == ConnectionErrorType.CONFLICT
+                            ) {
+                                return@launch
+                            }
+                            if (session.smackConnectionManager.isAutoReconnecting) {
+                                Log.d(
+                                    "XmppRepository",
+                                    "[$acctKey] Skipping fallback reconnect after ${FALLBACK_RECONNECT_DELAY_MS}ms: Smack ReconnectionManager is active."
+                                )
+                                return@launch
+                            }
+                            if (session.waitingForNetwork || !hasNetworkConnection()) {
+                                Log.d("XmppRepository", "[$acctKey] Deferring fallback reconnect: network unavailable.")
+                                return@launch
+                            }
+                            Log.w(
+                                "XmppRepository",
+                                "[$acctKey] Triggering fallback reconnect after ${FALLBACK_RECONNECT_DELAY_MS}ms (status=$latestStatus, errorType=$latestError, trigger=fallback repository)."
+                            )
+                            performReconnectCheckIfNeeded(
+                                ignoreCooldown = false,
+                                targetAccountJid = acctKey,
+                                trigger = "fallback repository"
+                            )
                         }
                     }
                 }
@@ -1287,7 +1365,7 @@ class XmppRepository(
                 }
 
                 if (enabledAccounts.isNotEmpty() && hasNetworkConnection()) {
-                    enabledAccounts.forEach { acctEntity ->
+                    enabledAccounts.forEachIndexed { index, acctEntity ->
                         val cleanAcct = normalizeBareJid(acctEntity.jid)
                         if (acctEntity.password.isBlank()) {
                             Log.w("XmppRepository", "[$cleanAcct] Skipping startup auto-login: account has no saved password.")
@@ -1296,15 +1374,30 @@ class XmppRepository(
                                 "Autentikasi gagal: Password diperlukan untuk akun ini.",
                                 ConnectionErrorType.AUTH_FAILED
                             )
-                            return@forEach
+                            return@forEachIndexed
                         }
+                        val staggerMs = if (index == 0) 0L else (index * 450L) + kotlin.random.Random.nextLong(100L, 450L)
                         scope.launch(Dispatchers.IO) {
-                            connectAccountInternal(
-                                account = acctEntity.toModel(),
-                                password = acctEntity.password,
-                                focusIfUnset = true,
-                                setExplicitFocus = false
-                            )
+                            try {
+                                if (staggerMs > 0L) {
+                                    delay(staggerMs)
+                                }
+                                if (!hasNetworkConnection()) {
+                                    Log.i("XmppRepository", "[$cleanAcct] Startup auto-login deferred: network unavailable.")
+                                    return@launch
+                                }
+                                Log.i("XmppRepository", "[$cleanAcct] Starting account connection (index=$index, stagger=${staggerMs}ms, trigger=startup).")
+                                connectAccountInternal(
+                                    account = acctEntity.toModel(),
+                                    password = acctEntity.password,
+                                    focusIfUnset = true,
+                                    setExplicitFocus = false
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                Log.w("XmppRepository", "[$cleanAcct] Isolated startup connect failure: ${e.message}")
+                            }
                         }
                     }
                 } else if (enabledAccounts.isNotEmpty()) {
@@ -1328,28 +1421,124 @@ class XmppRepository(
         }
     }
 
+    fun isAccountAutoReconnecting(accountJid: String): Boolean {
+        val clean = normalizeBareJid(accountJid)
+        if (clean.isBlank()) return false
+        return sessions[clean]?.smackConnectionManager?.isAutoReconnecting == true
+    }
+
+    fun onNetworkLost() {
+        Log.i("XmppRepository", "Network lost across device; marking active sessions waitingForNetwork and cancelling pending fallback jobs.")
+        sessions.values.toList().forEach { session ->
+            session.waitingForNetwork = true
+            session.fallbackReconnectJob?.cancel()
+            session.fallbackReconnectJob = null
+        }
+    }
+
+    fun onNetworkAvailable() {
+        Log.i("XmppRepository", "Network available; clearing waitingForNetwork flag across sessions.")
+        sessions.values.toList().forEach { session ->
+            session.waitingForNetwork = false
+        }
+    }
+
+    private fun scheduleConflictRecoveryIfNeeded(session: XmppAccountSession) {
+        val acctKey = session.accountJid
+        if (session.isReleased || session.conflictRecoveryInProgress) return
+        if (session.consecutiveConflictCount >= MAX_CONSECUTIVE_CONFLICT_RETRIES) {
+            Log.w(
+                "XmppRepository",
+                "[$acctKey] Stopping <conflict/> auto-reconnect: reached max $MAX_CONSECUTIVE_CONFLICT_RETRIES consecutive retries."
+            )
+            session.smackConnectionManager.setLastError(
+                "Konflik sesi XMPP (<conflict/>) berulang. Reconnect otomatis dihentikan setelah $MAX_CONSECUTIVE_CONFLICT_RETRIES percobaan.",
+                ConnectionErrorType.CONFLICT
+            )
+            return
+        }
+        session.conflictRecoveryInProgress = true
+        session.conflictRecoveryJob?.cancel()
+        session.conflictRecoveryJob = scope.launch(Dispatchers.IO) {
+            try {
+                val attempt = session.consecutiveConflictCount + 1
+                session.consecutiveConflictCount = attempt
+                session.lastConflictHandledAtMs = System.currentTimeMillis()
+                val backoffMs = 3_000L * attempt
+                Log.w(
+                    "XmppRepository",
+                    "[$acctKey] Handling <conflict/> error (attempt=$attempt/$MAX_CONSECUTIVE_CONFLICT_RETRIES, backoff=${backoffMs}ms, trigger=conflict_handler)."
+                )
+                delay(backoffMs)
+                if (session.isReleased) return@launch
+                if (session.waitingForNetwork || !hasNetworkConnection()) {
+                    Log.d("XmppRepository", "[$acctKey] Deferring <conflict/> recovery: network unavailable.")
+                    return@launch
+                }
+                val currentStatus = session.smackConnectionManager.connectionStatus.value
+                if (currentStatus == ConnectionStatus.CONNECTED) return@launch
+                val savedAccount = database.accountDao().getAccountByJidSync(acctKey) ?: return@launch
+                if (!savedAccount.isActive || savedAccount.password.isBlank()) return@launch
+
+                regenerateAccountResource(acctKey)
+                connectAccountInternal(
+                    account = savedAccount.toModel(),
+                    password = savedAccount.password,
+                    focusIfUnset = true,
+                    setExplicitFocus = false,
+                    forceReconnect = true
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "[$acctKey] Conflict recovery error: ${e.message}")
+            } finally {
+                session.conflictRecoveryInProgress = false
+            }
+        }
+    }
+
     /**
-     * Probes every connected account session concurrently on foreground resume.
+     * Probes every connected account session with staggered delays to avoid simultaneous spikes.
      */
-    suspend fun probeAllConnections(timeoutMs: Long = 3000L): Map<String, Boolean> = withContext(Dispatchers.IO) {
+    suspend fun probeAllConnections(timeoutMs: Long = PROBE_TIMEOUT_MS): Map<String, Boolean> = withContext(Dispatchers.IO) {
+        if (!hasNetworkConnection()) {
+            Log.i("XmppRepository", "probeAllConnections skipped: no active network.")
+            return@withContext emptyMap()
+        }
         val targetKeys = sessions.keys.toList()
         if (targetKeys.isEmpty()) return@withContext emptyMap()
-        coroutineScope {
-            targetKeys.map { acctKey ->
+        supervisorScope {
+            targetKeys.mapIndexed { index, acctKey ->
                 async(Dispatchers.IO) {
-                    acctKey to probeConnection(timeoutMs = timeoutMs, accountJid = acctKey)
+                    if (index > 0) {
+                        delay((index * 450L) + kotlin.random.Random.nextLong(100L, 300L))
+                    }
+                    val ok = try {
+                        probeConnection(timeoutMs = timeoutMs, accountJid = acctKey)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w("XmppRepository", "[$acctKey] probeAllConnections isolated error: ${e.message}")
+                        false
+                    }
+                    acctKey to ok
                 }
             }.awaitAll().toMap(LinkedHashMap())
         }
     }
 
     /**
-     * Quickly probes the XMPP connection for [accountJid] (or focused session) with a server ping on foreground resume.
-     * Forces instantShutdown + ERROR + reconnect check for that session only if its socket is silently dead.
+     * Probes the XMPP connection for [accountJid] (or focused session) with an 8-10s server ping,
+     * retrying once after 1s before declaring the socket dead.
      */
-    suspend fun probeConnection(timeoutMs: Long = 3000L, accountJid: String? = null): Boolean = withContext(Dispatchers.IO) {
+    suspend fun probeConnection(timeoutMs: Long = PROBE_TIMEOUT_MS, accountJid: String? = null): Boolean = withContext(Dispatchers.IO) {
         val session = resolveSession(accountJid)
         val acct = session.accountJid
+        if (!hasNetworkConnection() || session.waitingForNetwork) {
+            Log.i("XmppRepository", "[$acct] probeConnection skipped: no active network (trigger=probe).")
+            return@withContext false
+        }
         if (!session.smackConnectionManager.isAuthenticated()) {
             Log.i("XmppRepository", "[$acct] probeConnection: not authenticated, probe result=false.")
             return@withContext false
@@ -1360,62 +1549,104 @@ class XmppRepository(
             return@withContext false
         }
 
-        val startMs = System.currentTimeMillis()
-        val pingSucceeded = try {
-            val pingManager = org.jivesoftware.smackx.ping.PingManager.getInstanceFor(conn)
-            pingManager.pingMyServer(false, timeoutMs)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val elapsedMs = System.currentTimeMillis() - startMs
-            Log.w("XmppRepository", "[$acct] probeConnection: server ping failed after ${elapsedMs}ms: ${e.message}", e)
-            false
+        val effectiveTimeoutMs = timeoutMs.coerceIn(8_000L, 10_000L)
+        suspend fun pingOnce(attempt: Int): Boolean {
+            val attemptStartMs = System.currentTimeMillis()
+            return try {
+                val pingManager = org.jivesoftware.smackx.ping.PingManager.getInstanceFor(conn)
+                val ok = pingManager.pingMyServer(false, effectiveTimeoutMs)
+                val elapsed = System.currentTimeMillis() - attemptStartMs
+                if (ok) {
+                    Log.i("XmppRepository", "[$acct] probeConnection: ping attempt #$attempt succeeded in ${elapsed}ms.")
+                } else {
+                    Log.w("XmppRepository", "[$acct] probeConnection: ping attempt #$attempt returned false after ${elapsed}ms.")
+                }
+                ok
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val elapsed = System.currentTimeMillis() - attemptStartMs
+                Log.w("XmppRepository", "[$acct] probeConnection: ping attempt #$attempt failed after ${elapsed}ms: ${e.message}")
+                false
+            }
         }
 
-        val elapsedMs = System.currentTimeMillis() - startMs
-        if (pingSucceeded) {
-            Log.i("XmppRepository", "[$acct] probeConnection: server ping succeeded in ${elapsedMs}ms (result=true).")
+        val firstOk = pingOnce(1)
+        val pingSucceeded = if (firstOk) {
             true
         } else {
-            Log.w("XmppRepository", "[$acct] probeConnection: server ping failed/timed out after ${elapsedMs}ms; forcing instantShutdown and reconnect.")
+            if (!hasNetworkConnection() || session.waitingForNetwork || !session.smackConnectionManager.isAuthenticated()) {
+                Log.i("XmppRepository", "[$acct] probeConnection: skipping retry after attempt #1 (network/auth unavailable).")
+                return@withContext false
+            }
+            delay(1_000L)
+            if (!hasNetworkConnection() || session.waitingForNetwork || !session.smackConnectionManager.isAuthenticated()) {
+                Log.i("XmppRepository", "[$acct] probeConnection: skipping retry after 1s delay (network/auth unavailable).")
+                return@withContext false
+            }
+            pingOnce(2)
+        }
+
+        if (pingSucceeded) {
+            true
+        } else if (!hasNetworkConnection() || session.waitingForNetwork) {
+            Log.i("XmppRepository", "[$acct] probeConnection: aborted shutdown because network went offline.")
+            false
+        } else {
+            Log.w("XmppRepository", "[$acct] probeConnection: both ping attempts failed; shutting down dead socket and reconnecting (trigger=probe).")
             session.smackConnectionManager.forceConnectionErrorAndShutdown("Koneksi terputus (Probe ping gagal)")
-            performReconnectCheckIfNeeded(ignoreCooldown = true, targetAccountJid = acct)
-            Log.i("XmppRepository", "[$acct] probeConnection: probe result=false after ${elapsedMs}ms.")
+            performReconnectCheckIfNeeded(ignoreCooldown = true, targetAccountJid = acct, trigger = "probe")
             false
         }
     }
 
     /**
-     * Unified foreground connection health check across ALL enabled accounts.
+     * Unified foreground connection health check across ALL enabled accounts (staggered & isolated).
      */
     suspend fun checkAndProbeConnectionOnForeground() = withContext(Dispatchers.IO) {
+        if (!hasNetworkConnection()) {
+            Log.i("XmppRepository", "checkAndProbeConnectionOnForeground skipped: no active network.")
+            return@withContext
+        }
         val enabledAccounts = database.accountDao().getEnabledAccountsSync()
         if (enabledAccounts.isEmpty()) {
             val focused = focusedSessionOrNull() ?: return@withContext
             if (focused.smackConnectionManager.isConnected() && focused.smackConnectionManager.isAuthenticated()) {
-                if (probeConnection(accountJid = focused.accountJid)) {
+                if (probeConnection(accountJid = focused.accountJid) && !focused.smackConnectionManager.lastAuthResumed) {
                     verifyRoomMemberships(reason = "foreground_after_probe", accountJid = focused.accountJid)
                 }
-            } else {
-                performReconnectCheckIfNeeded(ignoreCooldown = true)
+            } else if (!focused.smackConnectionManager.isAutoReconnecting) {
+                performReconnectCheckIfNeeded(ignoreCooldown = true, trigger = "probe_foreground")
             }
             return@withContext
         }
-        coroutineScope {
+        supervisorScope {
             enabledAccounts.mapIndexed { index, entity ->
                 async(Dispatchers.IO) {
                     if (index > 0) {
-                        delay((index * 350L) + (Math.random() * 200).toLong())
+                        delay((index * 400L) + kotlin.random.Random.nextLong(100L, 250L))
                     }
                     val cleanAcct = normalizeBareJid(entity.jid)
                     if (cleanAcct.isBlank()) return@async
-                    val session = sessions[cleanAcct]
-                    if (session != null && session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
-                        if (probeConnection(accountJid = cleanAcct)) {
-                            verifyRoomMemberships(reason = "foreground_after_probe", accountJid = cleanAcct)
+                    try {
+                        val session = sessions[cleanAcct]
+                        if (session != null && session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+                            if (probeConnection(accountJid = cleanAcct) && !session.smackConnectionManager.lastAuthResumed) {
+                                verifyRoomMemberships(reason = "foreground_after_probe", accountJid = cleanAcct)
+                            }
+                        } else if (session?.smackConnectionManager?.isAutoReconnecting != true) {
+                            performReconnectCheckIfNeeded(
+                                ignoreCooldown = true,
+                                targetAccountJid = cleanAcct,
+                                trigger = "probe_foreground"
+                            )
+                        } else {
+                            Log.d("XmppRepository", "[$cleanAcct] Foreground check: Smack ReconnectionManager already active.")
                         }
-                    } else {
-                        performReconnectCheckIfNeeded(ignoreCooldown = true, targetAccountJid = cleanAcct)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w("XmppRepository", "[$cleanAcct] Isolated foreground probe failure: ${e.message}")
                     }
                 }
             }.awaitAll()
@@ -1563,19 +1794,28 @@ class XmppRepository(
     /**
      * Checks if any enabled account's connection dropped and reconnects each independently.
      */
-    fun checkAndReconnectIfNeeded(ignoreCooldown: Boolean = false, targetAccountJid: String? = null) {
+    fun checkAndReconnectIfNeeded(
+        ignoreCooldown: Boolean = false,
+        targetAccountJid: String? = null,
+        trigger: String = "repository"
+    ) {
         scope.launch {
-            performReconnectCheckIfNeeded(ignoreCooldown = ignoreCooldown, targetAccountJid = targetAccountJid)
+            performReconnectCheckIfNeeded(
+                ignoreCooldown = ignoreCooldown,
+                targetAccountJid = targetAccountJid,
+                trigger = trigger
+            )
         }
     }
 
     suspend fun performReconnectCheckIfNeeded(
         ignoreCooldown: Boolean = false,
-        targetAccountJid: String? = null
+        targetAccountJid: String? = null,
+        trigger: String = "repository"
     ) {
         try {
             if (!hasNetworkConnection()) {
-                Log.d("XmppRepository", "Skipping performReconnectCheckIfNeeded: no active internet network.")
+                Log.d("XmppRepository", "Skipping performReconnectCheckIfNeeded (trigger=$trigger): no active internet network.")
                 return
             }
 
@@ -1586,50 +1826,78 @@ class XmppRepository(
                 database.accountDao().getEnabledAccountsSync()
             }
 
-            coroutineScope {
+            supervisorScope {
                 accountsToCheck.mapIndexed { index, savedAccountEntity ->
                     async(Dispatchers.IO) {
                         if (index > 0) {
-                            delay((index * 400L) + (Math.random() * 300).toLong())
+                            delay((index * 450L) + kotlin.random.Random.nextLong(100L, 350L))
                         }
                         val acctKey = normalizeBareJid(savedAccountEntity.jid)
                         if (acctKey.isBlank()) return@async
-                        val session = getOrCreateSession(acctKey, savedAccountEntity.toModel())
-                        if (savedAccountEntity.password.isBlank()) {
-                            session.smackConnectionManager.setLastError(
-                                "Autentikasi gagal: Password diperlukan untuk akun ini.",
-                                ConnectionErrorType.AUTH_FAILED
-                            )
-                            return@async
-                        }
-                        session.reconnectCheckMutex.withLock {
-                            if (session.connectionMutex.isLocked) {
-                                Log.d("XmppRepository", "[$acctKey] Skipping reconnect check: connect already in progress.")
-                                return@withLock
-                            }
-                            val status = session.smackConnectionManager.connectionStatus.value
-                            if (status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING) {
-                                Log.d("XmppRepository", "[$acctKey] Skipping reconnect check: currently $status.")
-                                return@withLock
-                            }
-                            val currentErrorType = session.smackConnectionManager.lastErrorType.value
-                            if (currentErrorType == ConnectionErrorType.AUTH_FAILED) {
-                                Log.w("XmppRepository", "[$acctKey] Skipping auto-reconnect: AUTH_FAILED (${session.smackConnectionManager.lastError.value})")
-                                return@withLock
-                            }
-                            val elapsed = System.currentTimeMillis() - session.lastConnectCompletedAtMs
-                            if (!ignoreCooldown && !session.lastConnectSucceeded && session.lastConnectCompletedAtMs > 0L && elapsed < 15_000L) {
-                                Log.d("XmppRepository", "[$acctKey] Skipping reconnect check: failure cooldown (${elapsed}ms).")
-                                return@withLock
-                            }
-                            if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
-                                connectAccountInternal(
-                                    account = savedAccountEntity.toModel(),
-                                    password = savedAccountEntity.password,
-                                    focusIfUnset = true,
-                                    setExplicitFocus = false
+                        try {
+                            val session = getOrCreateSession(acctKey, savedAccountEntity.toModel())
+                            if (savedAccountEntity.password.isBlank()) {
+                                session.smackConnectionManager.setLastError(
+                                    "Autentikasi gagal: Password diperlukan untuk akun ini.",
+                                    ConnectionErrorType.AUTH_FAILED
                                 )
+                                return@async
                             }
+                            session.reconnectCheckMutex.withLock {
+                                if (session.isReleased || session.waitingForNetwork || !hasNetworkConnection()) {
+                                    return@withLock
+                                }
+                                if (session.connectionMutex.isLocked) {
+                                    Log.d("XmppRepository", "[$acctKey] Skipping reconnect check ($trigger): connect already in progress.")
+                                    return@withLock
+                                }
+                                if (session.smackConnectionManager.isAutoReconnecting) {
+                                    Log.d(
+                                        "XmppRepository",
+                                        "[$acctKey] Skipping reconnect check ($trigger): Smack ReconnectionManager already running."
+                                    )
+                                    return@withLock
+                                }
+                                val status = session.smackConnectionManager.connectionStatus.value
+                                if (status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING) {
+                                    Log.d("XmppRepository", "[$acctKey] Skipping reconnect check ($trigger): currently $status.")
+                                    return@withLock
+                                }
+                                val currentErrorType = session.smackConnectionManager.lastErrorType.value
+                                if (currentErrorType == ConnectionErrorType.AUTH_FAILED ||
+                                    currentErrorType == ConnectionErrorType.TLS_CERTIFICATE ||
+                                    currentErrorType == ConnectionErrorType.TLS_REQUIRED
+                                ) {
+                                    Log.w("XmppRepository", "[$acctKey] Skipping auto-reconnect ($trigger): $currentErrorType (${session.smackConnectionManager.lastError.value})")
+                                    return@withLock
+                                }
+                                if (currentErrorType == ConnectionErrorType.CONFLICT) {
+                                    Log.d("XmppRepository", "[$acctKey] Skipping generic reconnect ($trigger): handled by conflict recovery.")
+                                    scheduleConflictRecoveryIfNeeded(session)
+                                    return@withLock
+                                }
+                                val elapsed = System.currentTimeMillis() - session.lastConnectCompletedAtMs
+                                if (!ignoreCooldown && !session.lastConnectSucceeded && session.lastConnectCompletedAtMs > 0L && elapsed < 15_000L) {
+                                    Log.d("XmppRepository", "[$acctKey] Skipping reconnect check ($trigger): failure cooldown (${elapsed}ms).")
+                                    return@withLock
+                                }
+                                if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
+                                    Log.i(
+                                        "XmppRepository",
+                                        "[$acctKey] Executing reconnect (status=$status, errorType=$currentErrorType, trigger=$trigger)."
+                                    )
+                                    connectAccountInternal(
+                                        account = savedAccountEntity.toModel(),
+                                        password = savedAccountEntity.password,
+                                        focusIfUnset = true,
+                                        setExplicitFocus = false
+                                    )
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            Log.w("XmppRepository", "[$acctKey] Isolated reconnect failure ($trigger): ${e.message}")
                         }
                     }
                 }.awaitAll()
@@ -1637,7 +1905,7 @@ class XmppRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("XmppRepository", "performReconnectCheckIfNeeded error: ${e.message}")
+            Log.w("XmppRepository", "performReconnectCheckIfNeeded error ($trigger): ${e.message}")
         }
     }
 
@@ -1846,6 +2114,22 @@ class XmppRepository(
         return generated
     }
 
+    private fun regenerateAccountResource(bareJid: String): String {
+        val normalizedJid = bareJid.trim().substringBefore("/").lowercase(java.util.Locale.ROOT)
+        val key = "res_${normalizedJid.ifBlank { "default" }}"
+        val prefs = context.getSharedPreferences("inchat_xmpp_resources", android.content.Context.MODE_PRIVATE)
+        val previous = prefs.getString(key, null)?.trim()
+        var generated = com.ndregil.inchat.data.network.XmppCredentials.generateUniqueResource()
+        var attempts = 0
+        while (generated == previous && attempts < 5) {
+            generated = com.ndregil.inchat.data.network.XmppCredentials.generateUniqueResource()
+            attempts++
+        }
+        prefs.edit().putString(key, generated).apply()
+        Log.i("XmppRepository", "[$normalizedJid] Regenerated XMPP resource after <conflict/>: $previous -> $generated")
+        return generated
+    }
+
     /**
      * Connects or adds an account WITHOUT disconnecting or erasing other enabled accounts.
      * Multiple enabled accounts run simultaneously in isolated [XmppAccountSession] instances.
@@ -1863,7 +2147,8 @@ class XmppRepository(
         account: XmppAccount,
         password: String = "",
         focusIfUnset: Boolean = true,
-        setExplicitFocus: Boolean = false
+        setExplicitFocus: Boolean = false,
+        forceReconnect: Boolean = false
     ) {
         val cleanDomain = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeDomain(account.domain)
         val cleanHost = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeHost(account.host, cleanDomain)
@@ -1894,6 +2179,9 @@ class XmppRepository(
             val currentJob = kotlin.coroutines.coroutineContext[Job]
             session.activeConnectJob = currentJob
             try {
+                if (setExplicitFocus) {
+                    session.consecutiveConflictCount = 0
+                }
                 val currentErrorType = session.smackConnectionManager.lastErrorType.value
                 if (currentErrorType == ConnectionErrorType.AUTH_FAILED && password.isBlank()) {
                     Log.w("XmppRepository", "[$cleanJid] Aborting connection attempt: previous AUTH_FAILED and no new password provided.")
@@ -1973,11 +2261,12 @@ class XmppRepository(
 
                 val targetResource = getOrCreateAccountResource(cleanJid)
                 val smackResult = session.smackConnectionManager.connectAndLogin(
-                    com.ndregil.inchat.data.network.XmppCredentials.fromAccount(
+                    overrideCredentials = com.ndregil.inchat.data.network.XmppCredentials.fromAccount(
                         account = mergedAccount,
                         password = pwdToSave,
                         resource = targetResource
-                    )
+                    ),
+                    forceReconnect = forceReconnect || connectionSettingsChanged || setExplicitFocus
                 )
                 session.lastConnectCompletedAtMs = System.currentTimeMillis()
                 session.lastConnectSucceeded = smackResult.isSuccess
@@ -2036,26 +2325,24 @@ class XmppRepository(
                     }
                 }
 
-                scope.launch(Dispatchers.IO) {
-                    launch {
-                        kotlinx.coroutines.delay(1000)
+                session.postConnectJoinJob?.cancel()
+                session.postConnectJoinJob = scope.launch(Dispatchers.IO) {
+                    kotlinx.coroutines.delay(1000)
+                    if (session.sessionEpoch.get() != myEpoch || session.isReleased) return@launch
+                    if (!session.smackConnectionManager.isAuthenticated()) return@launch
+                    autoJoinConfiguredRooms(cleanJid)
+                    refreshAllRoomOccupantCounts(cleanJid)
+                    try {
+                        kotlinx.coroutines.delay(1500)
                         if (session.sessionEpoch.get() != myEpoch || session.isReleased) return@launch
-                        autoJoinConfiguredRooms(cleanJid)
-                        refreshAllRoomOccupantCounts(cleanJid)
-                    }
-                    launch {
-                        try {
-                            kotlinx.coroutines.delay(2500)
-                            if (session.sessionEpoch.get() != myEpoch || session.isReleased) return@launch
-                            val newRoomsFound = syncServerBookmarks(cleanJid)
-                            if (newRoomsFound && session.sessionEpoch.get() == myEpoch && !session.isReleased) {
-                                Log.i("XmppRepository", "[$cleanJid] New auto-join rooms discovered from server, triggering second join pass...")
-                                autoJoinConfiguredRooms(cleanJid)
-                                refreshAllRoomOccupantCounts(cleanJid)
-                            }
-                        } catch (e: Exception) {
-                            Log.e("XmppRepository", "[$cleanJid] Error syncing bookmarks: ${e.message}")
+                        val newRoomsFound = syncServerBookmarks(cleanJid)
+                        if (newRoomsFound && session.sessionEpoch.get() == myEpoch && !session.isReleased) {
+                            Log.i("XmppRepository", "[$cleanJid] New auto-join rooms discovered from server, joining newly discovered rooms...")
+                            autoJoinConfiguredRooms(cleanJid, force = true)
+                            refreshAllRoomOccupantCounts(cleanJid)
                         }
+                    } catch (e: Exception) {
+                        Log.e("XmppRepository", "[$cleanJid] Error syncing bookmarks: ${e.message}")
                     }
                 }
             } finally {
@@ -4191,12 +4478,20 @@ class XmppRepository(
     /**
      * Automatically rejoins rooms configured with isAutoJoin = true or saved in Room database using persisted credentials.
      */
-    suspend fun autoJoinConfiguredRooms(accountJid: String? = null) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun autoJoinConfiguredRooms(
+        accountJid: String? = null,
+        force: Boolean = false
+    ) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val session = resolveSession(accountJid)
         val acct = session.accountJid
         session.autoJoinMutex.withLock {
             if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
                 Log.w("XmppRepository", "[$acct] Skipping auto-join: XMPP connection is not authenticated.")
+                return@withLock
+            }
+            val elapsedSinceLastJoin = System.currentTimeMillis() - session.lastAutoJoinCompletedAtMs
+            if (!force && session.lastAutoJoinCompletedAtMs > 0L && elapsedSinceLastJoin < 5_000L) {
+                Log.d("XmppRepository", "[$acct] Skipping duplicate auto-join within cooldown (${elapsedSinceLastJoin}ms).")
                 return@withLock
             }
             Log.i("XmppRepository", "[$acct] Starting auto-join for configured rooms...")
@@ -4315,9 +4610,14 @@ class XmppRepository(
         }
         for (session in targetSessions) {
             val acct = session.accountJid
+            val now = System.currentTimeMillis()
+            val recentlyAutoJoined = reason != "manual" &&
+                (now - session.lastAutoJoinCompletedAtMs) < 5_000L
             if (!session.smackConnectionManager.isAuthenticated() ||
                 session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED ||
-                session.autoJoinMutex.isLocked
+                session.autoJoinMutex.isLocked ||
+                session.postConnectJoinJob?.isActive == true ||
+                recentlyAutoJoined
             ) {
                 continue
             }
@@ -4327,7 +4627,8 @@ class XmppRepository(
             try {
                 if (!session.smackConnectionManager.isAuthenticated() ||
                     session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED ||
-                    session.autoJoinMutex.isLocked
+                    session.autoJoinMutex.isLocked ||
+                    session.postConnectJoinJob?.isActive == true
                 ) {
                     continue
                 }
