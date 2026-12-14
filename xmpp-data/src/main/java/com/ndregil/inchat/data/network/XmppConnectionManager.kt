@@ -1412,223 +1412,187 @@ class XmppConnectionManager(
                 }
             }
 
-            fun makeConnection(targetHost: String?): XMPPTCPConnection {
-                val configBuilder = XMPPTCPConnectionConfiguration.builder()
-                    .setXmppDomain(domainJid)
-                    .setPort(effectiveTargetPort)
-                    .setResource(Resourcepart.from(resource))
-                    .setConnectTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
-                    .setSocketFactory(socketFactory)
-                    .setSecurityMode(securityMode)
-                    .setSendPresence(false)
-                    .setCompressionEnabled(false)
+            val configBuilder = XMPPTCPConnectionConfiguration.builder()
+                .setXmppDomain(domainJid)
+                .setPort(effectiveTargetPort)
+                .setResource(Resourcepart.from(resource))
+                .setConnectTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
+                .setSocketFactory(socketFactory)
+                .setSecurityMode(securityMode)
+                .setSendPresence(false)
+                .setCompressionEnabled(false)
 
-                if (creds.useTls && !isDirectTls) {
-                    val tlsProtocols = resolveSupportedTlsProtocols()
-                    if (tlsProtocols.isNotEmpty()) {
-                        configBuilder.setEnabledSSLProtocols(tlsProtocols)
-                    }
+            if (creds.useTls && !isDirectTls) {
+                val tlsProtocols = resolveSupportedTlsProtocols()
+                if (tlsProtocols.isNotEmpty()) {
+                    configBuilder.setEnabledSSLProtocols(tlsProtocols)
                 }
-
-                val resolvedHost = when {
-                    isDirectTls -> effectiveTargetHost
-                    !targetHost.isNullOrBlank() -> targetHost
-                    cleanHost.isNotBlank() -> cleanHost
-                    else -> null
-                }
-
-                if (!resolvedHost.isNullOrBlank()) {
-                    configBuilder.setHost(resolvedHost)
-                    try {
-                        val address = InetAddress.getByName(resolvedHost)
-                        configBuilder.setHostAddress(address)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "DNS resolution warning for $resolvedHost: ${e.message}")
-                    }
-                }
-
-                configBuilder.setUsernameAndPassword(username, creds.password)
-
-                try {
-                    val sdm = org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(null)
-                    // Discovery manager configured per connection
-                } catch (_: Exception) {}
-
-                val conn = XMPPTCPConnection(configBuilder.build())
-                localConnection = conn
-
-                // Enable Stream Management (XEP-0198) with configurable resumption flag
-                conn.setUseStreamManagement(true)
-                conn.setUseStreamManagementResumption(streamResumptionEnabled)
-
-                conn.addConnectionListener(smackConnectionListener)
-                conn.addAsyncStanzaListener(
-                    org.jivesoftware.smack.StanzaListener { stanza ->
-                        try {
-                            if (stanza is Presence && stanza.from != null) {
-                                presenceSequenceMap[stanza.from.toString().lowercase()] =
-                                    presenceSequenceCounter.incrementAndGet()
-                            }
-                            if (stanzaLoggingEnabled) {
-                                logStanza(
-                                    direction = StanzaDirection.INCOMING,
-                                    rawXml = safeStanzaToXml(stanza),
-                                    type = determineStanzaType(stanza)
-                                )
-                            }
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "Async stanza listener warning: ${t.javaClass.simpleName}: ${t.message}")
-                        }
-                    },
-                    org.jivesoftware.smack.filter.StanzaFilter { true }
-                )
-                conn.addStanzaSendingListener(
-                    org.jivesoftware.smack.StanzaListener { stanza ->
-                        try {
-                            if (stanzaLoggingEnabled) {
-                                logStanza(
-                                    direction = StanzaDirection.OUTGOING,
-                                    rawXml = safeStanzaToXml(stanza),
-                                    type = determineStanzaType(stanza)
-                                )
-                            }
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "Stanza sending listener warning: ${t.javaClass.simpleName}: ${t.message}")
-                        }
-                    },
-                    org.jivesoftware.smack.filter.StanzaFilter { true }
-                )
-                SmackConfiguration.setDefaultReplyTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
-                conn.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
-
-                // Setup ReconnectionManager (enabled ONLY after login succeeds)
-                val reconnectionManager = ReconnectionManager.getInstanceFor(conn)
-                reconnectionManager.disableAutomaticReconnection()
-                reconnectionManager.setReconnectionPolicy(ReconnectionManager.ReconnectionPolicy.FIXED_DELAY)
-                reconnectionManager.setFixedDelay(5)
-                reconnectionManager.addReconnectionListener(object : org.jivesoftware.smack.ReconnectionListener {
-                    override fun reconnectingIn(seconds: Int) {
-                        if (tcpConnection !== conn) return
-                        isSmackReconnecting = true
-                        val tickNow = System.currentTimeMillis()
-                        if (smackReconnectStartedAtMs == 0L) {
-                            smackReconnectStartedAtMs = tickNow
-                        }
-                        lastSmackReconnectTickAtMs = tickNow
-                        if (seconds == 0) {
-                            try {
-                                conn.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
-                            } catch (_: Exception) {}
-                            Log.i(TAG, "[$targetBareJid] Reconnect triggered by Smack ReconnectionManager.")
-                        }
-                    }
-
-                    override fun reconnectionFailed(e: Exception?) {
-                        if (tcpConnection !== conn) return
-                        val classified = classifyConnectionError(e, cleanDomain)
-                        val isFatalNonTransient = e != null && (
-                            classified.errorType == ConnectionErrorType.AUTH_FAILED ||
-                                classified.errorType == ConnectionErrorType.TLS_CERTIFICATE ||
-                                classified.errorType == ConnectionErrorType.TLS_REQUIRED ||
-                                classified.errorType == ConnectionErrorType.CONFLICT
-                            )
-                        if (isFatalNonTransient) {
-                            Log.e(
-                                TAG,
-                                "[$targetBareJid] Smack ReconnectionManager stopped on fatal error (type=${classified.errorType}): ${e?.message}"
-                            )
-                            _lastError.value = classified.friendlyMessage
-                            _lastErrorType.value = classified.errorType
-                            _connectionStatus.value = ConnectionStatus.ERROR
-                            disableReconnectionQuietly(conn, "reconnectionFailed ${classified.errorType}")
-                        } else {
-                            val rmStillEnabled = runCatching {
-                                ReconnectionManager.getInstanceFor(conn).isAutomaticReconnectEnabled
-                            }.getOrDefault(false)
-                            isSmackReconnecting = rmStillEnabled
-                            if (rmStillEnabled) {
-                                lastSmackReconnectTickAtMs = System.currentTimeMillis()
-                            } else {
-                                smackReconnectStartedAtMs = 0L
-                                lastSmackReconnectTickAtMs = 0L
-                            }
-                            Log.w(
-                                TAG,
-                                "[$targetBareJid] Smack ReconnectionManager attempt failed (errorType=${classified.errorType}, willRetry=$rmStillEnabled): ${e?.message}"
-                            )
-                        }
-                    }
-                })
-
-                // Setup Entity Capabilities (XEP-0115) and Software Version (XEP-0092) BEFORE connecting
-                try {
-                    val sdm = org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(conn)
-                    sdm.identity = org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("client", "InChat", "phone")
-                    sdm.addFeature("urn:xmpp:jingle:1")
-                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:1")
-                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:audio")
-                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:video")
-                    sdm.addFeature("urn:xmpp:jingle:transports:ice-udp:1")
-                    sdm.addFeature("urn:xmpp:jingle:apps:dtls:0")
-                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtcp-fb:0")
-                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtp-hdrext:0")
-                    sdm.addFeature("urn:ietf:rfc:5761")
-                    sdm.addFeature("urn:xmpp:jingle-message:0")
-                    val capsManager = org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(conn)
-                    if (!capsManager.entityCapsEnabled()) {
-                        capsManager.enableEntityCaps()
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "EntityCapsManager setup failed: ${e.message}")
-                }
-
-                try {
-                    VersionManager.setAutoAppendSmackVersion(false)
-                    val versionManager = VersionManager.getInstanceFor(conn)
-                    versionManager.setVersion("InChat", com.ndregil.inchat.core.AppBuildInfo.versionName, "Android ${Build.VERSION.RELEASE}")
-                } catch (e: Exception) {
-                    Log.w(TAG, "VersionManager setup failed: ${e.message}")
-                }
-
-                try {
-                    onBeforeConnectPrepared?.invoke(conn)
-                } catch (e: Exception) {
-                    Log.w(TAG, "onBeforeConnectPrepared warning: ${e.message}")
-                }
-
-                return conn
             }
 
-            val initialHost = if (cleanHost.isNotBlank()) cleanHost else null
-            var connection = makeConnection(initialHost)
-            connectingConnection = connection
+            if (isDirectTls) {
+                configBuilder.setHost(effectiveTargetHost)
+                try {
+                    val address = InetAddress.getByName(effectiveTargetHost)
+                    configBuilder.setHostAddress(address)
+                } catch (e: Exception) {
+                    Log.w(TAG, "DNS resolution warning untuk Direct TLS ($effectiveTargetHost): ${e.message}")
+                }
+            } else if (cleanHost.isNotBlank() && !cleanHost.equals(cleanDomain, ignoreCase = true)) {
+                configBuilder.setHost(cleanHost)
+                try {
+                    val address = InetAddress.getByName(cleanHost)
+                    configBuilder.setHostAddress(address)
+                } catch (e: Exception) {
+                    Log.w(TAG, "DNS resolution warning: ${e.message}")
+                }
+            } else if (cleanHost.isNotBlank() && creds.port != 5222) {
+                configBuilder.setHost(cleanHost)
+            }
 
-            if (myGen != connectGeneration.get()) {
-                shutdownCancelledConnection(connection)
-                _connectionStatus.value = ConnectionStatus.DISCONNECTED
-                return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
+            configBuilder.setUsernameAndPassword(username, creds.password)
+
+            configureSmackIdentityAndCaps()
+            val configuration = configBuilder.build()
+            val connection = XMPPTCPConnection(configuration)
+            localConnection = connection
+
+            // Enable Stream Management (XEP-0198) with configurable resumption flag
+            connection.setUseStreamManagement(true)
+            connection.setUseStreamManagementResumption(streamResumptionEnabled)
+
+            connection.addConnectionListener(smackConnectionListener)
+            connection.addAsyncStanzaListener(
+                org.jivesoftware.smack.StanzaListener { stanza ->
+                    try {
+                        if (stanza is Presence && stanza.from != null) {
+                            presenceSequenceMap[stanza.from.toString().lowercase()] =
+                                presenceSequenceCounter.incrementAndGet()
+                        }
+                        if (stanzaLoggingEnabled) {
+                            logStanza(
+                                direction = StanzaDirection.INCOMING,
+                                rawXml = safeStanzaToXml(stanza),
+                                type = determineStanzaType(stanza)
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Async stanza listener warning: ${t.javaClass.simpleName}: ${t.message}")
+                    }
+                },
+                org.jivesoftware.smack.filter.StanzaFilter { true }
+            )
+            connection.addStanzaSendingListener(
+                org.jivesoftware.smack.StanzaListener { stanza ->
+                    try {
+                        if (stanzaLoggingEnabled) {
+                            logStanza(
+                                direction = StanzaDirection.OUTGOING,
+                                rawXml = safeStanzaToXml(stanza),
+                                type = determineStanzaType(stanza)
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Stanza sending listener warning: ${t.javaClass.simpleName}: ${t.message}")
+                    }
+                },
+                org.jivesoftware.smack.filter.StanzaFilter { true }
+            )
+            SmackConfiguration.setDefaultReplyTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
+            connection.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
+
+            // Setup ReconnectionManager (enabled ONLY after login succeeds)
+            val reconnectionManager = ReconnectionManager.getInstanceFor(connection)
+            reconnectionManager.disableAutomaticReconnection()
+            reconnectionManager.setReconnectionPolicy(ReconnectionManager.ReconnectionPolicy.FIXED_DELAY)
+            reconnectionManager.setFixedDelay(5)
+            reconnectionManager.addReconnectionListener(object : org.jivesoftware.smack.ReconnectionListener {
+                override fun reconnectingIn(seconds: Int) {
+                    if (tcpConnection !== connection) return
+                    isSmackReconnecting = true
+                    val tickNow = System.currentTimeMillis()
+                    if (smackReconnectStartedAtMs == 0L) {
+                        smackReconnectStartedAtMs = tickNow
+                    }
+                    lastSmackReconnectTickAtMs = tickNow
+                    if (seconds == 0) {
+                        try {
+                            connection.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
+                        } catch (_: Exception) {}
+                        Log.i(TAG, "[$targetBareJid] Reconnect triggered by Smack ReconnectionManager.")
+                    }
+                }
+
+                override fun reconnectionFailed(e: Exception?) {
+                    if (tcpConnection !== connection) return
+                    val classified = classifyConnectionError(e, cleanDomain)
+                    val isFatalNonTransient = e != null && (
+                        classified.errorType == ConnectionErrorType.AUTH_FAILED ||
+                            classified.errorType == ConnectionErrorType.TLS_CERTIFICATE ||
+                            classified.errorType == ConnectionErrorType.TLS_REQUIRED ||
+                            classified.errorType == ConnectionErrorType.CONFLICT
+                        )
+                    if (isFatalNonTransient) {
+                        Log.e(
+                            TAG,
+                            "[$targetBareJid] Smack ReconnectionManager stopped on fatal error (type=${classified.errorType}): ${e?.message}"
+                        )
+                        _lastError.value = classified.friendlyMessage
+                        _lastErrorType.value = classified.errorType
+                        _connectionStatus.value = ConnectionStatus.ERROR
+                        disableReconnectionQuietly(connection, "reconnectionFailed ${classified.errorType}")
+                    } else {
+                        val rmStillEnabled = runCatching {
+                            ReconnectionManager.getInstanceFor(connection).isAutomaticReconnectEnabled
+                        }.getOrDefault(false)
+                        isSmackReconnecting = rmStillEnabled
+                        if (rmStillEnabled) {
+                            lastSmackReconnectTickAtMs = System.currentTimeMillis()
+                        } else {
+                            smackReconnectStartedAtMs = 0L
+                            lastSmackReconnectTickAtMs = 0L
+                        }
+                        Log.w(
+                            TAG,
+                            "[$targetBareJid] Smack ReconnectionManager attempt failed (errorType=${classified.errorType}, willRetry=$rmStillEnabled): ${e?.message}"
+                        )
+                    }
+                }
+            })
+
+            // Setup Entity Capabilities (XEP-0115) and Software Version (XEP-0092) BEFORE connecting
+            try {
+                val sdm = org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection)
+                sdm.identity = org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("client", "InChat", "phone")
+                sdm.addFeature("urn:xmpp:jingle:1")
+                sdm.addFeature("urn:xmpp:jingle:apps:rtp:1")
+                sdm.addFeature("urn:xmpp:jingle:apps:rtp:audio")
+                sdm.addFeature("urn:xmpp:jingle:apps:rtp:video")
+                sdm.addFeature("urn:xmpp:jingle:transports:ice-udp:1")
+                sdm.addFeature("urn:xmpp:jingle:apps:dtls:0")
+                sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtcp-fb:0")
+                sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtp-hdrext:0")
+                sdm.addFeature("urn:ietf:rfc:5761")
+                sdm.addFeature("urn:xmpp:jingle-message:0")
+                val capsManager = org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(connection)
+                if (!capsManager.entityCapsEnabled()) {
+                    capsManager.enableEntityCaps()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "EntityCapsManager setup failed: ${e.message}")
             }
 
             try {
-                connection.connect()
-                Log.i(TAG, "TCP connection established.")
-            } catch (srvEx: Exception) {
-                if (cleanHost.isBlank() && !isDirectTls) {
-                    Log.w(TAG, "[$targetBareJid] SRV connection failed (${srvEx.message}); falling back to direct domain connection to $cleanDomain...")
-                    shutdownCancelledConnection(connection)
-                    val fallbackConn = makeConnection(cleanDomain)
-                    connection = fallbackConn
-                    connectingConnection = fallbackConn
-                    if (myGen != connectGeneration.get()) {
-                        shutdownCancelledConnection(fallbackConn)
-                        _connectionStatus.value = ConnectionStatus.DISCONNECTED
-                        return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
-                    }
-                    connection.connect()
-                    Log.i(TAG, "Direct fallback TCP connection established to $cleanDomain.")
-                } else {
-                    throw srvEx
-                }
+                VersionManager.setAutoAppendSmackVersion(false)
+                val versionManager = VersionManager.getInstanceFor(connection)
+                versionManager.setVersion("InChat", com.ndregil.inchat.core.AppBuildInfo.versionName, "Android ${Build.VERSION.RELEASE}")
+            } catch (e: Exception) {
+                Log.w(TAG, "VersionManager setup failed: ${e.message}")
+            }
+
+            try {
+                onBeforeConnectPrepared?.invoke(connection)
+            } catch (e: Exception) {
+                Log.w(TAG, "onBeforeConnectPrepared warning: ${e.message}")
             }
 
             if (myGen != connectGeneration.get()) {
@@ -1636,6 +1600,10 @@ class XmppConnectionManager(
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
                 return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
             }
+
+            connectingConnection = connection
+            connection.connect()
+            Log.i(TAG, "TCP connection established.")
 
             _connectionStatus.value = ConnectionStatus.AUTHENTICATING
             val resourcePart = Resourcepart.from(resource)
