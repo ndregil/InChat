@@ -956,13 +956,13 @@ class XmppRepository(
                         Log.i("XmppRepository", "[$acctKey] Fresh reconnect (resumed=false): reloading roster and auto-joining rooms.")
                         session.smackRosterManager.loadContacts(forceReload = true)
                         session.postConnectJoinJob = scope.launch(Dispatchers.IO) {
-                            kotlinx.coroutines.delay(1500)
+                            kotlinx.coroutines.delay(2_000L + kotlin.random.Random.nextLong(200L, 800L))
                             if (session.isReleased || !session.smackConnectionManager.isAuthenticated()) return@launch
                             autoJoinConfiguredRooms(acctKey)
                             refreshAllRoomOccupantCounts(acctKey)
-                            kotlinx.coroutines.delay(8_000L)
+                            kotlinx.coroutines.delay(10_000L)
                             if (session.isReleased || !session.smackConnectionManager.isAuthenticated()) return@launch
-                            verifyRoomMemberships(reason = "post_autojoin_8s", accountJid = acctKey)
+                            verifyRoomMemberships(reason = "post_autojoin_10s", accountJid = acctKey)
                         }
                     } else {
                         Log.i("XmppRepository", "[$acctKey] Stream resumed (resumed=true): preserving MUC/roster state, skipping room rejoin.")
@@ -4495,6 +4495,7 @@ class XmppRepository(
                 return@withLock
             }
             Log.i("XmppRepository", "[$acct] Starting auto-join for configured rooms...")
+            runCatching { _autoJoinEvents.emit(AppRes.str(context, "room_loading_in_progress")) }
             val allConfigs = if (acct.isNotBlank()) {
                 database.roomConfigDao().getAllRoomConfigsListForAccount(acct)
             } else {
@@ -4580,7 +4581,7 @@ class XmppRepository(
                     } else {
                         Log.w("XmppRepository", "[$acct] Auto-join failed for $jid: ${res.exceptionOrNull()?.message}")
                     }
-                    kotlinx.coroutines.delay(800)
+                    kotlinx.coroutines.delay(1_200L + kotlin.random.Random.nextLong(300L, 700L))
                 } catch (e: Exception) {
                     Log.w("XmppRepository", "[$acct] Auto-join Exception for $jid: ${e.message}")
                 }
