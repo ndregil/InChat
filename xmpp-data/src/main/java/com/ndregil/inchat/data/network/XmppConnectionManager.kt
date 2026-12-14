@@ -1668,6 +1668,11 @@ class XmppConnectionManager(
                     Log.d(TAG, "[$targetBareJid] Ignoring PingFailedListener callback from stale connection.")
                     return@PingFailedListener
                 }
+                val inForeground = com.ndregil.inchat.data.network.fcm.FcmPushManager.isAppInForeground
+                if (!inForeground) {
+                    Log.w(TAG, "[$targetBareJid] Ping failed while app is in background; ignoring aggressive socket close to prevent false background disconnect.")
+                    return@PingFailedListener
+                }
                 val wasConnected = connection.isConnected
                 Log.w(
                     TAG,
