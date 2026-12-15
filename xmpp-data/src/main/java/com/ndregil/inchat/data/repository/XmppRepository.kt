@@ -853,8 +853,12 @@ class XmppRepository(
         val acctKey = session.accountJid
         session.smackAvatarManager.mucDomainResolver = { bare ->
             val clean = normalizeBareJid(bare)
-            roomGroupChatCache[compositeRoomKey(acctKey, clean)] == true ||
-                session.smackMucManager.isRoomInActiveMucs(clean)
+            if (clean.isBlank() || clean == acctKey || sessions.containsKey(clean)) {
+                false
+            } else {
+                roomGroupChatCache[compositeRoomKey(acctKey, clean)] == true ||
+                    session.smackMucManager.isRoomInActiveMucs(clean)
+            }
         }
         session.smackConnectionManager.onOwnAvatarHashUpdated = {
             scope.launch(Dispatchers.IO) {
@@ -938,6 +942,7 @@ class XmppRepository(
             scope.launch(Dispatchers.IO) {
                 try {
                     Log.i("XmppRepository", "[$acctKey] onReconnectedAuthenticated (resumed=$resumed, trigger=Smack): running post-auth setup.")
+                    session.smackAvatarManager.prepareOwnAvatarBeforePresence(conn)
                     try {
                         session.smackConnectionManager.updatePresence(
                             session.userPresence.value,
@@ -1376,7 +1381,7 @@ class XmppRepository(
                             )
                             return@forEachIndexed
                         }
-                        val staggerMs = if (index == 0) 0L else (index * 450L) + kotlin.random.Random.nextLong(100L, 450L)
+                        val staggerMs = if (index == 0) 0L else (index * 1_200L) + kotlin.random.Random.nextLong(200L, 600L)
                         scope.launch(Dispatchers.IO) {
                             try {
                                 if (staggerMs > 0L) {
@@ -1549,6 +1554,12 @@ class XmppRepository(
             return@withContext false
         }
 
+        val activityElapsedBeforeMs = session.smackConnectionManager.getLastActivityElapsedMs()
+        if (activityElapsedBeforeMs < 25_000L) {
+            Log.d("XmppRepository", "[$acct] probeConnection skipped: stanza activity ${activityElapsedBeforeMs}ms ago (<25s), connection healthy.")
+            return@withContext true
+        }
+
         val effectiveTimeoutMs = timeoutMs.coerceIn(8_000L, 10_000L)
         suspend fun pingOnce(attempt: Int): Boolean {
             val attemptStartMs = System.currentTimeMillis()
@@ -1572,7 +1583,7 @@ class XmppRepository(
         }
 
         val firstOk = pingOnce(1)
-        val pingSucceeded = if (firstOk) {
+        val pingSucceeded = if (firstOk || session.smackConnectionManager.getLastActivityElapsedMs() < 25_000L) {
             true
         } else {
             if (!hasNetworkConnection() || session.waitingForNetwork || !session.smackConnectionManager.isAuthenticated()) {
@@ -1584,13 +1595,17 @@ class XmppRepository(
                 Log.i("XmppRepository", "[$acct] probeConnection: skipping retry after 1s delay (network/auth unavailable).")
                 return@withContext false
             }
-            pingOnce(2)
+            pingOnce(2) || session.smackConnectionManager.getLastActivityElapsedMs() < 25_000L
         }
 
         if (pingSucceeded) {
             true
         } else if (!hasNetworkConnection() || session.waitingForNetwork) {
             Log.i("XmppRepository", "[$acct] probeConnection: aborted shutdown because network went offline.")
+            false
+        } else if (session.smackConnectionManager.isStreamResumptionPossible()) {
+            Log.w("XmppRepository", "[$acct] probeConnection: both ping attempts failed; closing socket cleanly to allow Smack stream resumption.")
+            session.smackConnectionManager.closeSocketForStreamResumption("Koneksi terputus (Probe ping gagal)")
             false
         } else {
             Log.w("XmppRepository", "[$acct] probeConnection: both ping attempts failed; shutting down dead socket and reconnecting (trigger=probe).")
@@ -1611,12 +1626,17 @@ class XmppRepository(
         val enabledAccounts = database.accountDao().getEnabledAccountsSync()
         if (enabledAccounts.isEmpty()) {
             val focused = focusedSessionOrNull() ?: return@withContext
+            val sinceConnectMs = System.currentTimeMillis() - focused.lastConnectCompletedAtMs
             if (focused.smackConnectionManager.isConnected() && focused.smackConnectionManager.isAuthenticated()) {
+                if (focused.lastConnectSucceeded && focused.lastConnectCompletedAtMs > 0L && sinceConnectMs < 15_000L) {
+                    Log.d("XmppRepository", "[${focused.accountJid}] Foreground probe skipped: recently connected (${sinceConnectMs}ms ago).")
+                    return@withContext
+                }
                 if (probeConnection(accountJid = focused.accountJid) && !focused.smackConnectionManager.lastAuthResumed) {
                     verifyRoomMemberships(reason = "foreground_after_probe", accountJid = focused.accountJid)
                 }
             } else if (!focused.smackConnectionManager.isAutoReconnecting) {
-                performReconnectCheckIfNeeded(ignoreCooldown = true, trigger = "probe_foreground")
+                performReconnectCheckIfNeeded(ignoreCooldown = false, trigger = "probe_foreground")
             }
             return@withContext
         }
@@ -1624,19 +1644,24 @@ class XmppRepository(
             enabledAccounts.mapIndexed { index, entity ->
                 async(Dispatchers.IO) {
                     if (index > 0) {
-                        delay((index * 400L) + kotlin.random.Random.nextLong(100L, 250L))
+                        delay((index * 500L) + kotlin.random.Random.nextLong(100L, 300L))
                     }
                     val cleanAcct = normalizeBareJid(entity.jid)
                     if (cleanAcct.isBlank()) return@async
                     try {
                         val session = sessions[cleanAcct]
                         if (session != null && session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+                            val sinceConnectMs = System.currentTimeMillis() - session.lastConnectCompletedAtMs
+                            if (session.lastConnectSucceeded && session.lastConnectCompletedAtMs > 0L && sinceConnectMs < 15_000L) {
+                                Log.d("XmppRepository", "[$cleanAcct] Foreground probe skipped: recently connected (${sinceConnectMs}ms ago).")
+                                return@async
+                            }
                             if (probeConnection(accountJid = cleanAcct) && !session.smackConnectionManager.lastAuthResumed) {
                                 verifyRoomMemberships(reason = "foreground_after_probe", accountJid = cleanAcct)
                             }
                         } else if (session?.smackConnectionManager?.isAutoReconnecting != true) {
                             performReconnectCheckIfNeeded(
-                                ignoreCooldown = true,
+                                ignoreCooldown = false,
                                 targetAccountJid = cleanAcct,
                                 trigger = "probe_foreground"
                             )
@@ -2287,6 +2312,7 @@ class XmppRepository(
                 val conn = smackResult.getOrNull()
                 refreshAggregateConnectionStates()
                 if (conn != null) {
+                    session.smackAvatarManager.prepareOwnAvatarBeforePresence(conn)
                     try {
                         session.smackConnectionManager.updatePresence(
                             session.userPresence.value,
@@ -2327,13 +2353,13 @@ class XmppRepository(
 
                 session.postConnectJoinJob?.cancel()
                 session.postConnectJoinJob = scope.launch(Dispatchers.IO) {
-                    kotlinx.coroutines.delay(1000)
+                    kotlinx.coroutines.delay(1_400L + kotlin.random.Random.nextLong(150L, 550L))
                     if (session.sessionEpoch.get() != myEpoch || session.isReleased) return@launch
                     if (!session.smackConnectionManager.isAuthenticated()) return@launch
                     autoJoinConfiguredRooms(cleanJid)
                     refreshAllRoomOccupantCounts(cleanJid)
                     try {
-                        kotlinx.coroutines.delay(1500)
+                        kotlinx.coroutines.delay(1_800L)
                         if (session.sessionEpoch.get() != myEpoch || session.isReleased) return@launch
                         val newRoomsFound = syncServerBookmarks(cleanJid)
                         if (newRoomsFound && session.sessionEpoch.get() == myEpoch && !session.isReleased) {
@@ -9993,6 +10019,9 @@ class XmppRepository(
         val cleanBare = jid.trim().substringBefore("/").lowercase()
         if (cleanBare.isBlank() || !cleanBare.contains("@")) return false
         val acct = normalizeBareJid(accountJid)
+        if ((acct.isNotBlank() && cleanBare == acct) || sessions.containsKey(cleanBare)) {
+            return false
+        }
         // (a) Room ada di activeMucs / smackMucManager.isRoomJoined
         val inActiveMucs = if (acct.isNotBlank()) {
             val s = sessions[acct]

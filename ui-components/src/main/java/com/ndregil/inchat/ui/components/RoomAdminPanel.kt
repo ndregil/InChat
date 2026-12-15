@@ -92,13 +92,16 @@ fun RoomAdminPanel(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 = Config, 1 = Partisipan, 2 = Daftar Afiliasi, 3 = Moderasi
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(roomJid) {
         onLoadAffiliations()
     }
 
     val myOccupant = occupants.find { it.isMe }
-    val effectiveRole = myOccupant?.role ?: myRole
-    val effectiveAffiliation = myOccupant?.affiliation ?: myAffiliation
+    val (effectiveRole, effectiveAffiliation) = resolveAdminPrivilege(
+        myOccupant = myOccupant,
+        fallbackRole = myRole,
+        fallbackAffiliation = myAffiliation
+    )
     val isOwner = effectiveRole == OccupantRole.OWNER || effectiveAffiliation == OccupantAffiliation.OWNER
     val isAdmin = !isOwner && (effectiveRole == OccupantRole.ADMIN || effectiveAffiliation == OccupantAffiliation.ADMIN)
     val isModerator = !isOwner && !isAdmin && effectiveRole == OccupantRole.MODERATOR
@@ -200,6 +203,7 @@ fun RoomAdminPanel(
                         )
                         1 -> ParticipantsTab(
                             occupants = occupants,
+                            roomJid = roomJid,
                             isOwner = isOwner,
                             isAdmin = isAdmin,
                             isModerator = isModerator,
@@ -265,6 +269,7 @@ fun RoomAdminPanel(
 @Composable
 fun ParticipantsTab(
     occupants: List<RoomOccupant>,
+    roomJid: String = "",
     isOwner: Boolean = true,
     isAdmin: Boolean = false,
     isModerator: Boolean = false,
@@ -344,8 +349,10 @@ fun ParticipantsTab(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(occupants) { occupant ->
+            val hasRealJid = hasValidRealOccupantJid(roomJid, occupant)
             AdminOccupantItem(
                 occupant = occupant,
+                hasRealJid = hasRealJid,
                 isOwner = isOwner,
                 isAdmin = isAdmin,
                 isModerator = isModerator,
@@ -360,7 +367,7 @@ fun ParticipantsTab(
                 onRevokeOwnership = { onRevokeOwnership(occupant.jid) },
                 onGrantVoice = { onGrantVoice(occupant.nickname) },
                 onRevokeVoice = { onRevokeVoice(occupant.nickname) },
-                onBanUser = { showReasonDialog = Pair(occupant.jid.ifBlank { occupant.nickname }, true) },
+                onBanUser = { showReasonDialog = Pair(if (hasRealJid) occupant.jid else occupant.nickname, true) },
                 onKickUser = { showReasonDialog = Pair(occupant.nickname, false) }
             )
         }
@@ -372,6 +379,7 @@ fun ParticipantsTab(
 @Composable
 fun AdminOccupantItem(
     occupant: RoomOccupant,
+    hasRealJid: Boolean = occupant.jid.isNotBlank() && !occupant.jid.equals(occupant.fullJid, ignoreCase = true),
     isOwner: Boolean = true,
     isAdmin: Boolean = false,
     isModerator: Boolean = false,
@@ -410,8 +418,14 @@ fun AdminOccupantItem(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(occupant.nickname, fontWeight = FontWeight.Bold)
-                    if (isOwnerOrAdmin && occupant.jid.isNotBlank()) {
-                        Text("${strings.realJidLabel}: ${occupant.jid}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
+                    if (isOwnerOrAdmin) {
+                        val realJidDisplay = if (hasRealJid) occupant.jid else strings.anonymousResourceJid
+                        Text(
+                            text = "${strings.realJidLabel}: $realJidDisplay",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasRealJid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
                     }
                     Text("${strings.roleLabel}: ${occupant.role} | ${strings.affiliationLabel}: ${occupant.affiliation}", style = MaterialTheme.typography.bodySmall)
                 }
@@ -447,7 +461,7 @@ fun AdminOccupantItem(
                                 leadingIcon = { Icon(Icons.Default.ExitToApp, contentDescription = null, modifier = Modifier.size(14.dp)) }
                             )
                             // Ban / Outcast (Owner & Admin only)
-                            if (isOwnerOrAdmin) {
+                            if (isOwnerOrAdmin && hasRealJid) {
                                 AssistChip(
                                     onClick = onBanUser,
                                     label = { Text(strings.banAction) },
@@ -478,13 +492,13 @@ fun AdminOccupantItem(
                                 }
                             }
 
-                            // Member affiliation (Owner, Admin, Moderator)
-                            AssistChip(onClick = onGrantMembership, label = { Text("+${strings.roleMember}") })
-
-                            // Admin & Owner affiliations (Owner only)
-                            if (isOwner) {
-                                AssistChip(onClick = onGrantAdmin, label = { Text("+${strings.roleAdmin}") })
-                                AssistChip(onClick = onGrantOwnership, label = { Text("+${strings.roleOwner}") })
+                            // Member, Admin & Owner affiliations require a known real JID
+                            if (hasRealJid) {
+                                AssistChip(onClick = onGrantMembership, label = { Text("+${strings.roleMember}") })
+                                if (isOwner) {
+                                    AssistChip(onClick = onGrantAdmin, label = { Text("+${strings.roleAdmin}") })
+                                    AssistChip(onClick = onGrantOwnership, label = { Text("+${strings.roleOwner}") })
+                                }
                             }
                         }
                     }
@@ -877,6 +891,35 @@ fun AffiliationsManagementTab(
             }
         }
     }
+}
+
+fun hasValidRealOccupantJid(roomJid: String, occupant: RoomOccupant): Boolean {
+    val roomBare = roomJid.trim().substringBefore("/").lowercase()
+    val occBare = occupant.jid.trim().substringBefore("/").lowercase()
+    return occBare.isNotBlank() &&
+        occBare.contains("@") &&
+        (roomBare.isBlank() || occBare != roomBare) &&
+        !occupant.jid.equals(occupant.fullJid, ignoreCase = true)
+}
+
+fun resolveAdminPrivilege(
+    myOccupant: RoomOccupant?,
+    fallbackRole: OccupantRole,
+    fallbackAffiliation: OccupantAffiliation
+): Pair<OccupantRole, OccupantAffiliation> {
+    val effectiveAffiliation = when {
+        myOccupant?.affiliation == OccupantAffiliation.OWNER || fallbackAffiliation == OccupantAffiliation.OWNER -> OccupantAffiliation.OWNER
+        myOccupant?.affiliation == OccupantAffiliation.ADMIN || fallbackAffiliation == OccupantAffiliation.ADMIN -> OccupantAffiliation.ADMIN
+        myOccupant?.affiliation != null && myOccupant.affiliation != OccupantAffiliation.NONE -> myOccupant.affiliation
+        else -> fallbackAffiliation
+    }
+    val effectiveRole = when {
+        effectiveAffiliation == OccupantAffiliation.OWNER || myOccupant?.role == OccupantRole.OWNER || fallbackRole == OccupantRole.OWNER -> OccupantRole.OWNER
+        effectiveAffiliation == OccupantAffiliation.ADMIN || myOccupant?.role == OccupantRole.ADMIN || fallbackRole == OccupantRole.ADMIN -> OccupantRole.ADMIN
+        myOccupant?.role != null && myOccupant.role != OccupantRole.NONE -> myOccupant.role
+        else -> fallbackRole
+    }
+    return effectiveRole to effectiveAffiliation
 }
 
 fun isValidMucUserBareJid(raw: String): Boolean {

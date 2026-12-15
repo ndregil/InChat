@@ -121,31 +121,59 @@ class XmppAvatarManager(
         .followRedirects(true)
         .build()
 
-    init {
-        scope.launch(Dispatchers.IO) {
-            try {
-                // Clean up legacy nick-only avatar rows without '@'
-                avatarDao.deleteAvatarsWithoutAt()
+    private val preloadJob = scope.launch(Dispatchers.IO) {
+        try {
+            // Clean up legacy nick-only avatar rows without '@'
+            avatarDao.deleteAvatarsWithoutAt()
 
-                val dbAvatars = avatarDao.getAllAvatars()
-                var loadedCount = 0
-                dbAvatars.forEach { entity ->
-                    if (entity.avatarBytes.isNotEmpty() && entity.jid.contains("@")) {
-                        val key = resolveAvatarKey(entity.jid)
-                        if (key.isNotEmpty()) {
-                            avatarCache[key] = entity.avatarBytes
-                            storedHashCache[key] = sha1Hash(entity.avatarBytes)
-                            loadedCount++
-                        }
+            val dbAvatars = avatarDao.getAllAvatars()
+            var loadedCount = 0
+            dbAvatars.forEach { entity ->
+                if (entity.avatarBytes.isNotEmpty() && entity.jid.contains("@")) {
+                    val key = resolveAvatarKey(entity.jid)
+                    if (key.isNotEmpty()) {
+                        avatarCache[key] = entity.avatarBytes
+                        storedHashCache[key] = sha1Hash(entity.avatarBytes)
+                        loadedCount++
                     }
                 }
-                Log.i(TAG, "Memuat $loadedCount avatar dari SQLite ke cache memori.")
-                if (loadedCount > 0) {
-                    _avatarUpdates.emit("preloaded")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Gagal memuat avatar dari database: ${e.message}")
             }
+            Log.i(TAG, "Memuat $loadedCount avatar dari SQLite ke cache memori.")
+            if (loadedCount > 0) {
+                _avatarUpdates.emit("preloaded")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal memuat avatar dari database: ${e.message}")
+        }
+    }
+
+    /**
+     * Ensures the authenticated account's cached avatar hash is restored into [XmppConnectionManager]
+     * before initial or reconnected presence stanzas are broadcast.
+     */
+    suspend fun prepareOwnAvatarBeforePresence(connection: XMPPTCPConnection) {
+        currentConnection = connection
+        runCatching { preloadJob.join() }
+        val ownBareJid = connection.user?.asBareJid()?.toString()
+            ?: connectionManager.currentCredentials.jid.trim().substringBefore("/")
+        if (ownBareJid.isBlank() || !ownBareJid.contains("@")) return
+        val ownKey = resolveAvatarKey(ownBareJid)
+        if (ownKey.isEmpty()) return
+
+        var cachedHash = storedHashCache[ownKey]
+        if (cachedHash.isNullOrBlank()) {
+            val dbAvatar = runCatching { avatarDao.getAvatarByJid(ownKey) }.getOrNull()
+                ?: if (!ownBareJid.equals(ownKey, ignoreCase = false)) {
+                    runCatching { avatarDao.getAvatarByJid(ownBareJid) }.getOrNull()
+                } else null
+            if (dbAvatar != null && dbAvatar.avatarBytes.isNotEmpty()) {
+                avatarCache[ownKey] = dbAvatar.avatarBytes
+                cachedHash = sha1Hash(dbAvatar.avatarBytes)
+                storedHashCache[ownKey] = cachedHash
+            }
+        }
+        if (!cachedHash.isNullOrBlank()) {
+            connectionManager.setOwnAvatarPhotoHash(cachedHash)
         }
     }
 
@@ -155,12 +183,9 @@ class XmppAvatarManager(
         inFlightSet.clear()
         setupPepAndVCardUpdateListeners(connection)
         scope.launch(Dispatchers.IO) {
+            prepareOwnAvatarBeforePresence(connection)
             val ownBareJid = connection.user?.asBareJid()?.toString()
             if (!ownBareJid.isNullOrBlank()) {
-                val ownKey = resolveAvatarKey(ownBareJid)
-                storedHashCache[ownKey]?.let { cachedHash ->
-                    connectionManager.setOwnAvatarPhotoHash(cachedHash)
-                }
                 _avatarUpdates.emit("connection_ready")
                 refreshOwnAvatar(ownBareJid)
             } else {
@@ -185,12 +210,23 @@ class XmppAvatarManager(
                 val conn = currentConnection
                 if (conn == null || !conn.isAuthenticated) return@launch
                 fetchSemaphore.withPermit {
-                    val outcome = fetchAvatarInternal(bare)
+                    // Always bypass stale local photoHashCache so newer server PEP/vCard avatars are never rejected.
+                    val outcome = fetchAvatarInternal(bare, expectedHash = null, ignoreCachedPhotoHash = true)
                     if (outcome.bytes != null && outcome.bytes.isNotEmpty()) {
+                        val prevAdvertisedHash = connectionManager.getOwnAvatarPhotoHash()
                         storeAvatarBytes(bare, outcome.bytes)
                         val newHash = storedHashCache[key]
                         if (!newHash.isNullOrBlank()) {
                             connectionManager.setOwnAvatarPhotoHash(newHash)
+                            if (!newHash.equals(prevAdvertisedHash, ignoreCase = true)) {
+                                try {
+                                    val activePresence = connectionManager.currentUserPresence().let {
+                                        if (it == UserPresence.OFFLINE) UserPresence.ONLINE else it
+                                    }
+                                    connectionManager.updatePresence(activePresence, connectionManager.currentStatusMessage())
+                                } catch (_: Exception) {}
+                                connectionManager.onOwnAvatarHashUpdated?.invoke(newHash)
+                            }
                         }
                     } else if (outcome.confirmedMissing && currentConnection?.isAuthenticated == true) {
                         clearAvatarForJid(bare)
@@ -266,10 +302,25 @@ class XmppAvatarManager(
             }?.takeIf { it.contains("@") && !it.equals(bareJid, ignoreCase = true) }
 
             if (hash.isEmpty()) {
-                // Empty <photo/> signals avatar removal per XEP-0153
-                clearAvatarForJid(fromJid)
-                if (!mucRealBareJid.isNullOrBlank()) {
-                    clearAvatarForJid(mucRealBareJid)
+                val ownBare = currentConnection?.user?.asBareJid()?.toString()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: connectionManager.currentCredentials.jid.trim().substringBefore("/").takeIf { it.contains("@") }
+                val isOwnAffected = ownBare != null && (
+                    bareJid.equals(ownBare, ignoreCase = true) ||
+                        (!mucRealBareJid.isNullOrBlank() && mucRealBareJid.equals(ownBare, ignoreCase = true))
+                    )
+                if (isOwnAffected && ownBare != null) {
+                    // Another client resource or MUC reflection may omit photo hash; verify against server PEP/vCard instead of wiping cache.
+                    if (isMucDomain(bareJid)) {
+                        clearAvatarForJid(fromJid)
+                    }
+                    refreshOwnAvatar(ownBare)
+                } else {
+                    // Empty <photo/> signals avatar removal per XEP-0153
+                    clearAvatarForJid(fromJid)
+                    if (!mucRealBareJid.isNullOrBlank()) {
+                        clearAvatarForJid(mucRealBareJid)
+                    }
                 }
                 return@StanzaListener
             }
@@ -320,19 +371,18 @@ class XmppAvatarManager(
             clearAvatarForJid(fromJid)
             return
         }
-        val item = items.items.firstOrNull() as? PayloadItem<*>
+        val item = items.items.lastOrNull() as? PayloadItem<*> ?: items.items.firstOrNull() as? PayloadItem<*>
         if (item == null) {
             clearAvatarForJid(fromJid)
             return
         }
         val payload = extractPayloadXml(item.payload)
+        val infos = parsePepAvatarInfos(payload, item.id)
 
-        val hashRegex = "id=['\"]([^'\"]+)['\"]".toRegex()
-        val urlRegex = "url=['\"]([^'\"]+)['\"]".toRegex()
-        val hash = hashRegex.find(payload)?.groupValues?.get(1)?.trim()
-        val url = urlRegex.find(payload)?.groupValues?.get(1)?.trim()
-
-        if (!hash.isNullOrBlank() || !url.isNullOrBlank()) {
+        if (infos.isNotEmpty()) {
+            val primaryInfo = infos.first()
+            val hash = primaryInfo.rawId.takeIf { it.isNotBlank() }
+            val url = primaryInfo.url
             val targetKey = resolveAvatarKey(fromJid)
             if (targetKey.isNotEmpty()) {
                 noAvatarSet.remove(targetKey)
@@ -342,11 +392,16 @@ class XmppAvatarManager(
             }
             Log.d(TAG, "Menerima metadata avatar PEP untuk $fromJid (hash=$hash, url=$url)")
             scope.launch {
-                if (!hash.isNullOrBlank()) {
-                    fetchPepAvatarData(fromJid, hash, url)
-                } else if (!url.isNullOrBlank()) {
-                    downloadHttpAvatar(url)?.let { bytes ->
-                        storeAvatarBytes(fromJid, bytes)
+                for (info in infos) {
+                    if (info.rawId.isNotBlank()) {
+                        if (fetchPepAvatarData(fromJid, info.rawId, info.url)) {
+                            return@launch
+                        }
+                    } else if (!info.url.isNullOrBlank()) {
+                        downloadHttpAvatar(info.url)?.let { bytes ->
+                            storeAvatarBytes(fromJid, bytes)
+                            return@launch
+                        }
                     }
                 }
             }
@@ -414,17 +469,19 @@ class XmppAvatarManager(
         fromJid: String,
         hash: String,
         fallbackUrl: String? = null
-    ) = withContext(Dispatchers.IO) {
-        val connection = currentConnection ?: return@withContext
-        val normHash = hash.trim().lowercase()
+    ): Boolean = withContext(Dispatchers.IO) {
+        val connection = currentConnection ?: return@withContext false
+        val rawId = hash.trim()
+        val normHash = rawId.lowercase()
         try {
-            val pubSubManager = PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(fromJid))
+            val ownBare = connection.user?.asBareJid()?.toString()
+            val pubSubManager = if (ownBare != null && fromJid.trim().substringBefore("/").equals(ownBare, ignoreCase = true)) {
+                PubSubManager.getInstanceFor(connection)
+            } else {
+                PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(fromJid))
+            }
             val node = pubSubManager.getLeafNode("urn:xmpp:avatar:data")
-            val items = node.getItems<PayloadItem<SimplePayload>>(listOf(hash))
-            val item = items.firstOrNull() as? PayloadItem<*>
-            val payload = extractPayloadXml(item?.payload)
-
-            val bytes = decodeBase64DataXml(payload)
+            val bytes = fetchPepDataBytesFromNode(node, rawId, normHash)
                 ?: if (!fallbackUrl.isNullOrBlank()) downloadHttpAvatar(fallbackUrl) else null
 
             if (bytes != null && bytes.isNotEmpty()) {
@@ -432,7 +489,7 @@ class XmppAvatarManager(
                 if (actualHash.equals(normHash, ignoreCase = true)) {
                     storeAvatarBytes(fromJid, bytes, advertisedHash = normHash)
                     Log.i(TAG, "Berhasil mengambil avatar PEP terverifikasi SHA-1 untuk $fromJid (${bytes.size} bytes)")
-                    return@withContext
+                    return@withContext true
                 } else {
                     Log.w(TAG, "Hash PEP avatar tidak cocok untuk $fromJid (diharapkan=$normHash, aktual=$actualHash); beralih ke fallback.")
                 }
@@ -444,12 +501,48 @@ class XmppAvatarManager(
                     val actualHash = sha1Hash(bytes)
                     if (actualHash.equals(normHash, ignoreCase = true)) {
                         storeAvatarBytes(fromJid, bytes, advertisedHash = normHash)
-                        return@withContext
+                        return@withContext true
                     }
                 }
             }
         }
         fetchAvatarAsync(fromJid, forceRefresh = true, expectedHash = normHash)
+        false
+    }
+
+    private fun fetchPepDataBytesFromNode(
+        dataNode: LeafNode,
+        rawId: String,
+        expectedNormalizedHash: String?
+    ): ByteArray? {
+        if (rawId.isNotBlank()) {
+            val directItems = runCatching {
+                dataNode.getItems<PayloadItem<SimplePayload>>(listOf(rawId))
+            }.getOrNull().orEmpty()
+            for (candidate in directItems) {
+                val payload = extractPayloadXml((candidate as? PayloadItem<*>)?.payload)
+                val decoded = decodeBase64DataXml(payload) ?: continue
+                if (expectedNormalizedHash.isNullOrBlank() || sha1Hash(decoded).equals(expectedNormalizedHash, ignoreCase = true)) {
+                    return decoded
+                }
+            }
+        }
+
+        // Fallback: some PubSub servers store data under case-sensitive IDs or a single "current" item
+        val allItems = runCatching {
+            dataNode.getItems<PayloadItem<SimplePayload>>()
+        }.getOrNull().orEmpty()
+        for (candidate in allItems.asReversed()) {
+            val payloadItem = candidate as? PayloadItem<*> ?: continue
+            val decoded = decodeBase64DataXml(extractPayloadXml(payloadItem.payload)) ?: continue
+            val itemIdMatches = rawId.isNotBlank() && payloadItem.id?.equals(rawId, ignoreCase = true) == true
+            val hashMatches = !expectedNormalizedHash.isNullOrBlank() &&
+                sha1Hash(decoded).equals(expectedNormalizedHash, ignoreCase = true)
+            if (hashMatches || (expectedNormalizedHash.isNullOrBlank() && (itemIdMatches || allItems.size == 1))) {
+                return decoded
+            }
+        }
+        return null
     }
 
     private fun decodeBase64DataXml(xml: String): ByteArray? {
@@ -677,29 +770,15 @@ class XmppAvatarManager(
         return bare
     }
 
+    private fun currentOwnBareJid(): String? {
+        return currentConnection?.user?.asBareJid()?.toString()?.lowercase()
+            ?: connectionManager.currentCredentials.jid.trim().substringBefore("/").lowercase().takeIf { it.contains("@") }
+    }
+
     private fun isMucDomain(bareJid: String): Boolean {
         val cleanBare = bareJid.trim().substringBefore("/").lowercase()
-        if (cleanBare.isNotBlank() && mucDomainResolver?.invoke(cleanBare) == true) {
-            return true
-        }
-        val domain = cleanBare.substringAfter("@", "")
-        return domain.startsWith("conference.") ||
-            domain.startsWith("conf.") ||
-            domain.startsWith("muc.") ||
-            domain.startsWith("chat.") ||
-            domain.startsWith("rooms.") ||
-            domain.startsWith("room.") ||
-            domain.startsWith("group.") ||
-            domain.startsWith("groups.") ||
-            domain.startsWith("salons.") ||
-            domain.startsWith("channel.") ||
-            domain.startsWith("channels.") ||
-            domain.startsWith("discuss.") ||
-            domain.contains(".conference.") ||
-            domain.contains(".conf.") ||
-            domain.contains(".muc.") ||
-            domain.contains(".chat.") ||
-            domain.contains(".rooms.")
+        val resolverResult = if (cleanBare.isNotBlank()) mucDomainResolver?.invoke(cleanBare) else null
+        return isMucDomainName(cleanBare, currentOwnBareJid(), resolverResult)
     }
 
     /**
@@ -860,7 +939,8 @@ class XmppAvatarManager(
 
     private suspend fun fetchAvatarInternal(
         targetJid: String,
-        expectedHash: String? = null
+        expectedHash: String? = null,
+        ignoreCachedPhotoHash: Boolean = false
     ): AvatarFetchOutcome = withContext(Dispatchers.IO) {
         val connection = currentConnection ?: return@withContext AvatarFetchOutcome()
         if (!connection.isAuthenticated) return@withContext AvatarFetchOutcome()
@@ -868,7 +948,7 @@ class XmppAvatarManager(
 
         val resolvedKey = resolveAvatarKey(targetJid)
         val advertisedHash = expectedHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-            ?: photoHashCache[resolvedKey]
+            ?: if (!ignoreCachedPhotoHash) photoHashCache[resolvedKey] else null
 
         var sawTimeoutOrTransientError = false
         try {
@@ -935,56 +1015,57 @@ class XmppAvatarManager(
 
             // 2. Try XEP-0084 PEP / PubSub, verifying advertised SHA-1 hash so stale PEP never overrides newer vCard
             try {
-                val pepBytes = withTimeoutOrNull(3_500L) {
+                val pepBytes = withTimeoutOrNull(4_500L) {
                     val pubSubManager = if (isOwnJid) {
                         PubSubManager.getInstanceFor(connection)
                     } else {
                         PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(bareJidStr))
                     }
                     val metaNode = pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
-                    val metaItems = metaNode.getItems<PayloadItem<SimplePayload>>()
-                    val latestMetaItem = metaItems.lastOrNull() as? PayloadItem<*>
-                    val metaPayload = extractPayloadXml(latestMetaItem?.payload)
-
-                    val pepMetaHash = ("id=['\"]([^'\"]+)['\"]".toRegex().find(metaPayload)?.groupValues?.get(1)
-                        ?: latestMetaItem?.id?.takeIf { it.isNotBlank() })?.trim()?.lowercase()
-                    val infoUrl = "url=['\"]([^'\"]+)['\"]".toRegex().find(metaPayload)?.groupValues?.get(1)?.trim()
-
-                    // Skip stale PEP if presence already advertised a newer hash
-                    if (advertisedHash != null && !pepMetaHash.isNullOrBlank() && pepMetaHash != advertisedHash) {
-                        Log.d(TAG, "PEP hash ($pepMetaHash) berbeda dengan hash presence terbaru ($advertisedHash) untuk $targetJid; melewati PEP lama.")
-                        null
-                    } else {
-                        val candidateBytes = if (!pepMetaHash.isNullOrBlank()) {
-                            val dataBytes = try {
-                                val dataNode = pubSubManager.getLeafNode("urn:xmpp:avatar:data")
-                                val dataItems = dataNode.getItems<PayloadItem<SimplePayload>>(listOf(pepMetaHash))
-                                val dataItem = dataItems.firstOrNull() as? PayloadItem<*>
-                                val payload = extractPayloadXml(dataItem?.payload)
-                                decodeBase64DataXml(payload)
-                            } catch (_: Exception) {
-                                null
-                            }
-                            dataBytes ?: if (!infoUrl.isNullOrBlank()) downloadHttpAvatar(infoUrl) else null
-                        } else if (!infoUrl.isNullOrBlank()) {
-                            downloadHttpAvatar(infoUrl)
-                        } else {
-                            null
-                        }
-
-                        if (candidateBytes != null && candidateBytes.isNotEmpty()) {
-                            val actualHash = sha1Hash(candidateBytes)
-                            val expectedPepHash = advertisedHash ?: pepMetaHash
-                            if (expectedPepHash == null || actualHash.equals(expectedPepHash, ignoreCase = true)) {
-                                candidateBytes
-                            } else {
-                                Log.w(TAG, "Hash byte PEP avatar tidak cocok untuk $targetJid (diharapkan=$expectedPepHash, aktual=$actualHash)")
-                                null
-                            }
-                        } else {
-                            null
-                        }
+                    val rawMetaItems = metaNode.getItems<PayloadItem<SimplePayload>>()
+                    val parsedMetaItems = rawMetaItems.mapNotNull { item ->
+                        val payloadItem = item as? PayloadItem<*> ?: return@mapNotNull null
+                        val infos = parsePepAvatarInfos(extractPayloadXml(payloadItem.payload), payloadItem.id)
+                        if (infos.isEmpty()) null else PepMetaEntry(payloadItem.id, infos)
                     }
+                    val candidateEntries = selectOrderedPepItemCandidates(parsedMetaItems, advertisedHash)
+
+                    var resolvedBytes: ByteArray? = null
+                    var dataNode: LeafNode? = null
+                    for (entry in candidateEntries) {
+                        for (info in entry.infos) {
+                            val pepHashLower = info.normalizedHash.takeIf { it.isNotBlank() }
+                            if (advertisedHash != null && pepHashLower != null && pepHashLower != advertisedHash) {
+                                continue
+                            }
+                            val candidateBytes = if (info.rawId.isNotBlank()) {
+                                val resolvedNode = dataNode ?: runCatching { pubSubManager.getLeafNode("urn:xmpp:avatar:data") }.getOrNull().also {
+                                    dataNode = it
+                                }
+                                val pepData = if (resolvedNode != null) {
+                                    fetchPepDataBytesFromNode(resolvedNode, info.rawId, advertisedHash ?: pepHashLower)
+                                } else null
+                                pepData ?: if (!info.url.isNullOrBlank()) downloadHttpAvatar(info.url) else null
+                            } else if (!info.url.isNullOrBlank()) {
+                                downloadHttpAvatar(info.url)
+                            } else {
+                                null
+                            }
+
+                            if (candidateBytes != null && candidateBytes.isNotEmpty()) {
+                                val actualHash = sha1Hash(candidateBytes)
+                                val expectedPepHash = advertisedHash ?: pepHashLower
+                                if (expectedPepHash == null || actualHash.equals(expectedPepHash, ignoreCase = true)) {
+                                    resolvedBytes = candidateBytes
+                                    break
+                                } else {
+                                    Log.w(TAG, "Hash byte PEP avatar tidak cocok untuk $targetJid (diharapkan=$expectedPepHash, aktual=$actualHash)")
+                                }
+                            }
+                        }
+                        if (resolvedBytes != null) break
+                    }
+                    resolvedBytes
                 }
 
                 if (pepBytes != null && pepBytes.isNotEmpty()) {
@@ -1082,6 +1163,118 @@ class XmppAvatarManager(
                 avatarDao.clearAllAvatars()
             }
             _avatarUpdates.emit("cleared")
+        }
+    }
+
+    data class PepAvatarInfo(
+        val rawId: String,
+        val normalizedHash: String,
+        val url: String?
+    )
+
+    data class PepMetaEntry(
+        val itemId: String?,
+        val infos: List<PepAvatarInfo>
+    )
+
+    companion object {
+        private val INFO_TAG_REGEX = "<info\\b([^>]*)/?>".toRegex(RegexOption.IGNORE_CASE)
+        private val ID_ATTR_REGEX = "\\bid\\s*=\\s*['\"]([^'\"]+)['\"]".toRegex(RegexOption.IGNORE_CASE)
+        private val URL_ATTR_REGEX = "\\burl\\s*=\\s*['\"]([^'\"]+)['\"]".toRegex(RegexOption.IGNORE_CASE)
+
+        fun parsePepAvatarInfos(payloadXml: String, itemId: String?): List<PepAvatarInfo> {
+            val trimmedItemId = itemId?.trim().orEmpty()
+            val results = mutableListOf<PepAvatarInfo>()
+            INFO_TAG_REGEX.findAll(payloadXml).forEach { match ->
+                val attrs = match.groupValues[1]
+                val rawId = ID_ATTR_REGEX.find(attrs)?.groupValues?.get(1)?.trim()
+                    ?: trimmedItemId
+                val url = URL_ATTR_REGEX.find(attrs)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+                if (rawId.isNotBlank() || url != null) {
+                    results.add(
+                        PepAvatarInfo(
+                            rawId = rawId,
+                            normalizedHash = rawId.lowercase(),
+                            url = url
+                        )
+                    )
+                }
+            }
+            if (results.isEmpty() && payloadXml.isNotBlank()) {
+                val fallbackId = ID_ATTR_REGEX.find(payloadXml)?.groupValues?.get(1)?.trim() ?: trimmedItemId
+                val fallbackUrl = URL_ATTR_REGEX.find(payloadXml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+                if (fallbackId.isNotBlank() || fallbackUrl != null) {
+                    results.add(
+                        PepAvatarInfo(
+                            rawId = fallbackId,
+                            normalizedHash = fallbackId.lowercase(),
+                            url = fallbackUrl
+                        )
+                    )
+                }
+            }
+            return results.distinctBy { "${it.rawId}|${it.url.orEmpty()}" }
+        }
+
+        fun selectOrderedPepItemCandidates(
+            entries: List<PepMetaEntry>,
+            advertisedHash: String?
+        ): List<PepMetaEntry> {
+            if (entries.isEmpty()) return emptyList()
+            val cleanHash = advertisedHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            if (cleanHash != null) {
+                val matching = entries.filter { entry ->
+                    entry.infos.any { it.normalizedHash == cleanHash } ||
+                        entry.itemId?.trim()?.lowercase() == cleanHash
+                }
+                if (matching.isNotEmpty()) return matching
+            }
+            if (entries.size == 1) return entries
+            val ordered = mutableListOf<PepMetaEntry>()
+            val last = entries.last()
+            val first = entries.first()
+            ordered.add(last)
+            if (first !== last) {
+                ordered.add(first)
+            }
+            for (i in entries.size - 2 downTo 1) {
+                ordered.add(entries[i])
+            }
+            return ordered
+        }
+
+        fun isMucDomainName(
+            bareJid: String,
+            ownBareJid: String? = null,
+            resolverResult: Boolean? = null
+        ): Boolean {
+            val cleanBare = bareJid.trim().substringBefore("/").lowercase()
+            if (cleanBare.isBlank() || !cleanBare.contains("@")) return false
+            val cleanOwn = ownBareJid?.trim()?.substringBefore("/")?.lowercase()
+            if (!cleanOwn.isNullOrBlank() && cleanBare == cleanOwn) {
+                return false
+            }
+            if (resolverResult == true) {
+                return true
+            }
+            val domain = cleanBare.substringAfter("@", "")
+            return domain.startsWith("conference.") ||
+                domain.startsWith("conf.") ||
+                domain.startsWith("muc.") ||
+                domain.startsWith("chat.") ||
+                domain.startsWith("rooms.") ||
+                domain.startsWith("room.") ||
+                domain.startsWith("group.") ||
+                domain.startsWith("groups.") ||
+                domain.startsWith("salons.") ||
+                domain.startsWith("channel.") ||
+                domain.startsWith("channels.") ||
+                domain.startsWith("discuss.") ||
+                domain.contains(".conference.") ||
+                domain.contains(".conf.") ||
+                domain.contains(".muc.") ||
+                domain.contains(".chat.") ||
+                domain.contains(".rooms.")
         }
     }
 }
