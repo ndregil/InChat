@@ -316,7 +316,7 @@ fun MultiRoomMainScreen(
     val whisperTarget by viewModel.whisperTargetOccupant.collectAsStateWithLifecycle()
     val replyingToMessage by viewModel.replyingToMessage.collectAsStateWithLifecycle()
     val inputFocusTrigger by viewModel.inputFocusTrigger.collectAsStateWithLifecycle()
-    val moderationHistory by viewModel.activeRoomModerationHistory.collectAsStateWithLifecycle()
+    val moderationHistory by viewModel.managementRoomModerationHistory.collectAsStateWithLifecycle()
     val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
     val isBackupLoading by viewModel.isBackupLoading.collectAsStateWithLifecycle()
     val currentInput by viewModel.currentInputText.collectAsStateWithLifecycle()
@@ -1818,13 +1818,25 @@ fun MultiRoomMainScreen(
                                                         onViewProfile = { profileMsg ->
                                                             val targetNick = profileMsg.senderNickname
                                                             val occ = viewModel.activeRoomOccupants.value.find { it.nickname == targetNick }
-                                                                ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = profileMsg.senderJid, avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid })
-                                                            val target = occ.fullJid.ifBlank { occ.jid.ifBlank { profileMsg.senderJid.ifBlank { "${room.jid}/$targetNick" } } }
-                                                            if (target.isNotBlank()) {
+                                                                ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = profileMsg.senderJid, isMe = profileMsg.isMine, avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid })
+                                                            val targets = resolveProfileLookupTargets(
+                                                                occupantJid = occ.jid.ifBlank { profileMsg.senderJid },
+                                                                occupantFullJid = occ.fullJid,
+                                                                roomJid = room.jid,
+                                                                nickname = targetNick,
+                                                                isMe = occ.isMe || profileMsg.isMine,
+                                                                ownAccountJid = currentAccount.jid
+                                                            )
+                                                            if (targets.isNotEmpty()) {
                                                                 isLoadingProfile = true
                                                                 coroutineScope.launch {
-                                                                    val profile = viewModel.repository.loadVCard(target)
-                                                                    val fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(target)
+                                                                    var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
+                                                                    var fetchedAvatar: ByteArray? = null
+                                                                    for (t in targets) {
+                                                                        if (profile == null) profile = viewModel.repository.loadVCard(t)
+                                                                        if (fetchedAvatar == null) fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(t)
+                                                                        if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
+                                                                    }
                                                                     if (profile != null && fetchedAvatar != null && profile.avatar == null) {
                                                                         profile.avatar = fetchedAvatar
                                                                     }
@@ -2786,13 +2798,25 @@ fun MultiRoomMainScreen(
                                                     onViewProfile = { profileMsg ->
                                                         val targetNick = profileMsg.senderNickname
                                                         val occ = viewModel.activeRoomOccupants.value.find { it.nickname == targetNick }
-                                                            ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = profileMsg.senderJid, avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid })
-                                                        val target = occ.fullJid.ifBlank { occ.jid.ifBlank { profileMsg.senderJid.ifBlank { if (activeRoom != null) "${activeRoom!!.jid}/$targetNick" else "" } } }
-                                                        if (target.isNotBlank()) {
+                                                            ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = profileMsg.senderJid, isMe = profileMsg.isMine, avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid })
+                                                        val targets = resolveProfileLookupTargets(
+                                                            occupantJid = occ.jid.ifBlank { profileMsg.senderJid },
+                                                            occupantFullJid = occ.fullJid,
+                                                            roomJid = activeRoom?.jid ?: "",
+                                                            nickname = targetNick,
+                                                            isMe = occ.isMe || profileMsg.isMine,
+                                                            ownAccountJid = currentAccount.jid
+                                                        )
+                                                        if (targets.isNotEmpty()) {
                                                             isLoadingProfile = true
                                                             coroutineScope.launch {
-                                                                val profile = viewModel.repository.loadVCard(target)
-                                                                val fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(target)
+                                                                var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
+                                                                var fetchedAvatar: ByteArray? = null
+                                                                for (t in targets) {
+                                                                    if (profile == null) profile = viewModel.repository.loadVCard(t)
+                                                                    if (fetchedAvatar == null) fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(t)
+                                                                    if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
+                                                                }
                                                                 if (profile != null && fetchedAvatar != null && profile.avatar == null) {
                                                                     profile.avatar = fetchedAvatar
                                                                 }
@@ -3119,12 +3143,13 @@ fun MultiRoomMainScreen(
                                 viewModel.updateBookmarkDetails(jid, name, nick)
                             },
                             onOpenRoomConfig = { jid -> viewModel.openRoomManagementForBookmark(jid, "config") },
-                            onAddBookmark = { jid, name, nick, password ->
+                            onAddBookmark = { jid, name, nick, password, autoJoin ->
                                 viewModel.saveRoom(
                                     roomJid = jid,
                                     roomName = name,
                                     nickname = nick,
-                                    password = password
+                                    password = password,
+                                    isAutoJoin = autoJoin
                                 )
                             },
                             onOpenJoinRoom = {
@@ -3164,13 +3189,14 @@ fun MultiRoomMainScreen(
                                 viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
                             },
                             availableAccounts = savedAccounts,
-                            onAddBookmarkWithAccount = { jid, name, nick, password, acct ->
+                            onAddBookmarkWithAccount = { jid, name, nick, password, acct, autoJoin ->
                                 viewModel.saveRoom(
                                     roomJid = jid,
                                     roomName = name,
                                     nickname = nick,
                                     password = password,
-                                    accountJid = acct
+                                    accountJid = acct,
+                                    isAutoJoin = autoJoin
                                 )
                             },
                             currentAccountJid = currentAccount.jid,
@@ -3419,12 +3445,24 @@ fun MultiRoomMainScreen(
                 selectedCapsOccupant = populatedOcc
             },
             onViewProfile = {
-                val target = occ.fullJid.ifBlank { occ.jid.ifBlank { if (roomSnapshot != null) "${roomSnapshot.jid}/${occ.nickname}" else "" } }
-                if (target.isNotBlank()) {
+                val targets = resolveProfileLookupTargets(
+                    occupantJid = occ.jid,
+                    occupantFullJid = occ.fullJid,
+                    roomJid = roomSnapshot?.jid ?: "",
+                    nickname = occ.nickname,
+                    isMe = occ.isMe,
+                    ownAccountJid = currentAccount.jid
+                )
+                if (targets.isNotEmpty()) {
                     isLoadingProfile = true
                     coroutineScope.launch {
-                        val profile = viewModel.repository.loadVCard(target)
-                        val fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(target)
+                        var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
+                        var fetchedAvatar: ByteArray? = null
+                        for (t in targets) {
+                            if (profile == null) profile = viewModel.repository.loadVCard(t)
+                            if (fetchedAvatar == null) fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(t)
+                            if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
+                        }
                         if (profile != null && fetchedAvatar != null && profile.avatar == null) {
                             profile.avatar = fetchedAvatar
                         }
@@ -3460,7 +3498,14 @@ fun MultiRoomMainScreen(
     // Rich Profile Dialog (vCard)
     selectedProfileOccupant?.let { (occupant, vCard) ->
         val roomSnapshot = activeRoom
-        val effectiveJid = occupant.fullJid.ifBlank { occupant.jid.ifBlank { if (roomSnapshot != null) "${roomSnapshot.jid}/${occupant.nickname}" else "" } }
+        val effectiveJid = resolveProfileLookupTargets(
+            occupantJid = occupant.jid,
+            occupantFullJid = occupant.fullJid,
+            roomJid = roomSnapshot?.jid ?: "",
+            nickname = occupant.nickname,
+            isMe = occupant.isMe,
+            ownAccountJid = currentAccount.jid
+        ).firstOrNull() ?: ""
         val displayName = if (vCard != null) {
             val nick = vCard.nickName ?: occupant.nickname
             val first = vCard.firstName ?: ""
@@ -3471,11 +3516,13 @@ fun MultiRoomMainScreen(
         }
         val org = vCard?.organization ?: "-"
         val email = vCard?.emailHome ?: vCard?.emailWork ?: "-"
-        val avatarBytes = vCard?.avatar ?: remember(occupant.avatarKey) {
-            if (occupant.avatarKey.isNotBlank()) {
-                try { viewModel.getRoomAvatar(occupant.avatarKey) } catch (_: Exception) { null }
-            } else null
+        val fallbackAvatarKey = if (occupant.isMe && currentAccount.jid.contains("@")) {
+            currentAccount.jid.trim().substringBefore("/").lowercase()
+        } else {
+            occupant.avatarKey
         }
+        val reactiveAvatar = com.ndregil.inchat.ui.components.rememberAvatarBytesByKey(fallbackAvatarKey)
+        val avatarBytes = vCard?.avatar ?: reactiveAvatar
         var showFullPhoto by remember { mutableStateOf(false) }
 
         AlertDialog(
@@ -3802,10 +3849,37 @@ fun MultiRoomMainScreen(
     if (isAdminPanelOpen) {
         (targetManagementRoom ?: activeRoom)?.let { adminRoom ->
             val roomJid = adminRoom.jid
+            val allRoomOccupants by viewModel.allRoomOccupants.collectAsStateWithLifecycle()
             val activeOccupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
-            val occupants = if (activeRoom?.jid?.equals(roomJid, ignoreCase = true) == true) activeOccupants else emptyList()
-            val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
             val adminAccountJid = adminRoom.accountJid.ifBlank { null }
+            val occupants = remember(allRoomOccupants, activeOccupants, activeRoom, roomJid, adminAccountJid) {
+                val normRoom = roomJid.trim().substringBefore("/").lowercase()
+                val normAcct = adminAccountJid?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                val compositeKey = if (normAcct.isNotBlank()) "$normAcct|$normRoom" else ""
+                val fromAll = when {
+                    compositeKey.isNotBlank() -> {
+                        allRoomOccupants[compositeKey]
+                            ?: allRoomOccupants.entries.firstOrNull {
+                                it.key.equals(compositeKey, ignoreCase = true)
+                            }?.value
+                    }
+                    else -> {
+                        allRoomOccupants[normRoom]
+                            ?: allRoomOccupants[roomJid]
+                            ?: allRoomOccupants.entries.firstOrNull {
+                                it.key.substringAfter("|").equals(normRoom, ignoreCase = true)
+                            }?.value
+                    }
+                }
+                fromAll ?: if (activeRoom?.jid?.equals(roomJid, ignoreCase = true) == true &&
+                    (normAcct.isBlank() || activeRoom?.accountJid?.equals(normAcct, ignoreCase = true) == true)
+                ) {
+                    activeOccupants
+                } else {
+                    emptyList()
+                }
+            }
+            val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
             com.ndregil.inchat.ui.components.RoomAdminPanel(
                 roomJid = roomJid,
                 roomName = adminRoom.name,
@@ -4695,20 +4769,7 @@ fun RoomOccupantsCapsBar(
                                         .background(MaterialTheme.colorScheme.primaryContainer),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val context = LocalContext.current
-                                    val avatarBytes = remember(occupant.avatarKey) {
-                                        if (occupant.avatarKey.isNotBlank()) {
-                                            try { com.ndregil.inchat.data.repository.XmppRepository.getInstance(context).getRoomAvatar(occupant.avatarKey) } catch (_: Exception) { null }
-                                        } else null
-                                    }
-                                    val avatarRequest = remember(occupant.avatarKey, avatarBytes) {
-                                        if (avatarBytes != null) {
-                                            coil.request.ImageRequest.Builder(context)
-                                                .data(avatarBytes)
-                                                .memoryCacheKey("avatar_${occupant.avatarKey}")
-                                                .build()
-                                        } else null
-                                    }
+                                    val avatarRequest = com.ndregil.inchat.ui.components.rememberAvatarImageRequest(occupant.avatarKey)
                                     if (avatarRequest != null) {
                                         coil.compose.AsyncImage(
                                             model = avatarRequest,
@@ -5905,6 +5966,45 @@ private fun VoiceRecordingActiveBar(
     }
 }
 
+internal fun resolveProfileLookupTargets(
+    occupantJid: String,
+    occupantFullJid: String,
+    roomJid: String,
+    nickname: String,
+    isMe: Boolean,
+    ownAccountJid: String = ""
+): List<String> {
+    val roomBare = roomJid.trim().substringBefore("/").lowercase()
+    val targets = LinkedHashSet<String>()
+
+    fun addIfValid(candidate: String) {
+        val clean = candidate.trim()
+        if (clean.isNotBlank() && clean.contains("@")) {
+            targets.add(clean)
+        }
+    }
+
+    if (isMe) {
+        val ownBare = ownAccountJid.trim().substringBefore("/")
+        if (ownBare.contains("@")) {
+            addIfValid(ownBare)
+        }
+    }
+
+    val cleanOccJid = occupantJid.trim()
+    val occBare = cleanOccJid.substringBefore("/").lowercase()
+    if (cleanOccJid.contains("@") && occBare != roomBare) {
+        addIfValid(cleanOccJid.substringBefore("/"))
+        if (cleanOccJid.contains("/")) addIfValid(cleanOccJid)
+    }
+
+    addIfValid(occupantFullJid)
+    if (roomBare.contains("@") && nickname.isNotBlank()) {
+        addIfValid("$roomBare/${nickname.trim()}")
+    }
+    return targets.toList()
+}
+
 private fun isMucJid(jid: String): Boolean {
     val domain = jid.substringAfter("@", "")
     return domain.contains("conference", true) || 
@@ -5935,15 +6035,10 @@ fun OccupantActionDialog(
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    val context = LocalContext.current
-                    val avatarBytes = remember(occupant.avatarKey) {
-                        if (occupant.avatarKey.isNotBlank()) {
-                            try { com.ndregil.inchat.data.repository.XmppRepository.getInstance(context).getRoomAvatar(occupant.avatarKey) } catch (_: Exception) { null }
-                        } else null
-                    }
-                    if (avatarBytes != null) {
+                    val avatarRequest = com.ndregil.inchat.ui.components.rememberAvatarImageRequest(occupant.avatarKey)
+                    if (avatarRequest != null) {
                         coil.compose.AsyncImage(
-                            model = avatarBytes,
+                            model = avatarRequest,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop

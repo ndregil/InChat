@@ -115,7 +115,7 @@ class XmppForegroundService : Service() {
         acquireTimedWakeLock()
         scope.launch(Dispatchers.IO) {
             val repo = XmppRepository.getInstance(applicationContext)
-            repo.performReconnectCheckIfNeeded(ignoreCooldown = true)
+            repo.performReconnectCheckIfNeeded(ignoreCooldown = false, trigger = "foreground_service")
         }
         return START_STICKY
     }

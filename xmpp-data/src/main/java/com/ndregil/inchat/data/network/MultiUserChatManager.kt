@@ -99,6 +99,48 @@ class MultiUserChatManager(
         private const val TAG = "MultiUserChatManager"
         private const val DEFAULT_HISTORY_STANZAS = 100
         private const val AUTO_REJOIN_HISTORY_STANZAS = 20
+
+        fun enrichMucAffiliateEntry(
+            roomJid: String,
+            affiliationName: String,
+            rawJid: String?,
+            rawNick: String?,
+            rawRole: String?,
+            liveOccupants: List<RoomOccupant>
+        ): com.ndregil.inchat.data.model.MucAffiliate {
+            val roomBare = roomJid.trim().substringBefore("/").lowercase()
+            val cleanJid = rawJid?.trim().orEmpty()
+            val cleanNick = rawNick?.trim()?.takeIf { it.isNotBlank() }
+            val matchedOcc = when {
+                cleanNick != null -> liveOccupants.firstOrNull { it.nickname.equals(cleanNick, ignoreCase = true) }
+                cleanJid.isNotBlank() -> {
+                    val bareTarget = cleanJid.substringBefore("/").lowercase()
+                    liveOccupants.firstOrNull { occ ->
+                        val occBare = occ.jid.trim().substringBefore("/").lowercase()
+                        occBare.isNotBlank() && occBare != roomBare && occBare == bareTarget
+                    }
+                }
+                else -> null
+            }
+            val resolvedJid = cleanJid.ifBlank {
+                val occJid = matchedOcc?.jid?.trim().orEmpty()
+                if (occJid.isNotBlank() && !occJid.substringBefore("/").equals(roomBare, ignoreCase = true)) {
+                    occJid.substringBefore("/")
+                } else {
+                    ""
+                }
+            }
+            val resolvedNick = cleanNick ?: matchedOcc?.nickname?.takeIf { it.isNotBlank() }
+            val resolvedRole = rawRole?.trim()?.takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+                ?: matchedOcc?.role?.name?.lowercase()
+                ?: "none"
+            return com.ndregil.inchat.data.model.MucAffiliate(
+                jid = resolvedJid,
+                nickname = resolvedNick,
+                affiliation = affiliationName,
+                role = resolvedRole
+            )
+        }
     }
 
     // Active joined MUC instances mapped by Bare JID string
@@ -1577,21 +1619,31 @@ class MultiUserChatManager(
         }
     }
 
+    private fun mapMucAffiliates(
+        roomJid: String,
+        affiliationName: String,
+        affiliates: Collection<org.jivesoftware.smackx.muc.Affiliate>
+    ): List<com.ndregil.inchat.data.model.MucAffiliate> {
+        val liveOccupants = getOccupants(roomJid)
+        return affiliates.map { affiliate ->
+            enrichMucAffiliateEntry(
+                roomJid = roomJid,
+                affiliationName = affiliationName,
+                rawJid = affiliate.jid?.toString(),
+                rawNick = affiliate.nick?.toString(),
+                rawRole = affiliate.role?.toString(),
+                liveOccupants = liveOccupants
+            )
+        }
+    }
+
     /**
      * Fetches owner affiliates list from room.
      */
     suspend fun getOwners(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
         val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
-            val list = muc.owners.map {
-                com.ndregil.inchat.data.model.MucAffiliate(
-                    jid = it.jid?.toString() ?: "",
-                    nickname = it.nick?.toString(),
-                    affiliation = "owner",
-                    role = it.role?.toString() ?: "none"
-                )
-            }
-            Result.success(list)
+            Result.success(mapMucAffiliates(roomJid, "owner", muc.owners))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1603,15 +1655,7 @@ class MultiUserChatManager(
     suspend fun getAdmins(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
         val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
-            val list = muc.admins.map {
-                com.ndregil.inchat.data.model.MucAffiliate(
-                    jid = it.jid?.toString() ?: "",
-                    nickname = it.nick?.toString(),
-                    affiliation = "admin",
-                    role = it.role?.toString() ?: "none"
-                )
-            }
-            Result.success(list)
+            Result.success(mapMucAffiliates(roomJid, "admin", muc.admins))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1623,15 +1667,7 @@ class MultiUserChatManager(
     suspend fun getMembers(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
         val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
-            val list = muc.members.map {
-                com.ndregil.inchat.data.model.MucAffiliate(
-                    jid = it.jid?.toString() ?: "",
-                    nickname = it.nick?.toString(),
-                    affiliation = "member",
-                    role = it.role?.toString() ?: "none"
-                )
-            }
-            Result.success(list)
+            Result.success(mapMucAffiliates(roomJid, "member", muc.members))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1643,15 +1679,7 @@ class MultiUserChatManager(
     suspend fun getOutcasts(roomJid: String): Result<List<com.ndregil.inchat.data.model.MucAffiliate>> = withContext(Dispatchers.IO) {
         val muc = getOrCreateMultiUserChat(roomJid) ?: return@withContext Result.failure(IllegalStateException("Room connection not ready"))
         try {
-            val list = muc.outcasts.map {
-                com.ndregil.inchat.data.model.MucAffiliate(
-                    jid = it.jid?.toString() ?: "",
-                    nickname = it.nick?.toString(),
-                    affiliation = "outcast",
-                    role = it.role?.toString() ?: "none"
-                )
-            }
-            Result.success(list)
+            Result.success(mapMucAffiliates(roomJid, "outcast", muc.outcasts))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1671,6 +1699,15 @@ class MultiUserChatManager(
             !currentSender.equals(roomBare, ignoreCase = true) &&
             !currentSender.substringBefore("/").equals(roomBare, ignoreCase = true)
         if (isAlreadyReal) return currentSender
+
+        if (xmppMessage.isMine) {
+            val myOwnBare = connectionManager.credentials.value.jid.trim().substringBefore("/").lowercase()
+                .takeIf { it.contains("@") }
+                ?: connectionManager.getRawConnection()?.user?.asBareJid()?.toString()?.lowercase()
+            if (!myOwnBare.isNullOrBlank() && myOwnBare.contains("@")) {
+                return myOwnBare
+            }
+        }
 
         val nick = xmppMessage.senderNickname.trim()
         if (nick.isNotBlank()) {
@@ -2340,7 +2377,9 @@ class MultiUserChatManager(
                     ?: ""
                 val occupantsList = mutableListOf<RoomOccupant>()
                 val seenNicknames = mutableSetOf<String>()
-                val myJid = connectionManager.credentials.value.jid
+                val myJid = connectionManager.credentials.value.jid.trim().substringBefore("/").lowercase()
+                    .takeIf { it.contains("@") }
+                    ?: connectionManager.getRawConnection()?.user?.asBareJid()?.toString()?.lowercase().orEmpty()
 
                 val occupantJids = muc.occupants
 
@@ -2355,16 +2394,21 @@ class MultiUserChatManager(
 
                     val isMe = nickname.equals(myNickname, ignoreCase = true)
 
+                    val smackPresence = muc.getOccupantPresence(occupantJid)
+                    val mucUser = smackPresence?.let { org.jivesoftware.smackx.muc.packet.MUCUser.from(it) }
+                    val effectiveMucAffil = occupant?.affiliation ?: mucUser?.item?.affiliation
+                    val effectiveMucRole = occupant?.role ?: mucUser?.item?.role
+
                     val role = when {
-                        occupant?.affiliation == MUCAffiliation.owner -> OccupantRole.OWNER
-                        occupant?.affiliation == MUCAffiliation.admin -> OccupantRole.ADMIN
-                        occupant?.role == MUCRole.moderator -> OccupantRole.MODERATOR
-                        occupant?.role == MUCRole.participant -> OccupantRole.PARTICIPANT
-                        occupant?.role == MUCRole.visitor -> OccupantRole.VISITOR
+                        effectiveMucAffil == MUCAffiliation.owner -> OccupantRole.OWNER
+                        effectiveMucAffil == MUCAffiliation.admin -> OccupantRole.ADMIN
+                        effectiveMucRole == MUCRole.moderator -> OccupantRole.MODERATOR
+                        effectiveMucRole == MUCRole.participant -> OccupantRole.PARTICIPANT
+                        effectiveMucRole == MUCRole.visitor -> OccupantRole.VISITOR
                         else -> OccupantRole.MEMBER
                     }
 
-                    val affiliation = when (occupant?.affiliation) {
+                    val affiliation = when (effectiveMucAffil) {
                         MUCAffiliation.owner -> OccupantAffiliation.OWNER
                         MUCAffiliation.admin -> OccupantAffiliation.ADMIN
                         MUCAffiliation.member -> OccupantAffiliation.MEMBER
@@ -2372,7 +2416,6 @@ class MultiUserChatManager(
                         else -> OccupantAffiliation.NONE
                     }
 
-                    val smackPresence = muc.getOccupantPresence(occupantJid)
                     val userPresence = smackPresence?.toUserPresence() ?: UserPresence.OFFLINE
                     val statusMessage = smackPresence?.status ?: ""
                     val defaultStatus = when (userPresence) {
@@ -2383,11 +2426,12 @@ class MultiUserChatManager(
                         UserPresence.DND -> "Jangan Ganggu"
                         UserPresence.OFFLINE -> "Offline"
                     }
-                    val mucUser = smackPresence?.let { org.jivesoftware.smackx.muc.packet.MUCUser.from(it) }
                     val realJid = if (isMe && myJid.isNotBlank()) {
                         myJid
                     } else {
-                        mucUser?.item?.jid?.toString() ?: occupant?.jid?.toString() ?: occupantJid.toString()
+                        mucUser?.item?.jid?.toString()?.takeIf { it.isNotBlank() }
+                            ?: occupant?.jid?.toString()?.takeIf { it.isNotBlank() }
+                            ?: occupantJid.toString()
                     }
 
                     val extractedCaps = ClientRegistryManager.extractCapsTripleFromPresence(smackPresence)

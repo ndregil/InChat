@@ -524,20 +524,7 @@ fun OccupantItemRow(
                     .border(1.5.dp, presenceColor, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                val context = LocalContext.current
-                val avatarBytes = remember(occupant.avatarKey) {
-                    if (occupant.avatarKey.isNotBlank()) {
-                        try { com.ndregil.inchat.core.AvatarCacheRegistry.provider?.getRoomAvatar(context, occupant.avatarKey) } catch (_: Exception) { null }
-                    } else null
-                }
-                val avatarRequest = remember(occupant.avatarKey, avatarBytes) {
-                    if (avatarBytes != null) {
-                        coil.request.ImageRequest.Builder(context)
-                            .data(avatarBytes)
-                            .memoryCacheKey("avatar_${occupant.avatarKey}")
-                            .build()
-                    } else null
-                }
+                val avatarRequest = rememberAvatarImageRequest(occupant.avatarKey)
                 if (avatarRequest != null) {
                     coil.compose.AsyncImage(
                         model = avatarRequest,

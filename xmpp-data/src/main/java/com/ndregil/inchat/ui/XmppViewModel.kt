@@ -32,6 +32,7 @@ import com.ndregil.inchat.data.repository.XmppRepository
 import org.jivesoftware.smackx.omemo.trust.TrustState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -1159,9 +1161,50 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val roomServerConfig = MutableStateFlow<RoomServerConfig?>(null)
     val targetManagementRoom = MutableStateFlow<XmppRoom?>(null)
 
+    // Moderation History scoped to whichever room is currently being managed/configured (bookmark or active room)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val managementRoomModerationHistory: StateFlow<List<XmppMessage>> = combine(
+        targetManagementRoom,
+        activeRoom
+    ) { target, active ->
+        target ?: active
+    }
+        .distinctUntilChangedBy { room ->
+            if (room == null) "" else roomCompositeKey(room.accountJid, room.jid)
+        }
+        .flatMapLatest { room ->
+            if (room == null) {
+                flowOf(emptyList())
+            } else {
+                val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }.ifBlank { null }
+                (repository.getMessagesForRoom(room.jid, maxCount = 200, accountJid = acct) ?: flowOf(emptyList()))
+                    .map { list -> list.filter { it.messageType == MessageType.MODERATION } }
+                    .catch { emit(emptyList()) }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+    private var loadAffiliationsJob: Job? = null
+    private var loadedAffiliationsRoomKey: String? = null
+
+    private fun clearAffiliationsLists(targetRoomKey: String? = null) {
+        if (targetRoomKey == null || loadedAffiliationsRoomKey != targetRoomKey) {
+            ownersList.value = emptyList()
+            adminsList.value = emptyList()
+            membersList.value = emptyList()
+            outcastsList.value = emptyList()
+            loadedAffiliationsRoomKey = targetRoomKey
+        }
+    }
+
     fun clearTargetManagementRoom() {
+        loadAffiliationsJob?.cancel()
         targetManagementRoom.value = null
         roomServerConfig.value = null
+        clearAffiliationsLists(null)
     }
     val whisperTargetOccupant = MutableStateFlow<RoomOccupant?>(null)
     val replyingToMessage = MutableStateFlow<XmppMessage?>(null)
@@ -1289,8 +1332,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun openAdminPanel(roomJid: String, accountJid: String? = null) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         val acctArg = acct.ifBlank { null }
+        val targetKey = roomCompositeKey(acct, roomJid)
         roomAdminInfo.value = null
         roomServerConfig.value = null
+        clearAffiliationsLists(targetKey)
+        repository.refreshRoomOccupants(roomJid, acctArg)
         viewModelScope.launch {
             isRoomConfigLoading.value = true
             try {
@@ -1416,6 +1462,16 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     myAffiliation = resolvedAffiliation,
                     myRole = resolvedRole
                 )
+                val targetKey = roomCompositeKey(acct, roomJid)
+                clearAffiliationsLists(targetKey)
+                loadedAffiliationsRoomKey = targetKey
+                if (owners.isNotEmpty() || ownersResult.isSuccess) {
+                    ownersList.value = owners
+                }
+                if (admins.isNotEmpty() || adminsResult.isSuccess) {
+                    adminsList.value = admins
+                }
+                repository.refreshRoomOccupants(roomJid, acctArg)
                 roomAdminInfo.value = null
                 roomServerConfig.value = null
                 coroutineScope {
@@ -2176,7 +2232,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         nickname: String,
         topic: String = "",
         password: String? = null,
-        accountJid: String? = null
+        accountJid: String? = null,
+        isAutoJoin: Boolean? = null
     ) {
         val acct = normalizeAccountKey(accountJid ?: currentAccount.value.jid)
         val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
@@ -2189,7 +2246,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 "$roomJid@$fallbackMucDomain"
             }
             val validNick = if (nickname.isNotBlank()) nickname else accModel.nickname
-            repository.saveRoom(validJid, roomName, validNick, topic, password, accountJid = acct.ifBlank { null })
+            repository.saveRoom(validJid, roomName, validNick, topic, password, accountJid = acct.ifBlank { null }, isAutoJoin = isAutoJoin)
         }
     }
 
@@ -3099,18 +3156,36 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun loadRoomAffiliations(roomJid: String, accountJid: String? = null) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         val acctArg = acct.ifBlank { null }
-        viewModelScope.launch {
+        val targetKey = roomCompositeKey(acct, roomJid)
+        val isSameRoom = loadedAffiliationsRoomKey == targetKey
+        clearAffiliationsLists(targetKey)
+        loadAffiliationsJob?.cancel()
+        loadAffiliationsJob = viewModelScope.launch {
             isLoadingAffiliations.value = true
-            val owners = repository.getOwners(roomJid, acctArg).getOrElse { emptyList() }
-            val admins = repository.getAdmins(roomJid, acctArg).getOrElse { emptyList() }
-            val members = repository.getMembers(roomJid, acctArg).getOrElse { emptyList() }
-            val outcasts = repository.getOutcasts(roomJid, acctArg).getOrElse { emptyList() }
+            try {
+                coroutineScope {
+                    val ownersDeferred = async { repository.getOwners(roomJid, acctArg) }
+                    val adminsDeferred = async { repository.getAdmins(roomJid, acctArg) }
+                    val membersDeferred = async { repository.getMembers(roomJid, acctArg) }
+                    val outcastsDeferred = async { repository.getOutcasts(roomJid, acctArg) }
 
-            ownersList.value = owners
-            adminsList.value = admins
-            membersList.value = members
-            outcastsList.value = outcasts
-            isLoadingAffiliations.value = false
+                    val ownersResult = ownersDeferred.await()
+                    val adminsResult = adminsDeferred.await()
+                    val membersResult = membersDeferred.await()
+                    val outcastsResult = outcastsDeferred.await()
+
+                    ownersResult.onSuccess { ownersList.value = it }
+                        .onFailure { if (!isSameRoom) ownersList.value = emptyList() }
+                    adminsResult.onSuccess { adminsList.value = it }
+                        .onFailure { if (!isSameRoom) adminsList.value = emptyList() }
+                    membersResult.onSuccess { membersList.value = it }
+                        .onFailure { if (!isSameRoom) membersList.value = emptyList() }
+                    outcastsResult.onSuccess { outcastsList.value = it }
+                        .onFailure { if (!isSameRoom) outcastsList.value = emptyList() }
+                }
+            } finally {
+                isLoadingAffiliations.value = false
+            }
         }
     }
 

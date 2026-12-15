@@ -60,7 +60,7 @@ fun ManageBookmarksScreen(
     onJoinRoom: (XmppRoom) -> Unit = {},
     onUpdateBookmarkDetails: (String, String, String) -> Unit = { _, _, _ -> },
     onOpenRoomConfig: (String) -> Unit = {},
-    onAddBookmark: (roomJid: String, roomName: String, nickname: String, password: String?) -> Unit = { _, _, _, _ -> },
+    onAddBookmark: (roomJid: String, roomName: String, nickname: String, password: String?, isAutoJoin: Boolean) -> Unit = { _, _, _, _, _ -> },
     onOpenJoinRoom: () -> Unit = {},
     defaultNickname: String = "",
     defaultMucDomain: String = "",
@@ -76,7 +76,7 @@ fun ManageBookmarksScreen(
     onOpenRoomConfigForRoom: ((XmppRoom) -> Unit)? = null,
     getRoomAvatarForRoom: ((XmppRoom) -> ByteArray?)? = null,
     availableAccounts: List<com.ndregil.inchat.data.model.XmppAccount> = emptyList(),
-    onAddBookmarkWithAccount: ((roomJid: String, roomName: String, nickname: String, password: String?, accountJid: String?) -> Unit)? = null,
+    onAddBookmarkWithAccount: ((roomJid: String, roomName: String, nickname: String, password: String?, accountJid: String?, isAutoJoin: Boolean) -> Unit)? = null,
     currentAccountJid: String = "",
     accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     getAccountAvatar: ((String) -> ByteArray?)? = null,
@@ -673,6 +673,7 @@ fun ManageBookmarksScreen(
         }
         var newPassword by remember { mutableStateOf("") }
         var showPassword by remember { mutableStateOf(false) }
+        var newIsAutoJoin by remember { mutableStateOf(true) }
 
         val jidPlaceholder = if (effectiveMucDomain.isNotBlank()) {
             "room@$effectiveMucDomain"
@@ -759,6 +760,24 @@ fun ManageBookmarksScreen(
                         modifier = Modifier.fillMaxWidth().testTag("input_add_bookmark_password"),
                         shape = RoundedCornerShape(10.dp)
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = strings.autoJoinOnConnect,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = newIsAutoJoin,
+                            onCheckedChange = { newIsAutoJoin = it },
+                            modifier = Modifier.testTag("switch_add_bookmark_autojoin")
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -773,14 +792,16 @@ fun ManageBookmarksScreen(
                                     newRoomName.trim(),
                                     newNickname.trim(),
                                     newPassword.ifBlank { null },
-                                    targetAcct
+                                    targetAcct,
+                                    newIsAutoJoin
                                 )
                             } else {
                                 onAddBookmark(
                                     cleanJid,
                                     newRoomName.trim(),
                                     newNickname.trim(),
-                                    newPassword.ifBlank { null }
+                                    newPassword.ifBlank { null },
+                                    newIsAutoJoin
                                 )
                             }
                             showAddBookmarkDialog = false

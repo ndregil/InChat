@@ -194,8 +194,8 @@ class XmppConnectionManager(
     companion object {
         private const val TAG = "XmppConnectionManager"
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 30000
-        private const val DEFAULT_POST_LOGIN_REPLY_TIMEOUT_MS = 15_000L
-        private const val DEFAULT_PING_INTERVAL_SECONDS = 45
+        private const val DEFAULT_POST_LOGIN_REPLY_TIMEOUT_MS = 30_000L
+        private const val DEFAULT_PING_INTERVAL_SECONDS = 150
         private const val SMACK_RECONNECT_STALE_MS = 60_000L
         private const val SMACK_RECONNECT_TICK_STALE_MS = 45_000L
         private const val VERSION_IQ_TIMEOUT_MS = 10_000L
@@ -324,6 +324,14 @@ class XmppConnectionManager(
             if (streamCondition == org.jivesoftware.smack.packet.StreamError.Condition.conflict) {
                 return false
             }
+            if (streamCondition == org.jivesoftware.smack.packet.StreamError.Condition.connection_timeout ||
+                streamCondition == org.jivesoftware.smack.packet.StreamError.Condition.reset ||
+                streamCondition == org.jivesoftware.smack.packet.StreamError.Condition.system_shutdown ||
+                streamCondition == org.jivesoftware.smack.packet.StreamError.Condition.resource_constraint ||
+                streamCondition == org.jivesoftware.smack.packet.StreamError.Condition.internal_server_error
+            ) {
+                return true
+            }
 
             var curr: Throwable? = throwable
             var depth = 0
@@ -345,7 +353,10 @@ class XmppConnectionManager(
                     curr is java.net.SocketTimeoutException ||
                     curr is java.io.EOFException ||
                     curr is java.net.UnknownHostException ||
-                    curr is java.net.NoRouteToHostException
+                    curr is java.net.NoRouteToHostException ||
+                    curr is SmackException.NoResponseException ||
+                    curr is SmackException.ConnectionException ||
+                    curr is SmackException.NotConnectedException
                 ) {
                     return true
                 }
@@ -1044,6 +1055,16 @@ class XmppConnectionManager(
     @Volatile
     private var lastStatusMessage: String = "Active"
 
+    @Volatile
+    private var lastIncomingStanzaTimeMs: Long = System.currentTimeMillis()
+
+    fun getLastActivityElapsedMs(): Long =
+        System.currentTimeMillis() - lastIncomingStanzaTimeMs
+
+    fun notifyIncomingStanzaReceived() {
+        lastIncomingStanzaTimeMs = System.currentTimeMillis()
+    }
+
     private val presenceSequenceMap = ConcurrentHashMap<String, Long>()
     private val presenceSequenceCounter = AtomicLong(0L)
 
@@ -1107,6 +1128,7 @@ class XmppConnectionManager(
             smackReconnectStartedAtMs = 0L
             lastSmackReconnectTickAtMs = 0L
             lastAuthResumed = resumed
+            lastIncomingStanzaTimeMs = System.currentTimeMillis()
             try {
                 connection.replyTimeout = DEFAULT_POST_LOGIN_REPLY_TIMEOUT_MS
             } catch (e: Exception) {
@@ -1232,6 +1254,22 @@ class XmppConnectionManager(
             return chatManager
         }
         return null
+    }
+
+    fun closeSocketForStreamResumption(reason: String = "Koneksi terputus (Probe ping gagal)") {
+        val acct = accountTag()
+        val conn = tcpConnection ?: return
+        Log.w(TAG, "[$acct] Closing socket to allow Smack stream resumption (reason=$reason)")
+        try {
+            ReconnectionManager.getInstanceFor(conn).enableAutomaticReconnection()
+        } catch (_: Exception) {}
+        try {
+            activeConnectionSocketRef?.get()?.let { sock ->
+                if (!sock.isClosed) sock.close()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "[$acct] Error closing socket for resumption: ${e.message}")
+        }
     }
 
     fun forceConnectionErrorAndShutdown(errorMessage: String = "Koneksi terputus (Probe ping gagal)") {
@@ -1369,6 +1407,17 @@ class XmppConnectionManager(
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
                 return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
             }
+            val existing = tcpConnection
+            if (!forceReconnect && existing != null && existing.isConnected && existing.isAuthenticated) {
+                val activeBare = existing.user?.asBareJid()?.toString().orEmpty()
+                if (activeBare.equals(targetBareJid, ignoreCase = true) || targetBareJid.isBlank()) {
+                    Log.i(TAG, "[$targetBareJid] connectAndLogin: connection already active and authenticated, reusing session.")
+                    _connectionStatus.value = ConnectionStatus.CONNECTED
+                    clearLastError()
+                    return@withContext Result.success(existing)
+                }
+            }
+
             _connectionStatus.value = ConnectionStatus.CONNECTING
             clearLastError()
 
@@ -1463,6 +1512,7 @@ class XmppConnectionManager(
             connection.addConnectionListener(smackConnectionListener)
             connection.addAsyncStanzaListener(
                 org.jivesoftware.smack.StanzaListener { stanza ->
+                    lastIncomingStanzaTimeMs = System.currentTimeMillis()
                     try {
                         if (stanza is Presence && stanza.from != null) {
                             presenceSequenceMap[stanza.from.toString().lowercase()] =
@@ -1504,7 +1554,8 @@ class XmppConnectionManager(
             val reconnectionManager = ReconnectionManager.getInstanceFor(connection)
             reconnectionManager.disableAutomaticReconnection()
             reconnectionManager.setReconnectionPolicy(ReconnectionManager.ReconnectionPolicy.FIXED_DELAY)
-            reconnectionManager.setFixedDelay(5)
+            val delaySeconds = 5 + (Math.abs(cleanDomain.hashCode() xor username.hashCode()) % 4)
+            reconnectionManager.setFixedDelay(delaySeconds)
             reconnectionManager.addReconnectionListener(object : org.jivesoftware.smack.ReconnectionListener {
                 override fun reconnectingIn(seconds: Int) {
                     if (tcpConnection !== connection) return
@@ -1514,6 +1565,10 @@ class XmppConnectionManager(
                         smackReconnectStartedAtMs = tickNow
                     }
                     lastSmackReconnectTickAtMs = tickNow
+                    _connectionStatus.value = ConnectionStatus.CONNECTING
+                    if (seconds > 0) {
+                        _lastError.value = "Menyambung ulang dalam $seconds detik..."
+                    }
                     if (seconds == 0) {
                         try {
                             connection.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
@@ -1657,9 +1712,10 @@ class XmppConnectionManager(
                     Log.w(TAG, "[$targetBareJid] Failed unregistering previous PingFailedListener: ${e.message}")
                 }
             }
+            val pingVerifyInProgress = AtomicBoolean(false)
             val pingListener = org.jivesoftware.smackx.ping.PingFailedListener {
-                if (tcpConnection !== connection) {
-                    Log.d(TAG, "[$targetBareJid] Ignoring PingFailedListener callback from stale connection.")
+                if (tcpConnection !== connection || !connection.isAuthenticated) {
+                    Log.d(TAG, "[$targetBareJid] Ignoring PingFailedListener callback from stale/unauthenticated connection.")
                     return@PingFailedListener
                 }
                 val inForeground = com.ndregil.inchat.data.network.fcm.FcmPushManager.isAppInForeground
@@ -1667,61 +1723,98 @@ class XmppConnectionManager(
                     Log.w(TAG, "[$targetBareJid] Ping failed while app is in background; ignoring aggressive socket close to prevent false background disconnect.")
                     return@PingFailedListener
                 }
-                val wasConnected = connection.isConnected
-                Log.w(
-                    TAG,
-                    "[$targetBareJid] Ping failed! (wasConnected=$wasConnected, errorType=NETWORK) Closing dead socket so Smack ReconnectionManager can recover."
-                )
-
-                try {
-                    ReconnectionManager.getInstanceFor(connection).enableAutomaticReconnection()
-                } catch (re: Exception) {
-                    Log.w(TAG, "[$targetBareJid] Failed ensuring ReconnectionManager enabled on ping failure: ${re.message}")
+                val activityElapsedMs = getLastActivityElapsedMs()
+                if (activityElapsedMs < 90_000L) {
+                    Log.d(
+                        TAG,
+                        "[$targetBareJid] Ignoring PingFailedListener: stanza activity occurred ${activityElapsedMs}ms ago (<90s)."
+                    )
+                    return@PingFailedListener
+                }
+                if (!pingVerifyInProgress.compareAndSet(false, true)) {
+                    Log.d(TAG, "[$targetBareJid] Ping verification already in progress; ignoring duplicate PingFailedListener.")
+                    return@PingFailedListener
                 }
 
-                val closedUnderlyingSocket = if (wasConnected) {
+                pingFallbackScope.launch {
                     try {
-                        val sock = activeConnectionSocketRef?.get() ?: trackedSocketRef?.get()
-                        if (sock != null && !sock.isClosed) {
-                            sock.close()
-                            true
+                        delay(1_500L)
+                        if (tcpConnection !== connection || !connection.isAuthenticated) return@launch
+                        if (!com.ndregil.inchat.data.network.fcm.FcmPushManager.isAppInForeground) return@launch
+                        val elapsedBeforeConfirm = getLastActivityElapsedMs()
+                        if (elapsedBeforeConfirm < 90_000L) {
+                            Log.d(TAG, "[$targetBareJid] Aborting ping failure teardown: recent stanza activity (${elapsedBeforeConfirm}ms ago).")
+                            return@launch
+                        }
+
+                        val confirmOk = try {
+                            pingManager.pingMyServer(false, 15_000L)
+                        } catch (_: Exception) {
+                            false
+                        }
+                        val elapsedAfterConfirm = getLastActivityElapsedMs()
+                        if (confirmOk || elapsedAfterConfirm < 25_000L) {
+                            Log.i(
+                                TAG,
+                                "[$targetBareJid] Confirmation ping/activity succeeded (confirmOk=$confirmOk, activityElapsed=${elapsedAfterConfirm}ms); keeping connection alive."
+                            )
+                            return@launch
+                        }
+                        if (tcpConnection !== connection || !connection.isAuthenticated) return@launch
+
+                        val wasConnected = connection.isConnected
+                        Log.w(
+                            TAG,
+                            "[$targetBareJid] Confirmation ping failed! (wasConnected=$wasConnected, activityElapsed=${elapsedAfterConfirm}ms) Closing dead socket for Smack ReconnectionManager recovery."
+                        )
+
+                        try {
+                            ReconnectionManager.getInstanceFor(connection).enableAutomaticReconnection()
+                        } catch (re: Exception) {
+                            Log.w(TAG, "[$targetBareJid] Failed ensuring ReconnectionManager enabled on ping failure: ${re.message}")
+                        }
+
+                        val closedUnderlyingSocket = if (wasConnected) {
+                            try {
+                                val sock = activeConnectionSocketRef?.get() ?: trackedSocketRef?.get()
+                                if (sock != null && !sock.isClosed) {
+                                    sock.close()
+                                    true
+                                } else {
+                                    false
+                                }
+                            } catch (se: Exception) {
+                                Log.w(TAG, "[$targetBareJid] Closing socket on ping failure warning: ${se.message}")
+                                false
+                            }
                         } else {
                             false
                         }
-                    } catch (se: Exception) {
-                        Log.w(TAG, "[$targetBareJid] Closing socket on ping failure warning: ${se.message}")
-                        false
-                    }
-                } else {
-                    false
-                }
 
-                if (wasConnected && !closedUnderlyingSocket) {
-                    try {
-                        connection.instantShutdown()
-                    } catch (e: Exception) {
-                        Log.w(TAG, "[$targetBareJid] instantShutdown error after ping failure: ${e.message}")
-                    }
-                }
+                        if (wasConnected && !closedUnderlyingSocket) {
+                            try {
+                                connection.instantShutdown()
+                            } catch (e: Exception) {
+                                Log.w(TAG, "[$targetBareJid] instantShutdown error after ping failure: ${e.message}")
+                            }
+                        }
 
-                _lastError.value = "Koneksi terputus (Ping gagal)"
-                _lastErrorType.value = ConnectionErrorType.NETWORK
-                _connectionStatus.value = ConnectionStatus.ERROR
-                onConnectionLostOrClosed?.invoke()
-
-                pingFallbackScope.launch {
-                    delay(450L)
-                    if (tcpConnection !== connection || connection.isAuthenticated) return@launch
-                    if (connection.isConnected) {
-                        Log.w(TAG, "[$targetBareJid] Connection still open 450ms after PingFailedListener; forcing instantShutdown.")
-                        runCatching { connection.instantShutdown() }
-                    }
-                    _lastError.value = "Koneksi terputus (Ping gagal)"
-                    _lastErrorType.value = ConnectionErrorType.NETWORK
-                    _connectionStatus.value = ConnectionStatus.ERROR
-                    if (!isAutoReconnecting) {
-                        Log.w(TAG, "[$targetBareJid] Smack ReconnectionManager not active after PingFailedListener; notifying fallback.")
-                        onReconnectFallbackNeeded?.invoke("ping_failed")
+                        delay(650L)
+                        if (tcpConnection !== connection || connection.isAuthenticated) return@launch
+                        if (connection.isConnected) {
+                            Log.w(TAG, "[$targetBareJid] Connection still open 650ms after PingFailedListener; forcing instantShutdown.")
+                            runCatching { connection.instantShutdown() }
+                        }
+                        if (!isAutoReconnecting) {
+                            _lastError.value = "Koneksi terputus (Ping gagal)"
+                            _lastErrorType.value = ConnectionErrorType.NETWORK
+                            _connectionStatus.value = ConnectionStatus.ERROR
+                            onConnectionLostOrClosed?.invoke()
+                            Log.w(TAG, "[$targetBareJid] Smack ReconnectionManager not active after PingFailedListener; notifying fallback.")
+                            onReconnectFallbackNeeded?.invoke("ping_failed")
+                        }
+                    } finally {
+                        pingVerifyInProgress.set(false)
                     }
                 }
             }
@@ -3286,12 +3379,17 @@ class XmppConnectionManager(
                 }
             }
 
-            // 2. Query via VCardManager using bare JID
+            // 2. Query via VCardManager using bare JID (no 'to' for own JID per XEP-0054)
             val bare = jidObj.asEntityBareJidIfPossible()
+            val ownBare = conn.user?.asBareJid()
             if (bare != null) {
                 try {
                     val vCardManager = org.jivesoftware.smackx.vcardtemp.VCardManager.getInstanceFor(conn)
-                    val vCard = vCardManager.loadVCard(bare)
+                    val vCard = if (ownBare != null && bare == ownBare) {
+                        vCardManager.loadVCard()
+                    } else {
+                        vCardManager.loadVCard(bare)
+                    }
                     if (vCard != null) return@withContext vCard
                 } catch (e: Exception) {
                     Log.d(TAG, "vCardManager for $bare failed: ${e.message}")

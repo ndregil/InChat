@@ -71,9 +71,7 @@ fun rememberAvatarBytesByKey(avatarKey: String): ByteArray? {
     LaunchedEffect(avatarKey, provider) {
         if (avatarKey.isNotBlank() && provider != null) {
             val keyBare = avatarKey.substringBefore("/").lowercase()
-            val isMucKey = provider.isMucDomain(context, keyBare) ||
-                keyBare.contains("@conference.") || keyBare.contains("@muc.") ||
-                keyBare.contains("@chat.") || keyBare.contains("@room.") || keyBare.contains("@group.")
+            val isMucKey = provider.isMucDomain(context, keyBare)
             try {
                 provider.avatarUpdates(context)?.collect { updated ->
                     val matches = updated == "preloaded" ||
