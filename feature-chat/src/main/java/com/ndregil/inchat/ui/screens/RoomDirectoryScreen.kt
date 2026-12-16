@@ -1,6 +1,7 @@
 package com.ndregil.inchat.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,11 +37,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
@@ -53,18 +58,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DockedSearchBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -72,8 +74,6 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,11 +82,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 // Compose BOM 2024.10.00 (UI 1.7.x) belum menyediakan LocalClipboard (Compose 1.8+),
@@ -118,6 +121,7 @@ import com.ndregil.inchat.ui.theme.LocalThemePreferences
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private sealed class PendingDiscoverAccountAction {
     abstract val roomJid: String
@@ -180,12 +184,20 @@ fun RoomDirectoryScreen(
     onDiscoverLocalForAccount: ((String?) -> Unit)? = null,
     onDiscoServerForAccount: ((String, String?, String?) -> Unit)? = null,
     onOpenCreateRoomForAccount: ((String?) -> Unit)? = null,
-    getRoomAvatarForAccount: ((String, String?) -> ByteArray?)? = null
+    getRoomAvatarForAccount: ((String, String?) -> ByteArray?)? = null,
+    currentPage: Int = 1,
+    hasNextPage: Boolean = false,
+    onLoadPage: ((String, Int) -> Unit)? = null,
+    onRefreshPage: ((String, Int) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
     // Compose BOM 2024.10.00 belum memiliki LocalClipboard (Compose 1.8+); pertahankan LocalClipboardManager.
     val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val directoryListState = rememberLazyListState()
+    val searchFocusRequester = remember { FocusRequester() }
 
     val hasMultiAccount = availableAccounts.size > 1
     var fallbackSelectedAccountJid by rememberSaveable {
@@ -217,11 +229,14 @@ fun RoomDirectoryScreen(
         selectedAccountObj?.domain?.takeIf { it.isNotBlank() } ?: serverDomain
     }
 
+    var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var discoInput by rememberSaveable(serverDiscoResult.targetJid) {
         mutableStateOf(serverDiscoResult.targetJid)
     }
     var discoFilterQuery by rememberSaveable { mutableStateOf("") }
+    var isDiscoFilterOpen by rememberSaveable { mutableStateOf(false) }
+    var localServiceFilterQuery by rememberSaveable { mutableStateOf("") }
     var activeDiscoNode by rememberSaveable { mutableStateOf<String?>(null) }
     val discoHistory = remember { mutableStateListOf<Pair<String, String?>>() }
     var showComplianceDialog by remember { mutableStateOf(false) }
@@ -232,9 +247,24 @@ fun RoomDirectoryScreen(
     var hasRequestedInitialDirectory by rememberSaveable { mutableStateOf(false) }
     var lastDispatchedSearchQuery by rememberSaveable { mutableStateOf(searchQuery) }
 
-    fun dispatchDirectorySearch(query: String) {
+    BackHandler(enabled = isSearchOpen) {
+        isSearchOpen = false
+        focusManager.clearFocus()
+    }
+
+    LaunchedEffect(isSearchOpen) {
+        if (isSearchOpen) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    fun dispatchDirectorySearch(query: String, page: Int = 1) {
         lastDispatchedSearchQuery = query
-        onRefresh(query)
+        if (onLoadPage != null) {
+            onLoadPage(query, page)
+        } else {
+            onRefresh(query)
+        }
     }
 
     fun dispatchDiscoverLocal(targetAcct: String = effectiveSelectedAcct) {
@@ -292,7 +322,7 @@ fun RoomDirectoryScreen(
         if (discoveryMode == 0 && !hasRequestedInitialDirectory) {
             hasRequestedInitialDirectory = true
             if (directoryRooms.isEmpty() && !isLoading) {
-                dispatchDirectorySearch("")
+                dispatchDirectorySearch("", page = 1)
             }
         }
     }
@@ -302,7 +332,7 @@ fun RoomDirectoryScreen(
         if (searchQuery == lastDispatchedSearchQuery) return@LaunchedEffect
         delay(400L)
         if (searchQuery != lastDispatchedSearchQuery) {
-            dispatchDirectorySearch(searchQuery)
+            dispatchDirectorySearch(searchQuery, page = 1)
         }
     }
 
@@ -487,95 +517,258 @@ fun RoomDirectoryScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            CompactTopBar(
-                navigationIcon = {
-                    if (onOpenDrawer != null) {
+            if (isSearchOpen) {
+                val activeText = when (discoveryMode) {
+                    0 -> searchQuery
+                    1 -> discoInput
+                    else -> localServiceFilterQuery
+                }
+                val activePlaceholder = when (discoveryMode) {
+                    0 -> strings.searchRoomDirPlaceholder
+                    1 -> strings.discoDomainPlaceholder
+                    else -> strings.filterResultsPlaceholder
+                }
+                CompactTopBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    navigationIcon = {
                         IconButton(
-                            onClick = onOpenDrawer,
+                            onClick = {
+                                isSearchOpen = false
+                                focusManager.clearFocus()
+                            },
                             modifier = Modifier
-                                .size(44.dp)
-                                .testTag("btn_open_drawer_directory")
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_close_discover_search")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = strings.menuDesc,
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = strings.back,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    },
+                    title = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (activeText.isEmpty()) {
+                                Text(
+                                    text = activePlaceholder,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = activeText,
+                                onValueChange = { newVal ->
+                                    when (discoveryMode) {
+                                        0 -> searchQuery = newVal
+                                        1 -> discoInput = newVal
+                                        else -> localServiceFilterQuery = newVal
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        focusManager.clearFocus()
+                                        when (discoveryMode) {
+                                            0 -> dispatchDirectorySearch(searchQuery, page = 1)
+                                            1 -> {
+                                                if (discoInput.isNotBlank()) {
+                                                    triggerDisco(discoInput)
+                                                    isSearchOpen = false
+                                                }
+                                            }
+                                            else -> Unit
+                                        }
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                                    .testTag(if (discoveryMode == 1) "disco_server_input" else "search_directory_input")
+                            )
+                        }
+                    },
+                    actions = {
+                        if (activeText.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    when (discoveryMode) {
+                                        0 -> {
+                                            searchQuery = ""
+                                            dispatchDirectorySearch("", page = 1)
+                                        }
+                                        1 -> discoInput = ""
+                                        else -> localServiceFilterQuery = ""
+                                    }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("btn_clear_discover_search")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = strings.clearSearch,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (discoveryMode == 0 || discoveryMode == 1) {
+                            IconButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    if (discoveryMode == 0) {
+                                        dispatchDirectorySearch(searchQuery, page = 1)
+                                    } else if (discoInput.isNotBlank()) {
+                                        triggerDisco(discoInput)
+                                        isSearchOpen = false
+                                    }
+                                },
+                                enabled = discoveryMode == 0 || (discoInput.isNotBlank() && !isDiscoServerLoading),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag(if (discoveryMode == 1) "btn_disco_server" else "btn_submit_discover_search")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = if (discoveryMode == 1) strings.discoBtn else strings.searchHint,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                )
+            } else {
+                val hasActiveQuery = when (discoveryMode) {
+                    0 -> searchQuery.isNotBlank()
+                    1 -> discoInput.isNotBlank()
+                    else -> localServiceFilterQuery.isNotBlank()
+                }
+                CompactTopBar(
+                    navigationIcon = {
+                        if (onOpenDrawer != null) {
+                            IconButton(
+                                onClick = onOpenDrawer,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("btn_open_drawer_directory")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Menu,
+                                    contentDescription = strings.menuDesc,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Explore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column {
+                                Text(
+                                    strings.discoverTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when (discoveryMode) {
+                                        0 -> if (searchQuery.isNotBlank()) "'$searchQuery'" else "search.jabber.network"
+                                        1 -> serverDiscoResult.targetJid.ifBlank { strings.xmppServiceDiscoveryTitle }
+                                        else -> effectiveServerDomain
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { isSearchOpen = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_toggle_discover_search")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = strings.searchBtnLabel,
+                                tint = if (hasActiveQuery) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                when (discoveryMode) {
+                                    0 -> {
+                                        if (onRefreshPage != null) {
+                                            onRefreshPage(searchQuery, currentPage)
+                                        } else {
+                                            dispatchDirectorySearch(searchQuery, page = currentPage)
+                                        }
+                                    }
+                                    1 -> {
+                                        val hasResult = serverDiscoResult.targetJid.isNotBlank()
+                                        val target = if (hasResult) {
+                                            serverDiscoResult.targetJid
+                                        } else {
+                                            discoInput.trim()
+                                        }
+                                        val node = if (hasResult) activeDiscoNode else null
+                                        if (target.isNotBlank()) {
+                                            dispatchDiscoServer(target, node)
+                                        }
+                                    }
+                                    else -> dispatchDiscoverLocal()
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_refresh_discover")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = strings.refreshAction,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                },
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Explore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                strings.discoverTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                lineHeight = 19.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = when (discoveryMode) {
-                                    0 -> "search.jabber.network"
-                                    1 -> serverDiscoResult.targetJid.ifBlank { strings.xmppServiceDiscoveryTitle }
-                                    else -> effectiveServerDomain
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontSize = 12.sp,
-                                lineHeight = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            when (discoveryMode) {
-                                0 -> dispatchDirectorySearch(searchQuery)
-                                1 -> {
-                                    val hasResult = serverDiscoResult.targetJid.isNotBlank()
-                                    val target = if (hasResult) {
-                                        serverDiscoResult.targetJid
-                                    } else {
-                                        discoInput.trim()
-                                    }
-                                    val node = if (hasResult) activeDiscoNode else null
-                                    if (target.isNotBlank()) {
-                                        dispatchDiscoServer(target, node)
-                                    }
-                                }
-                                else -> dispatchDiscoverLocal()
-                            }
-                        },
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = strings.refreshAction,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            )
+                )
+            }
         }
     ) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = 8.dp)
         ) {
             TabRow(
                 selectedTabIndex = discoveryMode,
@@ -583,14 +776,14 @@ fun RoomDirectoryScreen(
                 contentColor = MaterialTheme.colorScheme.primary,
                 divider = {},
                 indicator = { tabPositions ->
-                   if (discoveryMode in tabPositions.indices) {
-                       TabRowDefaults.SecondaryIndicator(
-                           modifier = Modifier.tabIndicatorOffset(tabPositions[discoveryMode]),
-                           color = MaterialTheme.colorScheme.primary
-                       )
-                   }
+                    if (discoveryMode in tabPositions.indices) {
+                        TabRowDefaults.SecondaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[discoveryMode]),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 },
-                modifier = Modifier.padding(bottom = 4.dp)
+                modifier = Modifier.padding(bottom = 2.dp)
             ) {
                 Tab(
                     selected = discoveryMode == 0,
@@ -598,8 +791,16 @@ fun RoomDirectoryScreen(
                         if (discoveryMode != 0) discoHistory.clear()
                         discoveryMode = 0
                     },
-                    modifier = Modifier.height(38.dp),
-                    text = { Text(strings.globalSearchTab, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    modifier = Modifier.height(34.dp),
+                    text = {
+                        Text(
+                            strings.globalSearchTab,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
                 Tab(
                     selected = discoveryMode == 1,
@@ -608,9 +809,17 @@ fun RoomDirectoryScreen(
                         discoveryMode = 1
                     },
                     modifier = Modifier
-                        .height(38.dp)
+                        .height(34.dp)
                         .testTag("tab_discover_server"),
-                    text = { Text(strings.discoServerTab, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    text = {
+                        Text(
+                            strings.discoServerTab,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
                 Tab(
                     selected = discoveryMode == 2,
@@ -619,8 +828,16 @@ fun RoomDirectoryScreen(
                         discoveryMode = 2
                         dispatchDiscoverLocal()
                     },
-                    modifier = Modifier.height(38.dp),
-                    text = { Text(strings.localServicesTab, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    modifier = Modifier.height(34.dp),
+                    text = {
+                        Text(
+                            strings.localServicesTab,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
             }
 
@@ -639,7 +856,6 @@ fun RoomDirectoryScreen(
                 )
             }
 
-            val focusManager = LocalFocusManager.current
             val quickKeywords = remember(strings) { listOf(strings.allRooms) + strings.discoverQuickKeywords }
 
             val uniqueDirectoryRooms = remember(directoryRooms) {
@@ -647,294 +863,161 @@ fun RoomDirectoryScreen(
             }
 
             if (discoveryMode == 0) {
-                // Material 3 Docked Search Bar (compact height)
-                DockedSearchBar(
-                    inputField = {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .padding(start = 12.dp, end = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = strings.searchRoomDirPlaceholder,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(
-                                        onSearch = {
-                                            dispatchDirectorySearch(searchQuery)
-                                            focusManager.clearFocus()
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("search_directory_input")
-                                )
-                            }
-                            if (searchQuery.isNotBlank()) {
-                                IconButton(
-                                    onClick = {
-                                        searchQuery = ""
-                                        dispatchDirectorySearch("")
-                                    },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = strings.clearSearch,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    dispatchDirectorySearch(searchQuery)
-                                    focusManager.clearFocus()
-                                },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = strings.searchHint,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    },
-                    expanded = false,
-                    onExpandedChange = {},
-                    shape = RoundedCornerShape(22.dp),
-                    colors = SearchBarDefaults.colors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp)
-                ) {}
-
-                // Quick Topic Filter Chips
+                // Compact topic filter pills
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     items(quickKeywords) { kw ->
                         val isSelected = (kw == strings.allRooms && searchQuery.isBlank()) || (searchQuery.equals(kw, ignoreCase = true))
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = {
-                                val target = if (kw == strings.allRooms) "" else kw
-                                searchQuery = target
-                                dispatchDirectorySearch(target)
-                            },
-                            label = { Text(kw, fontSize = 12.sp) },
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        )
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val target = if (kw == strings.allRooms) "" else kw
+                                    searchQuery = target
+                                    dispatchDirectorySearch(target, page = 1)
+                                    coroutineScope.launch { directoryListState.scrollToItem(0) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = if (isSelected) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                                } else null
+                            ) {
+                                Text(
+                                    text = kw,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (searchQuery.isBlank()) strings.popularGlobalRooms else "${strings.searchResultsFor} '$searchQuery':",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${uniqueDirectoryRooms.size} ${strings.roomsUnit}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                if (searchQuery.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${strings.searchResultsFor} '$searchQuery'",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    searchQuery = ""
+                                    dispatchDirectorySearch("", page = 1)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = strings.resetFilter,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             } else if (discoveryMode == 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = discoInput,
-                        onValueChange = { discoInput = it },
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = strings.discoDomainPlaceholder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Router,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingIcon = if (discoInput.isNotEmpty()) {
-                            {
-                                IconButton(
-                                    onClick = { discoInput = "" },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = strings.clearSearch,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        } else null,
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Search
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                focusManager.clearFocus()
-                                triggerDisco(discoInput)
-                            }
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 56.dp)
-                            .testTag("disco_server_input")
-                    )
-
-                    Button(
-                        onClick = {
-                            focusManager.clearFocus()
-                            triggerDisco(discoInput)
-                        },
-                        enabled = discoInput.isNotBlank() && !isDiscoServerLoading,
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .heightIn(min = 52.dp)
-                            .testTag("btn_disco_server")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.discoBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
                 if (discoHistory.isNotEmpty()) {
                     val parentTarget = discoHistory.last()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 4.dp),
+                            .padding(bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = {
-                                val backTarget = discoHistory.removeAt(discoHistory.lastIndex)
-                                discoInput = backTarget.first
-                                discoFilterQuery = ""
-                                activeDiscoNode = backTarget.second
-                                dispatchDiscoServer(backTarget.first, backTarget.second)
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val backTarget = discoHistory.removeAt(discoHistory.lastIndex)
+                                    discoInput = backTarget.first
+                                    discoFilterQuery = ""
+                                    isDiscoFilterOpen = false
+                                    activeDiscoNode = backTarget.second
+                                    dispatchDiscoServer(backTarget.first, backTarget.second)
+                                },
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = strings.back,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "${strings.backTo} ${parentTarget.first}",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = strings.back,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "${strings.backTo} ${parentTarget.first}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }
             } else {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Router, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Default.Router,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${strings.serverServicesTitle} $effectiveServerDomain",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = strings.serverServicesSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 12.sp
-                            )
-                        }
-                        IconButton(
-                            onClick = { dispatchDiscoverLocal() },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = strings.rescanAction, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                        }
+                        Text(
+                            text = "${strings.serverServicesTitle} • $effectiveServerDomain",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -952,8 +1035,8 @@ fun RoomDirectoryScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(modifier = Modifier.size(36.dp))
-                        Spacer(modifier = Modifier.height(12.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = when (discoveryMode) {
                                 0 -> strings.loadingGlobalRooms
@@ -970,7 +1053,7 @@ fun RoomDirectoryScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(24.dp),
+                            .padding(20.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
@@ -980,27 +1063,27 @@ fun RoomDirectoryScreen(
                             Icon(
                                 imageVector = Icons.Default.Explore,
                                 contentDescription = null,
-                                modifier = Modifier.size(48.dp),
+                                modifier = Modifier.size(44.dp),
                                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = if (searchQuery.isBlank()) strings.noRoomsFound else "${strings.noRoomsFoundFor} '$searchQuery'",
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleMedium
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = strings.tryOtherKeywordsDiscover,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = {
                                     searchQuery = ""
-                                    dispatchDirectorySearch("")
+                                    dispatchDirectorySearch("", page = 1)
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
@@ -1009,10 +1092,17 @@ fun RoomDirectoryScreen(
                         }
                     }
                 } else {
+                    val firstRoomKey = uniqueDirectoryRooms.firstOrNull()?.jid.orEmpty()
+                    LaunchedEffect(currentPage, firstRoomKey) {
+                        directoryListState.scrollToItem(0)
+                    }
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp)
+                        state = directoryListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("directory_rooms_list"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp, top = 2.dp)
                     ) {
                         items(uniqueDirectoryRooms, key = { it.jid }) { roomItem ->
                             val joinedForRoom = joinedRooms.filter {
@@ -1068,6 +1158,75 @@ fun RoomDirectoryScreen(
                                     }
                                 } else null
                             )
+                        }
+
+                        if (currentPage > 1 || hasNextPage) {
+                            item(key = "directory_pagination_footer") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (currentPage > 1) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val prevPage = (currentPage - 1).coerceAtLeast(1)
+                                                dispatchDirectorySearch(searchQuery, page = prevPage)
+                                                coroutineScope.launch { directoryListState.scrollToItem(0) }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("btn_directory_prev_page")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(strings.prevPageBtn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.width(1.dp))
+                                    }
+
+                                    Text(
+                                        text = "${strings.pageNumberLabel} $currentPage",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    if (hasNextPage) {
+                                        Button(
+                                            onClick = {
+                                                dispatchDirectorySearch(searchQuery, page = currentPage + 1)
+                                                coroutineScope.launch { directoryListState.scrollToItem(0) }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("btn_directory_next_page")
+                                        ) {
+                                            Text(strings.nextPageBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.width(1.dp))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1149,29 +1308,45 @@ fun RoomDirectoryScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(24.dp),
+                                .padding(20.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
                                     imageVector = Icons.Default.Router,
                                     contentDescription = null,
-                                    modifier = Modifier.size(52.dp),
+                                    modifier = Modifier.size(44.dp),
                                     tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                                 )
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Text(
                                     text = strings.discoEmptyTitle,
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.titleMedium
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = strings.discoEmptyDesc,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
                                 )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Button(
+                                    onClick = { isSearchOpen = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_open_disco_search")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.discoBtn, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -1180,17 +1355,17 @@ fun RoomDirectoryScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(24.dp),
+                                .padding(20.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
                                     imageVector = Icons.Default.Explore,
                                     contentDescription = null,
-                                    modifier = Modifier.size(48.dp),
+                                    modifier = Modifier.size(44.dp),
                                     tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                                 )
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Text(
                                     text = "${strings.noItemsOnServer} ${serverDiscoResult.targetJid}",
                                     fontWeight = FontWeight.Bold,
@@ -1198,7 +1373,7 @@ fun RoomDirectoryScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 if (serverDiscoResult.serverIdentity.isNotBlank() || serverDiscoResult.features.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = "${serverDiscoResult.serverIdentity.ifBlank { strings.serverLabel }} • ${serverDiscoResult.features.size} ${strings.featuresDetected}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -1211,18 +1386,19 @@ fun RoomDirectoryScreen(
                     }
 
                     else -> {
+                        val totalDiscoItems = serverDiscoResult.services.size + serverDiscoResult.rooms.size
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("disco_server_results_list"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(bottom = 16.dp, top = 2.dp)
                         ) {
                             item(key = "disco_summary_header") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                                        .padding(horizontal = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1235,65 +1411,101 @@ fun RoomDirectoryScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    val countParts = buildList {
-                                        if (serverDiscoResult.services.isNotEmpty()) add("${serverDiscoResult.services.size} ${strings.servicesUnit}")
-                                        if (serverDiscoResult.rooms.isNotEmpty()) add("${serverDiscoResult.rooms.size} ${strings.roomsUnit}")
-                                    }.joinToString(" • ")
-                                    Text(
-                                        text = countParts,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val countParts = buildList {
+                                            if (serverDiscoResult.services.isNotEmpty()) add("${serverDiscoResult.services.size} ${strings.servicesUnit}")
+                                            if (serverDiscoResult.rooms.isNotEmpty()) add("${serverDiscoResult.rooms.size} ${strings.roomsUnit}")
+                                        }.joinToString(" • ")
+                                        Text(
+                                            text = countParts,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        if (totalDiscoItems > 6 || discoFilterQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { isDiscoFilterOpen = !isDiscoFilterOpen },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.FilterList,
+                                                    contentDescription = strings.filterResultsPlaceholder,
+                                                    tint = if (isDiscoFilterOpen || discoFilterQuery.isNotBlank()) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
-                            val totalDiscoItems = serverDiscoResult.services.size + serverDiscoResult.rooms.size
-                            if (totalDiscoItems > 6 || discoFilterQuery.isNotEmpty()) {
+                            if (isDiscoFilterOpen || discoFilterQuery.isNotEmpty()) {
                                 item(key = "disco_rooms_filter") {
-                                    val filterTotalLabel = buildList {
-                                        if (serverDiscoResult.services.isNotEmpty()) add("${serverDiscoResult.services.size} ${strings.servicesUnit}")
-                                        if (serverDiscoResult.rooms.isNotEmpty()) add("${serverDiscoResult.rooms.size} ${strings.roomsUnit}")
-                                    }.joinToString(", ")
-                                    OutlinedTextField(
-                                        value = discoFilterQuery,
-                                        onValueChange = { discoFilterQuery = it },
-                                        singleLine = true,
-                                        placeholder = {
-                                            Text(
-                                                text = "${strings.filterResultsPlaceholder} ($filterTotalLabel)...",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        leadingIcon = {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 10.dp, end = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Default.Search,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
                                             )
-                                        },
-                                        trailingIcon = if (discoFilterQuery.isNotEmpty()) {
-                                            {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                if (discoFilterQuery.isEmpty()) {
+                                                    Text(
+                                                        text = "${strings.filterResultsPlaceholder}...",
+                                                        fontSize = 12.5.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                BasicTextField(
+                                                    value = discoFilterQuery,
+                                                    onValueChange = { discoFilterQuery = it },
+                                                    singleLine = true,
+                                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                                        fontSize = 12.5.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    ),
+                                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                            if (discoFilterQuery.isNotEmpty()) {
                                                 IconButton(
                                                     onClick = { discoFilterQuery = "" },
                                                     modifier = Modifier.minimumInteractiveComponentSize()
                                                 ) {
-                                                    Icon(Icons.Default.Close, contentDescription = strings.resetFilter)
+                                                    Icon(
+                                                        Icons.Default.Close,
+                                                        contentDescription = strings.resetFilter,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
                                                 }
                                             }
-                                        } else null,
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                    )
+                                        }
+                                    }
                                 }
                             }
 
@@ -1302,24 +1514,24 @@ fun RoomDirectoryScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 32.dp, horizontal = 16.dp),
+                                            .padding(vertical = 24.dp, horizontal = 16.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Search,
                                             contentDescription = null,
-                                            modifier = Modifier.size(40.dp),
+                                            modifier = Modifier.size(36.dp),
                                             tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                                         )
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Spacer(modifier = Modifier.height(8.dp))
                                         Text(
-                                            text = "Tidak ada hasil untuk '${discoFilterQuery.trim()}'",
+                                            text = "${strings.noRoomsFoundFor} '${discoFilterQuery.trim()}'",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center
                                         )
-                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Spacer(modifier = Modifier.height(6.dp))
                                         TextButton(
                                             onClick = { discoFilterQuery = "" },
                                             modifier = Modifier.heightIn(min = 48.dp)
@@ -1418,14 +1630,21 @@ fun RoomDirectoryScreen(
                 }
             } else {
                 // Local Services (discoveryMode == 2)
-                val uniqueDiscoveredServices = remember(discoveredServices) {
-                    discoveredServices.distinctBy { it.jid to it.node.orEmpty() }
+                val uniqueDiscoveredServices = remember(discoveredServices, localServiceFilterQuery) {
+                    val q = localServiceFilterQuery.trim()
+                    val distinct = discoveredServices.distinctBy { it.jid to it.node.orEmpty() }
+                    if (q.isBlank()) distinct
+                    else distinct.filter {
+                        it.name.contains(q, ignoreCase = true) ||
+                            it.jid.contains(q, ignoreCase = true) ||
+                            it.node.orEmpty().contains(q, ignoreCase = true)
+                    }
                 }
                 if (uniqueDiscoveredServices.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(24.dp),
+                            .padding(20.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
@@ -1435,38 +1654,44 @@ fun RoomDirectoryScreen(
                             Icon(
                                 imageVector = Icons.Default.Router,
                                 contentDescription = null,
-                                modifier = Modifier.size(48.dp),
+                                modifier = Modifier.size(44.dp),
                                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = strings.noLocalServicesTitle,
+                                text = if (localServiceFilterQuery.isNotBlank()) "${strings.noRoomsFoundFor} '$localServiceFilterQuery'" else strings.noLocalServicesTitle,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleMedium
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = "${strings.noLocalServicesDesc} $effectiveServerDomain",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             Button(
-                                onClick = { dispatchDiscoverLocal() },
+                                onClick = {
+                                    if (localServiceFilterQuery.isNotBlank()) {
+                                        localServiceFilterQuery = ""
+                                    } else {
+                                        dispatchDiscoverLocal()
+                                    }
+                                },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.scanServerServicesBtn)
+                                Text(if (localServiceFilterQuery.isNotBlank()) strings.resetFilter else strings.scanServerServicesBtn)
                             }
                         }
                     }
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp, top = 2.dp)
                     ) {
                         items(uniqueDiscoveredServices, key = { it.jid + "_" + (it.node ?: "") }) { serviceItem ->
                             ServiceItemCard(
@@ -1481,7 +1706,6 @@ fun RoomDirectoryScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DirectoryRoomCard(
     roomItem: PublicDirectoryRoom,
@@ -1495,15 +1719,16 @@ fun DirectoryRoomCard(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val contactFontSizeSp = LocalThemePreferences.current.contactFontSizeSp
+    val titleSizeSp = (contactFontSizeSp - 1f).coerceIn(13f, 16f)
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .testTag("directory_room_${roomItem.jid}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f))
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1514,41 +1739,42 @@ fun DirectoryRoomCard(
                     roomName = roomItem.name,
                     avatarBytes = avatarBytes,
                     avatarUrl = roomItem.avatarUrl,
-                    size = 46.dp
+                    size = 36.dp
                 )
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = roomItem.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontSize = contactFontSizeSp.sp,
-                        lineHeight = (contactFontSizeSp * 1.3f).sp,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontSize = titleSizeSp.sp,
+                        lineHeight = (titleSizeSp * 1.22f).sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = roomItem.jid,
-                        fontSize = (contactFontSizeSp - 2f).coerceAtLeast(12f).sp,
+                        fontSize = (titleSizeSp - 2.5f).coerceAtLeast(11f).sp,
+                        lineHeight = 14.sp,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (roomItem.isPasswordProtected) {
                         Icon(
                             imageVector = Icons.Default.Lock,
                             contentDescription = strings.passwordProtectedLabel,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(13.dp),
                             tint = MaterialTheme.colorScheme.error
                         )
                     }
@@ -1556,44 +1782,47 @@ fun DirectoryRoomCard(
                         Icon(
                             imageVector = Icons.Default.Security,
                             contentDescription = strings.membersOnlyLabel,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(13.dp),
                             tint = MaterialTheme.colorScheme.secondary
                         )
                     }
 
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Default.Group,
                             contentDescription = null,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(12.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
                             text = "${roomItem.occupantsCount}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = roomItem.description.ifBlank { strings.noDescriptionAvailable },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (roomItem.description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = roomItem.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             val displayCategory = when {
                 roomItem.category.isBlank() || roomItem.category.equals("General", ignoreCase = true) -> null
@@ -1601,83 +1830,139 @@ fun DirectoryRoomCard(
                 roomItem.category.equals("Members Only", ignoreCase = true) -> strings.membersOnlyLabel
                 else -> roomItem.category
             }
-            if (displayCategory != null) {
-                Text(
-                    text = "${strings.infoPrefix} $displayCategory",
-                    fontSize = 12.sp,
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            FlowRow(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (onSaveRoom != null) {
-                    // Catatan: pemanggil (onSaveRoom) bertanggung jawab melakukan logika toggle bookmark saat isBookmarked = true.
-                    OutlinedButton(
-                        onClick = { onSaveRoom(roomItem) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_save_room_${roomItem.jid}")
-                    ) {
-                        Icon(
-                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (displayCategory != null) {
+                        Text(
+                            text = displayCategory,
+                            fontSize = 11.sp,
+                            fontStyle = FontStyle.Italic,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (isBookmarked) strings.savedBadge else strings.saveRoomBtn, fontSize = 12.sp)
                     }
                 }
 
-                if (!isAlreadyJoined && joinedAccountJids.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = { onSelectJoinedRoom(roomItem.jid) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_open_chat_other_${roomItem.jid}")
-                    ) {
-                        Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("${strings.openChatBtn} (${joinedAccountJids.size})", fontSize = 12.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (onSaveRoom != null) {
+                        IconButton(
+                            onClick = { onSaveRoom(roomItem) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_save_room_${roomItem.jid}")
+                        ) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isBookmarked) strings.savedBadge else strings.saveRoomBtn,
+                                tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                }
 
-                if (isAlreadyJoined) {
-                    Button(
-                        onClick = { onSelectJoinedRoom(roomItem.jid) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_open_chat_${roomItem.jid}")
-                    ) {
-                        Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.openChatBtn, fontSize = 12.sp)
+                    if (!isAlreadyJoined && joinedAccountJids.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectJoinedRoom(roomItem.jid) }
+                                .testTag("btn_open_chat_other_${roomItem.jid}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(13.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        "${strings.openChatBtn} (${joinedAccountJids.size})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
                     }
-                } else {
-                    Button(
-                        onClick = { onJoinRoom(roomItem) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_join_room_${roomItem.jid}")
-                    ) {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.joinRoomBtn, fontSize = 12.sp)
+
+                    if (isAlreadyJoined) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectJoinedRoom(roomItem.jid) }
+                                .testTag("btn_open_chat_${roomItem.jid}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.openChatBtn, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onJoinRoom(roomItem) }
+                                .testTag("btn_join_room_${roomItem.jid}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Login,
+                                        contentDescription = strings.joinRoomBtn,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.joinRoomBtn, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1693,61 +1978,137 @@ private fun DiscoverAccountSelectorRow(
     onSelectAccount: (String) -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    LazyRow(
+    var expanded by remember { mutableStateOf(false) }
+
+    val selectedAccount = remember(availableAccounts, selectedAccountJid) {
+        availableAccounts.find { normalizeDiscoverBareJid(it.jid) == selectedAccountJid }
+            ?: availableAccounts.firstOrNull()
+    }
+    val selectedCleanJid = normalizeDiscoverBareJid(selectedAccount?.jid.orEmpty())
+    val selectedStatus = accountConnectionStatuses[selectedCleanJid] ?: ConnectionStatus.DISCONNECTED
+    val selectedDotColor = when {
+        selectedAccount == null || !selectedAccount.isActive -> OfflineGray
+        selectedStatus == ConnectionStatus.CONNECTED -> OnlineGreen
+        selectedStatus == ConnectionStatus.CONNECTING || selectedStatus == ConnectionStatus.AUTHENTICATING -> AwayAmber
+        selectedStatus == ConnectionStatus.ERROR -> DndRed
+        else -> OfflineGray
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = 2.dp)
             .testTag("discover_account_selector_row"),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        item(key = "discover_acct_label") {
-            Text(
-                text = strings.selectAccountLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(end = 2.dp)
-            )
-        }
-        items(
-            items = availableAccounts,
-            key = { normalizeDiscoverBareJid(it.jid) }
-        ) { acc ->
-            val cleanJid = normalizeDiscoverBareJid(acc.jid)
-            val isSelected = selectedAccountJid.equals(cleanJid, ignoreCase = true)
-            val status = accountConnectionStatuses[cleanJid] ?: ConnectionStatus.DISCONNECTED
-            val dotColor = when {
-                !acc.isActive -> OfflineGray
-                status == ConnectionStatus.CONNECTED -> OnlineGreen
-                status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> AwayAmber
-                status == ConnectionStatus.ERROR -> DndRed
-                else -> OfflineGray
-            }
-            FilterChip(
-                selected = isSelected,
-                onClick = { onSelectAccount(cleanJid) },
-                leadingIcon = {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                },
-                label = {
-                    Text(
-                        text = cleanJid,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                },
+        Text(
+            text = strings.selectAccountLabel,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 11.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(end = 6.dp)
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            Box(
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("discover_account_chip_$cleanJid")
-            )
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = true }
+                    .testTag("discover_account_dropdown_trigger"),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(selectedDotColor)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = selectedCleanJid,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = strings.selectAccountLabel,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                availableAccounts.forEach { acc ->
+                    val cleanJid = normalizeDiscoverBareJid(acc.jid)
+                    val isSelected = selectedCleanJid.equals(cleanJid, ignoreCase = true)
+                    val status = accountConnectionStatuses[cleanJid] ?: ConnectionStatus.DISCONNECTED
+                    val dotColor = when {
+                        !acc.isActive -> OfflineGray
+                        status == ConnectionStatus.CONNECTED -> OnlineGreen
+                        status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> AwayAmber
+                        status == ConnectionStatus.ERROR -> DndRed
+                        else -> OfflineGray
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Text(
+                                    text = cleanJid,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectAccount(cleanJid)
+                        },
+                        modifier = Modifier.testTag("discover_account_chip_$cleanJid")
+                    )
+                }
+            }
         }
     }
 }
@@ -2015,19 +2376,19 @@ fun ServiceItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("service_item_${item.jid}"),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
@@ -2036,14 +2397,15 @@ fun ServiceItemCard(
                     imageVector = serviceType.icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.name.ifBlank { item.jid },
                     style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2051,6 +2413,7 @@ fun ServiceItemCard(
                 Text(
                     text = item.jid,
                     style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2058,34 +2421,34 @@ fun ServiceItemCard(
                 if (!item.node.isNullOrBlank()) {
                     Text(
                         text = "${strings.nodePrefix} ${item.node}",
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = serviceType.badgeLabel(strings),
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = strings.detailDesc,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(12.dp)
                     )
                 }
             }

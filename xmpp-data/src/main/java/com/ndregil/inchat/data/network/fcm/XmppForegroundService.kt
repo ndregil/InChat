@@ -1,11 +1,13 @@
 package com.ndregil.inchat.data.network.fcm
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +16,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -45,7 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Foreground Service yang menjaga koneksi XMPP saat aplikasi hidup
- * (satu-satunya notifikasi persisten dengan foregroundServiceType = dataSync).
+ * (satu-satunya notifikasi persisten dengan foregroundServiceType = specialUse).
  */
 class XmppForegroundService : Service() {
 
@@ -61,6 +64,9 @@ class XmppForegroundService : Service() {
         private const val NETWORK_CALLBACK_DEBOUNCE_MS = 4_000L
         private const val COLOR_CONNECTED = 0xFF1F89E8.toInt()
         private const val COLOR_WARNING = 0xFFFFA000.toInt()
+        private const val ALARM_INTERVAL_MS = 5 * 60 * 1000L
+        private const val ALARM_REQUEST_CODE = 9998
+        const val ACTION_PERIODIC_PING = "com.ndregil.inchat.ACTION_PERIODIC_PING"
 
         fun startService(context: Context) {
             val appContext = context.applicationContext
@@ -76,12 +82,58 @@ class XmppForegroundService : Service() {
             val appContext = context.applicationContext
             appContext.stopService(Intent(appContext, XmppForegroundService::class.java))
         }
+
+        fun scheduleAlarmStatic(context: Context) {
+            try {
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val intent = Intent(context, PeriodicPingReceiver::class.java).apply {
+                    action = ACTION_PERIODIC_PING
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    ALARM_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val triggerTime = System.currentTimeMillis() + ALARM_INTERVAL_MS
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+                        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                    } else {
+                        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                    }
+                } else {
+                    alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed scheduling periodic alarm: ${e.message}")
+            }
+        }
+
+        fun cancelAlarmStatic(context: Context) {
+            try {
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val intent = Intent(context, PeriodicPingReceiver::class.java).apply {
+                    action = ACTION_PERIODIC_PING
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    ALARM_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                alarmManager.cancel(pendingIntent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed cancelling periodic alarm: ${e.message}")
+            }
+        }
     }
 
     private val serviceJob = SupervisorJob()
     private val scope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var connectivityManager: ConnectivityManager? = null
     private var monitorJob: Job? = null
     private var reconnectJob: Job? = null
@@ -106,6 +158,9 @@ class XmppForegroundService : Service() {
         startForegroundCompat(createForegroundNotification(latestStatus))
 
         initWakeLock()
+        initWifiLock()
+        acquireWifiLock()
+        scheduleAlarmStatic(applicationContext)
         startStatusObserver()
     }
 
@@ -113,8 +168,10 @@ class XmppForegroundService : Service() {
         Log.d(TAG, "onStartCommand: Ensuring foreground state")
         startForegroundCompat(createForegroundNotification(latestStatus))
         acquireTimedWakeLock()
+        acquireWifiLock()
         scope.launch(Dispatchers.IO) {
             val repo = XmppRepository.getInstance(applicationContext)
+            repo.connectionService.start()
             repo.performReconnectCheckIfNeeded(ignoreCooldown = false, trigger = "foreground_service")
         }
         return START_STICKY
@@ -129,7 +186,7 @@ class XmppForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        Log.w(TAG, "Foreground service dataSync time limit reached (startId=$startId, fgsType=$fgsType); stopping gracefully")
+        Log.w(TAG, "Foreground service time limit reached (startId=$startId, fgsType=$fgsType); stopping gracefully")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             super.onTimeout(startId, fgsType)
         }
@@ -143,12 +200,20 @@ class XmppForegroundService : Service() {
         monitorJob?.cancel()
         monitorJob = null
         releaseWakeLock()
+        releaseWifiLock()
+        cancelAlarmStatic(applicationContext)
         scope.cancel()
         super.onDestroy()
     }
 
     private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -156,6 +221,40 @@ class XmppForegroundService : Service() {
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun initWifiLock() {
+        try {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wifiManager != null) {
+                wifiLock = @Suppress("DEPRECATION")
+                wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, WAKELOCK_TAG).apply {
+                    setReferenceCounted(false)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to initialize WifiLock: ${e.message}")
+        }
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            wifiLock?.acquire()
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to acquire WifiLock: ${e.message}")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            wifiLock?.let { lock ->
+                if (lock.isHeld) {
+                    lock.release()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing WifiLock: ${e.message}")
         }
     }
 
@@ -339,5 +438,27 @@ class XmppForegroundService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pendingIntent)
             .build()
+    }
+}
+
+class PeriodicPingReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == XmppForegroundService.ACTION_PERIODIC_PING) {
+            val appContext = context.applicationContext
+            Log.d("PeriodicPingReceiver", "Received periodic ping alarm; probing connections.")
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val repo = XmppRepository.getInstance(appContext)
+                    repo.probeAllConnections()
+                    repo.performReconnectCheckIfNeeded(ignoreCooldown = false, trigger = "periodic_alarm_ping")
+                } catch (e: Exception) {
+                    Log.w("PeriodicPingReceiver", "Error in periodic ping alarm: ${e.message}")
+                } finally {
+                    pendingResult.finish()
+                    XmppForegroundService.scheduleAlarmStatic(appContext)
+                }
+            }
+        }
     }
 }

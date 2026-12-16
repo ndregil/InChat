@@ -1026,6 +1026,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     private val _directoryRooms = MutableStateFlow<List<PublicDirectoryRoom>>(emptyList())
     val directoryRooms: StateFlow<List<PublicDirectoryRoom>> = _directoryRooms.asStateFlow()
 
+    private val _directoryCurrentPage = MutableStateFlow(1)
+    val directoryCurrentPage: StateFlow<Int> = _directoryCurrentPage.asStateFlow()
+
+    private val _directoryHasNextPage = MutableStateFlow(false)
+    val directoryHasNextPage: StateFlow<Boolean> = _directoryHasNextPage.asStateFlow()
+
+    private val directoryNextPageUrlCache = mutableMapOf<Pair<String, Int>, String>()
+    private var directoryLoadJob: Job? = null
+
     private val _isDirectoryLoading = MutableStateFlow(false)
     val isDirectoryLoading: StateFlow<Boolean> = _isDirectoryLoading.asStateFlow()
 
@@ -1551,7 +1560,9 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearReplyMessage() {
         replyingToMessage.value = null
         lastReplyMentionPrefix = null
-        currentInputText.value = ""
+        val cur = currentInputText.value
+        val cleaned = cur.replace(Regex("""^@[^\s(]+\s*\([^)]+\)\s*"[^"]*"\s*\n*"""), "").trimStart()
+        currentInputText.value = cleaned
     }
 
     private fun setSelectedRoomJid(jid: String?, accountJid: String? = null) {
@@ -1571,23 +1582,9 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun quoteMessage(msg: XmppMessage) {
         replyingToMessage.value = msg
         lastReplyMentionPrefix = null
-        val fullBody = if (OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(msg.messageType, msg.body)) {
-            AppRes.str(getApplication(), "omemo_decrypt_failed_placeholder")
-        } else {
-            msg.body.trim()
-        }
-        val cleanNick = msg.senderNickname.replace("@System", "").trim()
-        val dateStr = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(msg.timestamp))
-        val mention = if (cleanNick.isBlank()) "" else "@$cleanNick "
-        val quoteText = "${mention}($dateStr) \"$fullBody\"\n\n"
-        
         val current = currentInputText.value.trimStart()
-        val cleanCurrent = current.replace(Regex("^@[^ ]+\\s*\\([^)]+\\)\\s*\"[^\"]*\"\\s*\\n*"), "").trimStart()
-        currentInputText.value = if (cleanCurrent.isNotBlank()) {
-            "$quoteText$cleanCurrent"
-        } else {
-            quoteText
-        }
+        val cleanCurrent = current.replace(Regex("""^@[^\s(]+\s*\([^)]+\)\s*"[^"]*"\s*\n*"""), "").trimStart()
+        currentInputText.value = cleanCurrent
         _inputFocusTrigger.value = _inputFocusTrigger.value + 1
     }
 
@@ -1714,6 +1711,33 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        var textToSend = trimmed
+        var finalReplyId = replyTarget?.id
+        var finalReplySender = replyTarget?.senderNickname
+        var finalReplyText = safeReplyToText
+
+        val legacyMatch = Regex("""^@([^\s(]+)\s*\([^)]+\)\s*"([^"]*)"\s*\n*([\s\S]*)""").find(trimmed)
+        if (legacyMatch != null) {
+            val rem = legacyMatch.groupValues[3].trim()
+            if (rem.isNotBlank()) {
+                textToSend = rem
+            }
+            if (finalReplySender.isNullOrBlank()) {
+                finalReplySender = legacyMatch.groupValues[1].trim()
+            }
+            if (finalReplyText.isNullOrBlank()) {
+                finalReplyText = legacyMatch.groupValues[2].trim()
+            }
+            if (finalReplyId.isNullOrBlank()) {
+                finalReplyId = "legacy_quote"
+            }
+        } else if (replyTarget != null) {
+            val stripped = trimmed.replace(Regex("""^@[^\s(]+\s*\([^)]+\)\s*"[^"]*"\s*\n*"""), "").trim()
+            if (stripped.isNotBlank()) {
+                textToSend = stripped
+            }
+        }
+
         // Clear input & reply bar immediately so UI responds instantaneously
         replyingToMessage.value = null
         lastReplyMentionPrefix = null
@@ -1723,11 +1747,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val outcome = repository.sendMessage(
                 roomJid = room.jid,
-                text = trimmed,
+                text = textToSend,
                 myNickname = myNick,
-                replyToMessageId = replyTarget?.id,
-                replyToSender = replyTarget?.senderNickname,
-                replyToText = safeReplyToText,
+                replyToMessageId = finalReplyId,
+                replyToSender = finalReplySender,
+                replyToText = finalReplyText,
                 accountJid = acctArg
             )
             when (outcome) {
@@ -1736,11 +1760,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                         targetJid = room.jid,
                         failedMessageId = outcome.failedMessageId,
                         reason = outcome.reason,
-                        text = trimmed,
+                        text = textToSend,
                         myNickname = myNick,
-                        replyToMessageId = replyTarget?.id,
-                        replyToSender = replyTarget?.senderNickname,
-                        replyToText = safeReplyToText,
+                        replyToMessageId = finalReplyId,
+                        replyToSender = finalReplySender,
+                        replyToText = finalReplyText,
                         accountJid = acct
                     )
                 }
@@ -1750,11 +1774,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                         failedMessageId = outcome.failedMessageId,
                         devices = outcome.devices,
                         reason = outcome.reason,
-                        text = trimmed,
+                        text = textToSend,
                         myNickname = myNick,
-                        replyToMessageId = replyTarget?.id,
-                        replyToSender = replyTarget?.senderNickname,
-                        replyToText = safeReplyToText,
+                        replyToMessageId = finalReplyId,
+                        replyToSender = finalReplySender,
+                        replyToText = finalReplyText,
                         accountJid = acct
                     )
                 }
@@ -2318,18 +2342,60 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadDirectory(query: String = "", serviceJid: String? = null, accountJid: String? = null) {
-        viewModelScope.launch {
+    fun loadDirectory(
+        query: String = "",
+        serviceJid: String? = null,
+        accountJid: String? = null,
+        page: Int = 1,
+        forceRefresh: Boolean = false
+    ) {
+        val safePage = page.coerceAtLeast(1)
+        val cleanQuery = query.trim()
+        directoryLoadJob?.cancel()
+        val launchedJob = viewModelScope.launch {
             _isDirectoryLoading.value = true
             try {
-                val rooms = repository.discoverRooms(query = query, serviceJid = serviceJid, accountJid = accountJid)
-                _directoryRooms.value = rooms.map { it.toPublicDirectoryRoom() }
+                val cachedPageUrl = if (safePage > 1 && !forceRefresh) {
+                    directoryNextPageUrlCache[cleanQuery to safePage]
+                } else {
+                    if (safePage == 1 || forceRefresh) {
+                        directoryNextPageUrlCache.keys.removeAll { it.first == cleanQuery }
+                    }
+                    null
+                }
+                val paged = repository.discoverRoomsPaged(
+                    query = cleanQuery,
+                    page = safePage,
+                    pageUrl = cachedPageUrl,
+                    serviceJid = serviceJid,
+                    accountJid = accountJid,
+                    forceRefresh = forceRefresh
+                )
+                val currentJids = _directoryRooms.value.map { it.jid.lowercase() }.toSet()
+                val newJids = paged.rooms.map { it.jid.lowercase() }.toSet()
+                val isDuplicatePage = safePage > 1 && newJids.isNotEmpty() && newJids == currentJids
+                if (safePage > 1 && (paged.rooms.isEmpty() || isDuplicatePage)) {
+                    _directoryHasNextPage.value = false
+                } else {
+                    _directoryRooms.value = paged.rooms.map { it.toPublicDirectoryRoom() }
+                    _directoryCurrentPage.value = paged.currentPage
+                    _directoryHasNextPage.value = paged.hasNextPage
+                    val nextUrl = paged.nextPageUrl
+                    if (!nextUrl.isNullOrBlank()) {
+                        directoryNextPageUrlCache[cleanQuery to (paged.currentPage + 1)] = nextUrl
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Superseded by a newer directory request
             } catch (e: Exception) {
                 // Handle error
             } finally {
-                _isDirectoryLoading.value = false
+                if (directoryLoadJob === coroutineContext[Job]) {
+                    _isDirectoryLoading.value = false
+                }
             }
         }
+        directoryLoadJob = launchedJob
     }
 
     /**
@@ -3643,6 +3709,10 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearModerationFeedback() {
         _moderationFeedback.value = null
+    }
+
+    suspend fun verifyGoogleAdminSignIn(rejectedMessage: String): Result<Unit> {
+        return repository.verifyGoogleAdminSignIn(rejectedMessage)
     }
 
     fun refreshGoogleAdminState() {
