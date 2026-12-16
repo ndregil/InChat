@@ -15,6 +15,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -104,7 +105,8 @@ class XmppRepositoryStartupTest {
         val ourVersionField = vm.javaClass.getDeclaredField("ourVersion").apply { isAccessible = true }
         val ourVersion = ourVersionField.get(vm) as org.jivesoftware.smackx.iqversion.packet.Version
         assertEquals("InChat", ourVersion.name)
-        assertEquals("1.1", ourVersion.version)
+        assertEquals(BuildConfig.VERSION_NAME, ourVersion.version)
+        assertFalse(ourVersion.version.contains("Smack", ignoreCase = true))
         assertEquals("Android 15", ourVersion.os)
     }
 }

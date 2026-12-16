@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -305,7 +307,7 @@ fun ManageBookmarksScreen(
                     .padding(paddingValues)
                     .padding(horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
+                contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp)
             ) {
                 jidAccordionSections(
                     groups = groupedBookmarks,
@@ -428,7 +430,7 @@ fun ManageBookmarksScreen(
                                 IconButton(
                                     onClick = { menuExpandedRoomKey = roomKey },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .minimumInteractiveComponentSize()
                                         .testTag("bookmark_menu_${room.jid}")
                                 ) {
                                     Icon(
@@ -691,7 +693,10 @@ fun ManageBookmarksScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     if (availableAccounts.size > 1) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(

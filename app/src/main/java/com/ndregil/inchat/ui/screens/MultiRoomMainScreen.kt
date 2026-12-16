@@ -312,6 +312,8 @@ fun MultiRoomMainScreen(
     val messages by viewModel.activeRoomMessages.collectAsStateWithLifecycle()
     val stanzaLogs by viewModel.stanzaLogs.collectAsStateWithLifecycle()
     val directoryRooms by viewModel.directoryRooms.collectAsStateWithLifecycle()
+    val directoryCurrentPage by viewModel.directoryCurrentPage.collectAsStateWithLifecycle()
+    val directoryHasNextPage by viewModel.directoryHasNextPage.collectAsStateWithLifecycle()
     val isDirectoryLoading by viewModel.isDirectoryLoading.collectAsStateWithLifecycle()
     val whisperTarget by viewModel.whisperTargetOccupant.collectAsStateWithLifecycle()
     val replyingToMessage by viewModel.replyingToMessage.collectAsStateWithLifecycle()
@@ -881,7 +883,9 @@ fun MultiRoomMainScreen(
                             activeNavIndex = 3
                             showBookmarksScreen = false
                             showCustomThemeScreen = false
-                            viewModel.loadDirectory()
+                            if (directoryRooms.isEmpty()) {
+                                viewModel.loadDirectory()
+                            }
                             coroutineScope.launch { drawerState.close() }
                         },
                         modifier = Modifier
@@ -3110,6 +3114,23 @@ fun MultiRoomMainScreen(
                         },
                         getRoomAvatarForAccount = { jid, acct ->
                             viewModel.getRoomAvatar(jid, acct)
+                        },
+                        currentPage = directoryCurrentPage,
+                        hasNextPage = directoryHasNextPage,
+                        onLoadPage = { query, page ->
+                            viewModel.loadDirectory(
+                                query = query,
+                                accountJid = activeDiscoverAccount.jid.ifBlank { null },
+                                page = page
+                            )
+                        },
+                        onRefreshPage = { query, page ->
+                            viewModel.loadDirectory(
+                                query = query,
+                                accountJid = activeDiscoverAccount.jid.ifBlank { null },
+                                page = page,
+                                forceRefresh = true
+                            )
                         }
                     )
                 }
@@ -3269,6 +3290,7 @@ fun MultiRoomMainScreen(
                             bannedUserCount = viewModel.jelajahBannedUsers.collectAsStateWithLifecycle().value.size,
                             jelajahAdmins = viewModel.jelajahAdmins.collectAsStateWithLifecycle().value,
                             onGoogleAdminSignedIn = { viewModel.refreshGoogleAdminState() },
+                            onVerifyGoogleAdminSignIn = { rejectedMsg -> viewModel.verifyGoogleAdminSignIn(rejectedMsg) },
                             onGoogleAdminSignOut = { viewModel.signOutGoogleAdmin() },
                             onAddJelajahAdmin = { email, name -> viewModel.addJelajahAdmin(email, name) },
                             onRemoveJelajahAdmin = { docId -> viewModel.removeJelajahAdmin(docId) },
@@ -5223,6 +5245,10 @@ fun ChatInputBar(
                                         stringResource(R.string.omemo_decrypt_failed_placeholder)
                                     } else {
                                         replyingToMessage.body
+                                            .replace(Regex("""^@[^\s(]+\s*\([^)]+\)\s*"[^"]*"\s*\n*"""), "")
+                                            .replace(Regex("""^(?:>\s*[^:\n]+:\s*[^\n]*\n*|>+[^\n]*\n*)+"""), "")
+                                            .trimStart()
+                                            .ifBlank { replyingToMessage.body }
                                     },
                                     fontSize = 11.sp,
                                     maxLines = 1,

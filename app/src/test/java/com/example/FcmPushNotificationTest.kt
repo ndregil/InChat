@@ -1,10 +1,14 @@
 package com.ndregil.inchat
 
+import android.Manifest
+import android.app.Application
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.ndregil.inchat.core.AppRes
 import com.ndregil.inchat.data.local.AppDatabase
 import com.ndregil.inchat.data.local.entity.RoomEntity
 import com.ndregil.inchat.data.model.OccupantAffiliation
@@ -37,12 +41,17 @@ class FcmPushNotificationTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
 
         FcmPushManager.init(context)
+        FcmPushManager.createNotificationChannels(context)
+        FcmPushManager.setPushEnabled(context, true)
+        FcmPushManager.isAppInForeground = false
         FcmPushManager.activeRoomJid = null
+        FcmPushManager.activeAccountJid = null
     }
 
     @After
@@ -60,9 +69,9 @@ class FcmPushNotificationTest {
         assertNotNull("MUC notification channel should exist", mucChannel)
         assertNotNull("Whisper notification channel should exist", whisperChannel)
         assertNotNull("Direct notification channel should exist", directChannel)
-        assertEquals("XMPP Room & Group Chat", mucChannel.name)
-        assertEquals("Bisikan Pribadi XMPP", whisperChannel.name)
-        assertEquals("Obrolan Pribadi (1-on-1)", directChannel.name)
+        assertEquals(AppRes.str(context, "notif_channel_muc_name"), mucChannel.name)
+        assertEquals(AppRes.str(context, "notif_channel_whisper_name"), whisperChannel.name)
+        assertEquals(AppRes.str(context, "notif_channel_direct_name"), directChannel.name)
     }
 
     @Test
@@ -126,9 +135,10 @@ class FcmPushNotificationTest {
 
         FcmPushManager.showSystemNotification(context, directPayload)
 
-        val notification = shadowNotificationManager.allNotifications.last()
+        val notification = shadowNotificationManager.allNotifications
+            .last { (it.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
         assertEquals(FcmPushManager.CHANNEL_DIRECT, notification.channelId)
-        val title = notification.extras.getString("android.title")
+        val title = notification.extras.getCharSequence("android.title")?.toString()
         assertEquals("Alice Wonderland", title)
     }
 
@@ -191,10 +201,15 @@ class FcmPushNotificationTest {
 
         FcmPushManager.showSystemNotification(context, payload)
 
-        val notification = shadowNotificationManager.allNotifications.last()
+        val notification = shadowNotificationManager.allNotifications
+            .last { (it.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
         assertEquals(FcmPushManager.CHANNEL_WHISPER, notification.channelId)
-        val title = notification.extras.getString("android.title")
-        assertTrue(title?.contains("Bisikan dari Alice") == true)
+        val title = notification.extras.getCharSequence("android.title")?.toString().orEmpty()
+        val expectedConversationTitle = AppRes.str(context, "notif_whisper_conversation_title", "general")
+        assertTrue(
+            "Expected title '$title' to contain '$expectedConversationTitle' and 'Alice'",
+            title.contains(expectedConversationTitle) && title.contains("Alice")
+        )
     }
 
     @Test

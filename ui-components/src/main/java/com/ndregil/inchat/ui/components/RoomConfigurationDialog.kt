@@ -263,7 +263,8 @@ fun RoomConfigurationDialog(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 12.dp)
                     ) {
                         if (isPersonalOnly || activeTab == 0) {
                             RoomConfigurationContent(
@@ -1158,6 +1159,9 @@ fun RoomConfigurationContent(
                 }
             }
         }
+        if (!isNicknameOnly) {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 
@@ -1197,7 +1201,7 @@ fun ModerationTabContent(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -1517,7 +1521,7 @@ fun ModerationHistoryContent(messages: List<XmppMessage>) {
     if (messages.isEmpty()) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .padding(32.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1545,13 +1549,14 @@ fun ModerationHistoryContent(messages: List<XmppMessage>) {
     } else {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             messages.reversed().forEach { msg ->
                 ModerationHistoryItem(message = msg)
             }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

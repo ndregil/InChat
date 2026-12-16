@@ -47,6 +47,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.tasks.await
 import com.ndregil.inchat.data.network.FirestoreErrorHandler
 import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
@@ -140,7 +141,7 @@ class XmppRepository(
         private const val OMEMO_RETRY_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
         private const val MAX_OMEMO_DECRYPT_ATTEMPTS_PER_SESSION = 2
         private const val MAM_SYNC_TOTAL_TIMEOUT_MS = 60_000L
-        private const val FALLBACK_RECONNECT_DELAY_MS = 22_000L
+        private const val FALLBACK_RECONNECT_DELAY_MS = 8_000L
         private const val PROBE_TIMEOUT_MS = 9_000L
         private const val MAX_CONSECUTIVE_CONFLICT_RETRIES = 3
 
@@ -701,8 +702,12 @@ class XmppRepository(
     private var jelajahBannedListListener: ListenerRegistration? = null
     private var jelajahAdminsListener: ListenerRegistration? = null
     private var currentUserBanListener: ListenerRegistration? = null
+    @Volatile
+    private var isVerifyingGoogleAdminSignIn = false
     private val firebaseAuthListener = FirebaseAuth.AuthStateListener { auth ->
-        updateGoogleAdminState(auth.currentUser)
+        if (!isVerifyingGoogleAdminSignIn) {
+            updateGoogleAdminState(auth.currentUser)
+        }
     }
 
     val connectionService = XmppConnectionService(context, this, scope)
@@ -1501,6 +1506,15 @@ class XmppRepository(
                 session.conflictRecoveryInProgress = false
             }
         }
+    }
+
+    fun forEachSession(action: (XmppAccountSession) -> Unit) {
+        sessions.values.forEach(action)
+    }
+
+    fun getSessionLastActivityElapsedMs(accountJid: String): Long {
+        val session = sessions[accountJid.trim().substringBefore("/").lowercase()] ?: return 0L
+        return session.smackConnectionManager.getLastActivityElapsedMs()
     }
 
     /**
@@ -6242,6 +6256,13 @@ class XmppRepository(
 
         val isOmemoActive = !isGroup && !allowPlaintextOnce && omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid, acct)
 
+        val cleanBodyForStorage = if (!replyToSender.isNullOrBlank() || !replyToText.isNullOrBlank() || !replyToMessageId.isNullOrBlank()) {
+            val noLegacy = text.replace(Regex("""^@[^\s(]+\s*\([^)]+\)\s*"[^"]*"\s*\n*"""), "")
+                .replace(Regex("""^(?:>\s*[^:\n]+:\s*[^\n]*\n*|>+[^\n]*\n*)+"""), "")
+                .trim()
+            if (noLegacy.isNotBlank()) noLegacy else text
+        } else text
+
         val initialMsg = XmppMessage(
             id = stanzaId,
             roomJid = cleanJid,
@@ -6249,7 +6270,7 @@ class XmppRepository(
             senderNickname = myNickname,
             avatarKey = myJid,
             senderClientCaps = buildOwnClientCaps(acct),
-            body = text,
+            body = cleanBodyForStorage,
             timestamp = timestamp,
             isMine = true,
             messageType = when {
@@ -6281,7 +6302,7 @@ class XmppRepository(
                 } else {
                     database.roomDao().getRoomByJid(cleanJid)
                 }
-                val previewText = if (isImage && isStandaloneUrl) "[Gambar] $text" else text
+                val previewText = if (isImage && isStandaloneUrl) "[Gambar] $cleanBodyForStorage" else cleanBodyForStorage
                 if (existing != null) {
                     if (acct.isNotBlank()) {
                         database.roomDao().updateLastMessageForAccount(acct, cleanJid, previewText, timestamp, 0)
@@ -6322,7 +6343,7 @@ class XmppRepository(
             }
         }
 
-        var textToSend = text
+        var textToSend = cleanBodyForStorage
         var targetLangCode: String? = null
         try {
             val prefs = translationPreferencesManager.translationPreferences.first()
@@ -7466,17 +7487,52 @@ class XmppRepository(
         serviceJid: String? = null,
         accountJid: String? = null
     ): List<DiscoveredRoom> {
-        // 1. If a specific query is provided, or if we want global discovery, use search.jabber.network REST API
+        return discoverRoomsPaged(
+            query = query,
+            page = 1,
+            pageUrl = null,
+            serviceJid = serviceJid,
+            accountJid = accountJid
+        ).rooms
+    }
+
+    suspend fun discoverRoomsPaged(
+        query: String = "",
+        page: Int = 1,
+        pageUrl: String? = null,
+        serviceJid: String? = null,
+        accountJid: String? = null,
+        forceRefresh: Boolean = false
+    ): com.ndregil.inchat.data.network.JabberNetworkSearchManager.PagedDirectoryResult {
+        val safePage = page.coerceAtLeast(1)
+        // 1. If a specific query is provided, or if we want global discovery, use search.jabber.network
         if (query.isNotBlank() || serviceJid == null) {
-            val searchResult = jabberSearchManager.searchRooms(query).getOrNull()
-            if (!searchResult.isNullOrEmpty()) {
-                return searchResult
+            val searchResult = jabberSearchManager.searchRoomsPaged(
+                query = query,
+                page = safePage,
+                pageUrl = pageUrl,
+                forceRefresh = forceRefresh
+            ).getOrNull()
+            if (searchResult != null) {
+                if (searchResult.rooms.isNotEmpty() || safePage > 1) {
+                    return searchResult
+                }
+            } else if (safePage > 1) {
+                return com.ndregil.inchat.data.network.JabberNetworkSearchManager.PagedDirectoryResult(
+                    rooms = emptyList(),
+                    currentPage = safePage,
+                    hasNextPage = false
+                )
             }
         }
 
-        // 2. Fallback to traditional XEP-0030 Service Discovery on the server
+        // 2. Fallback to traditional XEP-0030 Service Discovery on the server (page 1 only)
         val result = resolveSession(accountJid).smackDiscoManager.discoverRooms(serviceJid)
-        return result.getOrElse { emptyList() }
+        return com.ndregil.inchat.data.network.JabberNetworkSearchManager.PagedDirectoryResult(
+            rooms = result.getOrElse { emptyList() },
+            currentPage = 1,
+            hasNextPage = false
+        )
     }
 
     suspend fun discoverServerRooms(serviceJid: String? = null, accountJid: String? = null): List<DiscoveredRoom> {
@@ -8373,6 +8429,38 @@ class XmppRepository(
         }
     }
 
+    private suspend fun checkRegistryAdmin(
+        uid: String,
+        normalizedEmail: String,
+        forceServer: Boolean
+    ): Boolean {
+        val source = if (forceServer) Source.SERVER else Source.DEFAULT
+        var isRegistryAdmin = try {
+            if (uid.matches(VALID_JID_DOC_REGEX)) {
+                firestoreDb.collection("jelajah_admins").document(uid).get(source).await().exists()
+            } else {
+                false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "jelajah_admins/$uid")
+            false
+        }
+
+        if (!isRegistryAdmin && normalizedEmail.isNotBlank() && normalizedEmail.matches(VALID_JID_DOC_REGEX)) {
+            isRegistryAdmin = try {
+                firestoreDb.collection("jelajah_admins").document(normalizedEmail).get(source).await().exists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "jelajah_admins/$normalizedEmail")
+                false
+            }
+        }
+        return isRegistryAdmin
+    }
+
     private fun updateGoogleAdminState(user: FirebaseUser?) {
         if (user == null) {
             detachAdminModerationListeners()
@@ -8394,33 +8482,25 @@ class XmppRepository(
             _jelajahReports.value = emptyList()
             _jelajahBannedUsers.value = emptyList()
             _jelajahAdmins.value = emptyList()
+            _googleAdminState.value = GoogleAdminState()
+            scope.launch {
+                signOutGoogleAdmin(context)
+            }
+            return
+        }
+
+        if (isOwnerAccount) {
             _googleAdminState.value = GoogleAdminState(
                 isSignedIn = true,
                 uid = user.uid,
                 email = user.email,
                 displayName = user.displayName,
                 photoUrl = user.photoUrl?.toString(),
-                isEmailVerified = false,
-                isAdmin = false,
-                isOwner = false,
+                isEmailVerified = true,
+                isAdmin = true,
+                isOwner = true,
                 isCheckingAdminRole = false
             )
-            return
-        }
-
-        _googleAdminState.value = GoogleAdminState(
-            isSignedIn = true,
-            uid = user.uid,
-            email = user.email,
-            displayName = user.displayName,
-            photoUrl = user.photoUrl?.toString(),
-            isEmailVerified = true,
-            isAdmin = isOwnerAccount,
-            isOwner = isOwnerAccount,
-            isCheckingAdminRole = !isOwnerAccount
-        )
-
-        if (isOwnerAccount) {
             attachAdminModerationListeners()
             attachOwnerAdminRegistryListener()
             return
@@ -8428,50 +8508,102 @@ class XmppRepository(
 
         detachOwnerAdminRegistryListener()
         _jelajahAdmins.value = emptyList()
+        _googleAdminState.value = GoogleAdminState(isCheckingAdminRole = true)
 
         val uid = user.uid
         scope.launch(Dispatchers.IO) {
-            var isRegistryAdmin = try {
-                if (uid.matches(VALID_JID_DOC_REGEX)) {
-                    firestoreDb.collection("jelajah_admins").document(uid).get().await().exists()
-                } else {
-                    false
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "jelajah_admins/$uid")
-                false
-            }
-
-            if (!isRegistryAdmin && normalizedEmail.isNotBlank() && normalizedEmail.matches(VALID_JID_DOC_REGEX)) {
-                isRegistryAdmin = try {
-                    firestoreDb.collection("jelajah_admins").document(normalizedEmail).get().await().exists()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "jelajah_admins/$normalizedEmail")
-                    false
-                }
-            }
+            val isRegistryAdmin = checkRegistryAdmin(uid, normalizedEmail, forceServer = false)
 
             val stillSameUser = runCatching {
                 val cur = FirebaseAuth.getInstance().currentUser
                 cur != null && cur.uid == uid && cur.isEmailVerified
             }.getOrDefault(false)
             if (!stillSameUser) return@launch
-            _googleAdminState.value = _googleAdminState.value.copy(
-                isAdmin = isRegistryAdmin,
-                isOwner = false,
-                isCheckingAdminRole = false
-            )
+
             if (isRegistryAdmin) {
+                _googleAdminState.value = GoogleAdminState(
+                    isSignedIn = true,
+                    uid = user.uid,
+                    email = user.email,
+                    displayName = user.displayName,
+                    photoUrl = user.photoUrl?.toString(),
+                    isEmailVerified = true,
+                    isAdmin = true,
+                    isOwner = false,
+                    isCheckingAdminRole = false
+                )
                 attachAdminModerationListeners()
             } else {
-                detachAdminModerationListeners()
-                _jelajahReports.value = emptyList()
-                _jelajahBannedUsers.value = emptyList()
+                signOutGoogleAdmin(context)
             }
+        }
+    }
+
+    suspend fun verifyGoogleAdminSignIn(rejectedMessage: String): Result<Unit> {
+        isVerifyingGoogleAdminSignIn = true
+        try {
+            val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+            if (currentUser == null) {
+                signOutGoogleAdmin(context)
+                return Result.failure(IllegalStateException(rejectedMessage))
+            }
+            try {
+                currentUser.reload().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Firebase user reload warning: ${e.message}")
+            }
+            val freshUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() ?: currentUser
+            val normalizedEmail = freshUser.email?.trim()?.lowercase().orEmpty()
+            if (!freshUser.isEmailVerified) {
+                signOutGoogleAdmin(context)
+                return Result.failure(IllegalAccessException(rejectedMessage))
+            }
+
+            val isOwnerAccount = normalizedEmail == JELAJAH_OWNER_ADMIN_EMAIL.lowercase()
+            if (isOwnerAccount) {
+                _googleAdminState.value = GoogleAdminState(
+                    isSignedIn = true,
+                    uid = freshUser.uid,
+                    email = freshUser.email,
+                    displayName = freshUser.displayName,
+                    photoUrl = freshUser.photoUrl?.toString(),
+                    isEmailVerified = true,
+                    isAdmin = true,
+                    isOwner = true,
+                    isCheckingAdminRole = false
+                )
+                attachAdminModerationListeners()
+                attachOwnerAdminRegistryListener()
+                return Result.success(Unit)
+            }
+
+            val isRegistryAdmin = withContext(Dispatchers.IO) {
+                checkRegistryAdmin(freshUser.uid, normalizedEmail, forceServer = true)
+            }
+            if (isRegistryAdmin) {
+                detachOwnerAdminRegistryListener()
+                _jelajahAdmins.value = emptyList()
+                _googleAdminState.value = GoogleAdminState(
+                    isSignedIn = true,
+                    uid = freshUser.uid,
+                    email = freshUser.email,
+                    displayName = freshUser.displayName,
+                    photoUrl = freshUser.photoUrl?.toString(),
+                    isEmailVerified = true,
+                    isAdmin = true,
+                    isOwner = false,
+                    isCheckingAdminRole = false
+                )
+                attachAdminModerationListeners()
+                return Result.success(Unit)
+            }
+
+            signOutGoogleAdmin(context)
+            return Result.failure(IllegalAccessException(rejectedMessage))
+        } finally {
+            isVerifyingGoogleAdminSignIn = false
         }
     }
 

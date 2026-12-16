@@ -413,8 +413,51 @@ fun MessageBubble(
                 }
             }
             Column {
+                val legacyQuoteMatch = remember(message.body) {
+                    if (message.replyToSender.isNullOrBlank() && message.replyToText.isNullOrBlank()) {
+                        Regex("""^@([^\s(]+)\s*\([^)]+\)\s*"([^"]*)"\s*\n*([\s\S]*)""").find(message.body)
+                    } else null
+                }
+                val effectiveReplySender = message.replyToSender?.takeIf { it.isNotBlank() }
+                    ?: legacyQuoteMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+                val effectiveReplyText = message.replyToText?.takeIf { it.isNotBlank() }
+                    ?: legacyQuoteMatch?.groupValues?.getOrNull(2)?.trim()?.takeIf { it.isNotBlank() }
+
+                val displayBody = remember(message.body, effectiveReplySender, effectiveReplyText) {
+                    var b = message.body
+                    if (legacyQuoteMatch != null) {
+                        val rem = legacyQuoteMatch.groupValues.getOrNull(3)?.trimStart('\r', '\n').orEmpty()
+                        if (rem.isNotBlank()) {
+                            b = rem
+                        }
+                    }
+                    if (!effectiveReplySender.isNullOrBlank() || !effectiveReplyText.isNullOrBlank()) {
+                        val legacy = Regex("""^@[^\s(]+\s*\([^)]+\)\s*"[^"]*"\s*\n*""").find(b)
+                        if (legacy != null) {
+                            val rem = b.removeRange(legacy.range).trimStart('\r', '\n')
+                            if (rem.isNotBlank()) b = rem
+                        }
+                        val quoteLines = Regex("""^(?:>\s*[^:\n]+:\s*[^\n]*\n*|>+[^\n]*\n*)+""").find(b)
+                        if (quoteLines != null) {
+                            val rem = b.removeRange(quoteLines.range).trimStart('\r', '\n')
+                            if (rem.isNotBlank()) b = rem
+                        }
+                        effectiveReplyText?.takeIf { it.isNotBlank() }?.let { q ->
+                            val inQuotes = "\"$q\""
+                            if (b.startsWith(inQuotes)) {
+                                val rem = b.removePrefix(inQuotes).trimStart('\r', '\n')
+                                if (rem.isNotBlank()) b = rem
+                            } else if (b.startsWith(q)) {
+                                val rem = b.removePrefix(q).trimStart('\r', '\n')
+                                if (rem.isNotBlank()) b = rem
+                            }
+                        }
+                    }
+                    b
+                }
+
                 // Render Quoted/Reply Preview Header if present
-                if (!message.replyToSender.isNullOrBlank() || !message.replyToText.isNullOrBlank()) {
+                if (!effectiveReplySender.isNullOrBlank() || !effectiveReplyText.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -437,12 +480,12 @@ fun MessageBubble(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = "${strings.replyingToAtPrefix} @${message.replyToSender ?: strings.userFallbackLabel}",
+                                    text = "${strings.replyingToAtPrefix} @${effectiveReplySender ?: strings.userFallbackLabel}",
                                     fontSize = (themePrefs.messageFontSizeSp - 3f).coerceAtLeast(10f).sp,
                                     fontWeight = FontWeight.Bold,
                                     color = effectiveAccentColor
                                 )
-                                val replyPreviewText = message.replyToText?.takeIf { it.isNotBlank() }?.let { rawReply ->
+                                val replyPreviewText = effectiveReplyText?.takeIf { it.isNotBlank() }?.let { rawReply ->
                                     if (OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(null, rawReply)) {
                                         appStringResource("omemo_decrypt_failed_placeholder")
                                     } else {
@@ -539,7 +582,7 @@ fun MessageBubble(
 
                                             if (showOriginal) {
                                                 FormattedMessageText(
-                                                    text = message.body,
+                                                    text = displayBody,
                                                     myNickname = myNickname,
                                                     textColor = textColor,
                                                     accentColor = effectiveAccentColor,
@@ -549,7 +592,7 @@ fun MessageBubble(
                                                 )
                                             } else {
                                                 FormattedMessageText(
-                                                    text = message.translatedBody ?: message.body,
+                                                    text = message.translatedBody ?: displayBody,
                                                     myNickname = myNickname,
                                                     textColor = textColor,
                                                     accentColor = effectiveAccentColor,
@@ -560,7 +603,7 @@ fun MessageBubble(
                                             }
                                         } else {
                                             FormattedMessageText(
-                                                text = message.body,
+                                                text = displayBody,
                                                 myNickname = myNickname,
                                                 textColor = textColor,
                                                 accentColor = effectiveAccentColor,
@@ -584,7 +627,7 @@ fun MessageBubble(
                         !ContactAttachmentHelper.isContactMessage(message.body)
                     ) {
                         InlineUrlImagePreviews(
-                            text = message.body,
+                            text = displayBody,
                             extraUrls = listOfNotNull(message.fileUrl),
                             mimeTypeHint = message.fileMimeType,
                             modifier = Modifier.padding(top = 4.dp)

@@ -141,6 +141,21 @@ object Xep0461ReplyHelper {
         }
 
         if (replyId.isNullOrBlank()) {
+            val legacyMatch = Regex("""^@([^\s(]+)\s*\([^)]+\)\s*"([^"]*)"\s*\n*([\s\S]*)""").find(rawBody)
+            if (legacyMatch != null) {
+                val qSender = legacyMatch.groupValues[1].trim()
+                val qText = legacyMatch.groupValues[2].trim()
+                val rem = legacyMatch.groupValues[3].trimStart('\r', '\n')
+                if (rem.isNotBlank()) {
+                    return ParsedReply(
+                        replyToMessageId = "legacy_quote",
+                        replyToTargetJid = null,
+                        replyToSender = qSender,
+                        replyToText = qText,
+                        cleanBody = rem
+                    )
+                }
+            }
             return ParsedReply(
                 replyToMessageId = null,
                 replyToTargetJid = null,
@@ -204,6 +219,51 @@ object Xep0461ReplyHelper {
                         }
                     }
                 }
+            }
+        } else if (rawBody.isNotEmpty()) {
+            val legacyMatch = Regex("""^@([^\s(]+)\s*\([^)]+\)\s*"([^"]*)"\s*\n*([\s\S]*)""").find(rawBody)
+            if (legacyMatch != null) {
+                quotedSender = legacyMatch.groupValues[1].trim().takeIf { it.isNotBlank() }
+                quotedText = legacyMatch.groupValues[2].trim().takeIf { it.isNotBlank() }
+                val rem = legacyMatch.groupValues[3].trimStart('\r', '\n')
+                if (rem.isNotBlank()) {
+                    cleanBody = rem
+                }
+            } else if (rawBody.trimStart().startsWith(">")) {
+                val quoteLinesRegex = Regex("""^(?:>\s*[^:\n]+:\s*[^\n]*\n*|>+[^\n]*\n*)+""")
+                val match = quoteLinesRegex.find(rawBody)
+                if (match != null) {
+                    val removed = match.value
+                    val rem = rawBody.removeRange(match.range).trimStart('\r', '\n')
+                    if (rem.isNotBlank()) {
+                        cleanBody = rem
+                        val firstLine = removed.lines().firstOrNull { it.trimStart().startsWith(">") }
+                            ?.removePrefix(">")?.trim().orEmpty()
+                        val colonIdx = firstLine.indexOf(':')
+                        if (colonIdx in 1..64) {
+                            quotedSender = firstLine.substring(0, colonIdx).trim().takeIf { it.isNotBlank() }
+                            quotedText = firstLine.substring(colonIdx + 1).trim().takeIf { it.isNotBlank() }
+                        } else {
+                            quotedText = firstLine.takeIf { it.isNotBlank() }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Secondary cleanup: strip any residual legacy quote or markdown quote prefix from cleanBody
+        val residualLegacy = Regex("""^@[^\s(]+\s*\([^)]+\)\s*"[^"]*"\s*\n*""").find(cleanBody)
+        if (residualLegacy != null) {
+            val rem = cleanBody.removeRange(residualLegacy.range).trimStart('\r', '\n')
+            if (rem.isNotBlank()) {
+                cleanBody = rem
+            }
+        }
+        val residualQuoteLines = Regex("""^(?:>\s*[^:\n]+:\s*[^\n]*\n*|>+[^\n]*\n*)+""").find(cleanBody)
+        if (residualQuoteLines != null) {
+            val rem = cleanBody.removeRange(residualQuoteLines.range).trimStart('\r', '\n')
+            if (rem.isNotBlank()) {
+                cleanBody = rem
             }
         }
 

@@ -224,6 +224,10 @@ interface AppStrings {
     val persistentLabel: String
     val componentPrefix: String
     val saveBtnShort: String
+    val nextPageBtn: String
+    val prevPageBtn: String
+    val pageNumberLabel: String
+    val searchBtnLabel: String
 
     // Account & Connection & Registration
     val accountAndServerConfigTitle: String
@@ -1087,21 +1091,22 @@ interface AppStrings {
 
     // InChat Account Settings (Admin & Moderation)
     val inchatAccountTitle: String get() = "Akun InChat"
-    val inchatAccountSubtitle: String get() = "Login Google Admin & status moderasi Jelajah"
-    val inchatAccountHeaderTitle: String get() = "Akun InChat (Admin & Moderasi)"
-    val inchatAccountHeaderDesc: String get() = "Login dengan akun Google Admin terverifikasi untuk mengaktifkan tombol moderasi postingan, komentar, laporan, dan blokir pengguna di tab Jelajah."
-    val inchatAccountGoogleSectionTitle: String get() = "Login Google untuk Admin Jelajah"
-    val inchatAccountNotSignedInDesc: String get() = "Belum terhubung ke akun Google. Masuk dengan akun Google Admin untuk membuka fitur moderasi Jelajah."
+    val inchatAccountSubtitle: String get() = "Fitur ini hanya untuk Admin InChat"
+    val inchatAccountHeaderTitle: String get() = "Akun InChat"
+    val inchatAccountHeaderDesc: String get() = "Fitur ini hanya untuk Admin InChat"
+    val inchatAccountGoogleSectionTitle: String get() = "Masuk Google"
+    val inchatAccountNotSignedInDesc: String get() = "Fitur ini hanya untuk Admin InChat"
     val inchatAccountErrNoActivity: String get() = "Activity tidak tersedia untuk Google Sign-In."
     val inchatAccountSignInSuccessToast: String get() = "Berhasil masuk dengan akun Google."
     val inchatAccountSigningIn: String get() = "Menghubungkan ke Google…"
-    val inchatAccountSignInBtn: String get() = "Masuk dengan Google (Admin)"
+    val inchatAccountSignInBtn: String get() = "Masuk dengan Google"
+    val inchatAccountSignInCancelled: String get() = "Login dibatalkan. Silakan coba lagi."
     val inchatAccountPhotoCd: String get() = "Foto Profil Google"
     val inchatAccountGoogleUserFallback: String get() = "Pengguna Google"
-    val inchatAccountVerifyingAdmin: String get() = "Memverifikasi peran Admin Jelajah…"
-    val inchatAccountAdminVerified: String get() = "Admin Jelajah Terverifikasi"
+    val inchatAccountVerifyingAdmin: String get() = "Memverifikasi peran Admin InChat…"
+    val inchatAccountAdminVerified: String get() = "Admin InChat Terverifikasi"
     val inchatAccountAdminStatsFormat: String get() = "Tombol moderasi di menu Jelajah sudah aktif. Laporan terbuka: %1\$d • Pengguna diblokir: %2\$d"
-    val inchatAccountNotAdminWarning: String get() = "Akun Google ini bukan Admin Jelajah. Hanya akun Admin terverifikasi yang dapat menggunakan tombol moderasi."
+    val inchatAccountNotAdminWarning: String get() = "Ditolak: Akun Google ini tidak terdaftar sebagai Admin InChat."
     val inchatAccountSignOutBtn: String get() = "Keluar dari Akun Google"
     val inchatAccountXmppIdentityTitle: String get() = "Identitas XMPP Aktif"
     val inchatAccountXmppJidFormat: String get() = "JID: %1\$s"

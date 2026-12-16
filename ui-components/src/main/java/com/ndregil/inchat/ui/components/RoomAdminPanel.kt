@@ -179,7 +179,8 @@ fun RoomAdminPanel(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 12.dp)
                 ) {
                     when (selectedTab) {
                         0 -> RoomConfigurationContent(
@@ -333,7 +334,7 @@ fun ParticipantsTab(
     if (occupants.isEmpty()) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -345,33 +346,34 @@ fun ParticipantsTab(
         }
     } else {
         LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             items(occupants) { occupant ->
-            val hasRealJid = hasValidRealOccupantJid(roomJid, occupant)
-            AdminOccupantItem(
-                occupant = occupant,
-                hasRealJid = hasRealJid,
-                isOwner = isOwner,
-                isAdmin = isAdmin,
-                isModerator = isModerator,
-                isOwnerOrAdmin = isOwnerOrAdmin,
-                onGrantModerator = { onGrantModerator(occupant.nickname) },
-                onRevokeModerator = { onRevokeModerator(occupant.nickname) },
-                onGrantMembership = { onGrantMembership(occupant.jid) },
-                onRevokeMembership = { onRevokeMembership(occupant.jid) },
-                onGrantAdmin = { onGrantAdmin(occupant.jid) },
-                onRevokeAdmin = { onRevokeAdmin(occupant.jid) },
-                onGrantOwnership = { onGrantOwnership(occupant.jid) },
-                onRevokeOwnership = { onRevokeOwnership(occupant.jid) },
-                onGrantVoice = { onGrantVoice(occupant.nickname) },
-                onRevokeVoice = { onRevokeVoice(occupant.nickname) },
-                onBanUser = { showReasonDialog = Pair(if (hasRealJid) occupant.jid else occupant.nickname, true) },
-                onKickUser = { showReasonDialog = Pair(occupant.nickname, false) }
-            )
+                val hasRealJid = hasValidRealOccupantJid(roomJid, occupant)
+                AdminOccupantItem(
+                    occupant = occupant,
+                    hasRealJid = hasRealJid,
+                    isOwner = isOwner,
+                    isAdmin = isAdmin,
+                    isModerator = isModerator,
+                    isOwnerOrAdmin = isOwnerOrAdmin,
+                    onGrantModerator = { onGrantModerator(occupant.nickname) },
+                    onRevokeModerator = { onRevokeModerator(occupant.nickname) },
+                    onGrantMembership = { onGrantMembership(occupant.jid) },
+                    onRevokeMembership = { onRevokeMembership(occupant.jid) },
+                    onGrantAdmin = { onGrantAdmin(occupant.jid) },
+                    onRevokeAdmin = { onRevokeAdmin(occupant.jid) },
+                    onGrantOwnership = { onGrantOwnership(occupant.jid) },
+                    onRevokeOwnership = { onRevokeOwnership(occupant.jid) },
+                    onGrantVoice = { onGrantVoice(occupant.nickname) },
+                    onRevokeVoice = { onRevokeVoice(occupant.nickname) },
+                    onBanUser = { showReasonDialog = Pair(if (hasRealJid) occupant.jid else occupant.nickname, true) },
+                    onKickUser = { showReasonDialog = Pair(occupant.nickname, false) }
+                )
+            }
         }
-    }
     }
 }
 
@@ -568,7 +570,10 @@ fun AffiliationsManagementTab(
                 Text(if (isOutcastMode) strings.banOutcastDialogTitle else strings.addManualRealJidTitle)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = if (isOutcastMode) strings.banOutcastDialogDesc else strings.addManualRealJidDesc,
                         fontSize = 13.sp
@@ -772,7 +777,7 @@ fun AffiliationsManagementTab(
         )
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxSize()) {
         if (!isOwnerOrAdmin) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -792,16 +797,44 @@ fun AffiliationsManagementTab(
 
         TabRow(selectedTabIndex = affiliationSubTab, containerColor = Color.Transparent) {
             Tab(selected = affiliationSubTab == 0, onClick = { affiliationSubTab = 0 }) {
-                Text("${strings.roleOwner} (${ownersList.size})", modifier = Modifier.padding(vertical = 8.dp), fontSize = 12.sp)
+                Text(
+                    text = "${strings.roleOwner} (${ownersList.size})",
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Tab(selected = affiliationSubTab == 1, onClick = { affiliationSubTab = 1 }) {
-                Text("${strings.roleAdmin} (${adminsList.size})", modifier = Modifier.padding(vertical = 8.dp), fontSize = 12.sp)
+                Text(
+                    text = "${strings.roleAdmin} (${adminsList.size})",
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Tab(selected = affiliationSubTab == 2, onClick = { affiliationSubTab = 2 }) {
-                Text("${strings.roleMember} (${membersList.size})", modifier = Modifier.padding(vertical = 8.dp), fontSize = 12.sp)
+                Text(
+                    text = "${strings.roleMember} (${membersList.size})",
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Tab(selected = affiliationSubTab == 3, onClick = { affiliationSubTab = 3 }) {
-                Text("Outcast (${outcastsList.size})", modifier = Modifier.padding(vertical = 8.dp), fontSize = 12.sp)
+                Text(
+                    text = "Outcast (${outcastsList.size})",
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -855,17 +888,31 @@ fun AffiliationsManagementTab(
         Spacer(modifier = Modifier.height(8.dp))
 
         if (isLoading) {
-            Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
             }
         } else if (currentList.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text("${strings.noAffiliationListYetPrefix} $tabTitle", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(currentList) { item ->
                     AffiliateListItem(

@@ -1718,11 +1718,7 @@ class XmppConnectionManager(
                     Log.d(TAG, "[$targetBareJid] Ignoring PingFailedListener callback from stale/unauthenticated connection.")
                     return@PingFailedListener
                 }
-                val inForeground = com.ndregil.inchat.data.network.fcm.FcmPushManager.isAppInForeground
-                if (!inForeground) {
-                    Log.w(TAG, "[$targetBareJid] Ping failed while app is in background; ignoring aggressive socket close to prevent false background disconnect.")
-                    return@PingFailedListener
-                }
+
                 val activityElapsedMs = getLastActivityElapsedMs()
                 if (activityElapsedMs < 90_000L) {
                     Log.d(
@@ -1740,7 +1736,7 @@ class XmppConnectionManager(
                     try {
                         delay(1_500L)
                         if (tcpConnection !== connection || !connection.isAuthenticated) return@launch
-                        if (!com.ndregil.inchat.data.network.fcm.FcmPushManager.isAppInForeground) return@launch
+
                         val elapsedBeforeConfirm = getLastActivityElapsedMs()
                         if (elapsedBeforeConfirm < 90_000L) {
                             Log.d(TAG, "[$targetBareJid] Aborting ping failure teardown: recent stanza activity (${elapsedBeforeConfirm}ms ago).")
