@@ -1438,7 +1438,10 @@ fun AddContactDialog(
                             fontWeight = FontWeight.SemiBold
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(availableAccounts, key = { it.jid.lowercase() }) { acc ->
+                            items(
+                                items = availableAccounts.distinctBy { it.jid.trim().lowercase() },
+                                key = { it.jid.trim().lowercase() }
+                            ) { acc ->
                                 FilterChip(
                                     selected = acc.jid.equals(chosenAccountJid, ignoreCase = true),
                                     onClick = { chosenAccountJid = acc.jid },
@@ -1917,7 +1920,7 @@ fun UserPresenceControlCard(
                         )
                     }
                     items(
-                        items = savedAccounts,
+                        items = savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() },
                         key = { it.jid.trim().substringBefore("/").lowercase() }
                     ) { acc ->
                         val cleanJid = acc.jid.trim().substringBefore("/").lowercase()

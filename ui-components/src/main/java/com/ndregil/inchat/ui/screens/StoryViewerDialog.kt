@@ -471,7 +471,7 @@ fun StoryViewerDialog(
                                             .height(260.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        items(currentStory.viewers, key = { it.viewerJid }) { viewer ->
+                                        items(currentStory.viewers.distinctBy { it.viewerJid }, key = { it.viewerJid }) { viewer ->
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 verticalAlignment = Alignment.CenterVertically

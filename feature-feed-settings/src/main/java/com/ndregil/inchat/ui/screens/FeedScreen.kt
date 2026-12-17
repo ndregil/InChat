@@ -745,7 +745,15 @@ fun FeedScreen(
                 val headerCount = (if (hasQuickComposer) 1 else 0) +
                     (if (hasStoriesTray) 1 else 0) +
                     (if (hasExploreStatusBanner) 1 else 0)
-                feedListState.animateScrollToItem(headerCount + postIndex)
+                val targetIndex = (headerCount + postIndex).coerceAtLeast(0)
+                try {
+                    feedListState.animateScrollToItem(targetIndex)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    val safeIdx = targetIndex.coerceAtMost((feedListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                    runCatching { feedListState.scrollToItem(safeIdx) }
+                }
                 pendingScrollPostId = null
             }
         }
@@ -956,7 +964,7 @@ fun FeedScreen(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                 )
                             }
-                            items(xep0055State.results, key = { "xep0055_${it.jid}" }) { user ->
+                            items(xep0055State.results.distinctBy { it.jid }, key = { "xep0055_${it.jid}" }) { user ->
                                 val cleanUserJid = user.jid.trim().substringBefore("/").lowercase()
                                 val matchedContact = rosterContacts.find {
                                     it.jid.trim().substringBefore("/").equals(cleanUserJid, ignoreCase = true)
@@ -1147,7 +1155,7 @@ fun FeedScreen(
                         }
                     }
                 } else {
-                    items(displayedPosts, key = { "${it.source.name}_${it.id}" }) { post ->
+                    items(displayedPosts.distinctBy { "${it.source.name}_${it.id}" }, key = { "${it.source.name}_${it.id}" }) { post ->
                         val authorClean = post.authorJid.trim().substringBefore("/").lowercase()
                         val isJelajahPost = post.source == FeedSource.PUBSUB
                         val storyRef = post.storyRef
@@ -2006,7 +2014,7 @@ private fun FeedStoriesTray(
                     }
                 }
 
-                items(contactGroups, key = { it.jid }) { group ->
+                items(contactGroups.distinctBy { it.jid }, key = { it.jid }) { group ->
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -2706,7 +2714,7 @@ private fun FeedAccountSelectorRow(
             )
         }
         items(
-            items = savedAccounts,
+            items = savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() },
             key = { it.jid.trim().substringBefore("/").lowercase() }
         ) { acc ->
             val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
@@ -2783,14 +2791,15 @@ private fun FeedCommentsFullScreenView(
     val commentFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    val commentIds = remember(post.comments) { post.comments.map { it.id }.toSet() }
-    val rootComments = remember(post.comments, commentIds) {
-        post.comments
+    val uniqueComments = remember(post.comments) { post.comments.distinctBy { it.id } }
+    val commentIds = remember(uniqueComments) { uniqueComments.map { it.id }.toSet() }
+    val rootComments = remember(uniqueComments, commentIds) {
+        uniqueComments
             .filter { it.parentCommentId.isNullOrBlank() || !commentIds.contains(it.parentCommentId) }
             .sortedBy { it.timestamp }
     }
-    val repliesByRoot = remember(post.comments, commentIds) {
-        post.comments
+    val repliesByRoot = remember(uniqueComments, commentIds) {
+        uniqueComments
             .filter { !it.parentCommentId.isNullOrBlank() && commentIds.contains(it.parentCommentId) }
             .sortedBy { it.timestamp }
             .groupBy { it.parentCommentId!! }
@@ -2814,25 +2823,46 @@ private fun FeedCommentsFullScreenView(
         }
     }
 
-    LaunchedEffect(post.id, targetCommentId, post.comments.size) {
-        if (post.comments.isNotEmpty() && replyingToComment == null) {
+    LaunchedEffect(post.id, targetCommentId, uniqueComments.size) {
+        if (uniqueComments.isNotEmpty() && replyingToComment == null) {
             val targetedIdx = targetCommentId?.takeIf { it.isNotBlank() }?.let { commentItemIndexMap[it] }
             if (targetedIdx != null) {
-                listState.animateScrollToItem(targetedIdx)
+                try {
+                    listState.animateScrollToItem(targetedIdx)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    val safeIdx = targetedIdx.coerceAtMost((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                    runCatching { listState.scrollToItem(safeIdx) }
+                }
             } else {
                 val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                 if (lastIdx > 0) {
-                    listState.animateScrollToItem(lastIdx)
+                    try {
+                        listState.animateScrollToItem(lastIdx)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        val fallbackIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        runCatching { listState.scrollToItem(fallbackIdx) }
+                    }
                 }
             }
         }
     }
 
     LaunchedEffect(isImeVisible) {
-        if (isImeVisible && post.comments.isNotEmpty() && replyingToComment == null) {
+        if (isImeVisible && uniqueComments.isNotEmpty() && replyingToComment == null) {
             val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
             if (lastIdx > 0) {
-                listState.animateScrollToItem(lastIdx)
+                try {
+                    listState.animateScrollToItem(lastIdx)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    val fallbackIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                    runCatching { listState.scrollToItem(fallbackIdx) }
+                }
             }
         }
     }
@@ -3823,7 +3853,7 @@ private fun TemukanSearchCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(searchState.discoveredServices, key = { "svc_$it" }) { service ->
+                    items(searchState.discoveredServices.distinct(), key = { "svc_$it" }) { service ->
                         val isSelected = service.equals(searchState.activeService, ignoreCase = true)
                         FilterChip(
                             selected = isSelected,

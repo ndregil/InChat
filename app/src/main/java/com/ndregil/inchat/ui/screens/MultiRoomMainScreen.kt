@@ -4303,10 +4303,6 @@ fun MultiRoomMainScreen(
             trustAction.devices.any { it.fingerprint != null }
         }
 
-        LaunchedEffect(trustAction.failedMessageId) {
-            cancelFocusRequester.requestFocus()
-        }
-
         AlertDialog(
             onDismissRequest = { viewModel.dismissOmemoTrustPrompt() },
             icon = {
@@ -4397,6 +4393,10 @@ fun MultiRoomMainScreen(
                 }
             },
             confirmButton = {
+                LaunchedEffect(trustAction.failedMessageId) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    runCatching { cancelFocusRequester.requestFocus() }
+                }
                 Button(
                     onClick = { viewModel.dismissOmemoTrustPrompt() },
                     modifier = Modifier
@@ -4942,9 +4942,9 @@ fun ChatInputBar(
     LaunchedEffect(pendingTapFocus) {
         if (pendingTapFocus) {
             allowInputFocus = true
-            kotlinx.coroutines.yield()
-            focusRequester.requestFocus()
-            keyboardController?.show()
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
+            runCatching { keyboardController?.show() }
             pendingTapFocus = false
         }
     }
@@ -6175,12 +6175,17 @@ private fun ChatAutoScrollEffect(
         if (!hasPerformedInitialScroll) {
             androidx.compose.runtime.withFrameNanos { }
             try {
-                listState.scrollToItem(bottomAnchorIndex)
+                val safeInitialIdx = bottomAnchorIndex.coerceAtMost(
+                    (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                )
+                listState.scrollToItem(safeInitialIdx)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
                 val safeIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                if (safeIdx > 0) listState.scrollToItem(safeIdx)
+                runCatching {
+                    if (safeIdx > 0) listState.scrollToItem(safeIdx)
+                }
             }
             previousLastMsgId = lastMsgId
             hasPerformedInitialScroll = true
@@ -6194,12 +6199,16 @@ private fun ChatAutoScrollEffect(
             previousLastMsgId = lastMsgId
             if (shouldAutoScroll) {
                 androidx.compose.runtime.withFrameNanos { }
+                val targetIdx = bottomAnchorIndex.coerceAtMost(
+                    (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                )
                 try {
-                    listState.animateScrollToItem(bottomAnchorIndex)
+                    listState.animateScrollToItem(targetIdx)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    listState.scrollToItem(bottomAnchorIndex)
+                    val fallbackIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                    runCatching { listState.scrollToItem(fallbackIdx) }
                 }
                 wasPinnedToBottom = true
             }
@@ -6216,7 +6225,10 @@ private fun ChatAutoScrollEffect(
         if (hasPerformedInitialScroll && messages.isNotEmpty() && wasPinnedToBottom && !listState.isScrollInProgress) {
             if (listState.canScrollForward) {
                 try {
-                    listState.scrollToItem(bottomAnchorIndex)
+                    val safeIdx = bottomAnchorIndex.coerceAtMost(
+                        (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                    )
+                    listState.scrollToItem(safeIdx)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {}
@@ -6310,7 +6322,13 @@ fun ScrollNavigationButtons(
                             isManualScrollSession = false
                             showScrollButtons = false
                             coroutineScope.launch {
-                                listState.animateScrollToItem(0)
+                                try {
+                                    listState.animateScrollToItem(0)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    runCatching { listState.scrollToItem(0) }
+                                }
                             }
                         },
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
@@ -6340,7 +6358,14 @@ fun ScrollNavigationButtons(
                             showScrollButtons = false
                             coroutineScope.launch {
                                 val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                listState.animateScrollToItem(lastIndex)
+                                try {
+                                    listState.animateScrollToItem(lastIndex)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    val fallbackIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    runCatching { listState.scrollToItem(fallbackIdx) }
+                                }
                             }
                         },
                         containerColor = MaterialTheme.colorScheme.primaryContainer,

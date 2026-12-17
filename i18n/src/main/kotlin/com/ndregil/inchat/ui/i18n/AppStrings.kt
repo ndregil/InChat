@@ -1219,6 +1219,23 @@ interface AppStrings {
     val postAuthorAccountLabel: String get() = "Author account:"
     val sendFromNicknameFormat: String get() = "Send from %1\$s"
     val alreadyJoinedBadge: String get() = "Joined"
+
+    // Encryption & OMEMO Settings
+    val settingsSecurityTitle: String get() = "Encryption & Security (OMEMO)"
+    val settingsSecuritySubtitle: String get() = "OMEMO (XEP-0384) encryption, device fingerprints, verification & OpenPGP"
+    val omemoE2eeTitle: String get() = "OMEMO End-to-End Encryption"
+    val omemoE2eeDesc: String get() = "XEP-0384: Modern encryption protocol based on Signal Double Ratchet for 1-on-1 direct chats."
+    val omemoIdentityCardTitle: String get() = "Your Device Identity & Fingerprint"
+    val omemoDeviceIdFormat: String get() = "Device ID: %1\$s"
+    val omemoActiveReadyLabel: String get() = "Active & Ready"
+    val omemoFingerprintLabel: String get() = "Key Fingerprint:"
+    val omemoFingerprintActiveSession: String get() = "Fingerprint active in current session"
+    val omemoFingerprintCopiedToast: String get() = "OMEMO fingerprint copied to clipboard."
+    val omemoCopyFingerprintBtn: String get() = "Copy Key Fingerprint"
+    val omemoBtbvTitle: String get() = "Automatically Trust New Devices (BTBV)"
+    val omemoBtbvDesc: String get() = "Blind Trust Before Verification: Automatically trusts new device keys from contacts so messaging is not interrupted."
+    val omemoCompatibilityTitle: String get() = "OMEMO & OpenPGP Compatibility"
+    val omemoCompatibilityDesc: String get() = "• OMEMO (XEP-0384): Uses the Signal Protocol algorithm with Perfect Forward Secrecy (PFS), compatible with XMPP clients such as Conversations, Dino, Gajim, Monocles, and Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): OpenPGP encrypted messages from desktop clients are also automatically detected in chat history.\n• How to Use: In a direct (1-on-1) chat, tap the Lock icon in the top bar or next to the input field to enable/disable encryption."
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

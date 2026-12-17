@@ -221,7 +221,7 @@ fun JelajahModerationPanelDialog(
                             }
                         }
                     } else {
-                        items(reports, key = { it.id }) { report ->
+                        items(reports.distinctBy { it.id }, key = { it.id }) { report ->
                             val isAlreadyBanned = bannedSet.contains(report.postAuthorJid.lowercase())
                             val statusColor = when (report.status) {
                                 "OPEN" -> DndRed
@@ -451,7 +451,7 @@ fun JelajahModerationPanelDialog(
                             }
                         }
                     } else {
-                        items(bannedUsers, key = { it.jid }) { banned ->
+                        items(bannedUsers.distinctBy { it.jid }, key = { it.jid }) { banned ->
                             Card(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

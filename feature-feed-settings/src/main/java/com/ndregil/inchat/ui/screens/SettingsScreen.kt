@@ -116,7 +116,7 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
             FONT -> s.settingsFontTitle
             CONNECTION -> s.settingsConnectionTitle
             NOTIFICATION -> s.settingsNotificationTitle
-            SECURITY -> "Enkripsi & Keamanan (OMEMO)"
+            SECURITY -> s.settingsSecurityTitle
             BLOCKED_CONTACTS -> s.blockedContacts
             UPDATE -> s.settingsUpdateTitle
             MISC -> s.settingsMiscTitle
@@ -136,7 +136,7 @@ enum class SubSettingCategory(val title: String, val subtitle: String, val icon:
             FONT -> s.settingsFontSubtitle
             CONNECTION -> s.settingsConnectionSubtitle
             NOTIFICATION -> s.settingsNotificationSubtitle
-            SECURITY -> "Enkripsi OMEMO (XEP-0384), sidik jari perangkat, verifikasi & OpenPGP"
+            SECURITY -> s.settingsSecuritySubtitle
             BLOCKED_CONTACTS -> s.blockedContactsSubtitle
             UPDATE -> s.settingsUpdateSubtitle
             MISC -> s.settingsMiscSubtitle
@@ -838,6 +838,7 @@ fun SecurityEncryptionSubSettings(
     ownOmemoDeviceId: Int? = null,
     onToggleAutoTrustOmemo: (Boolean) -> Unit = {}
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
     val ownFingerprint = ownOmemoFingerprint
     val ownDeviceId = ownOmemoDeviceId
@@ -869,14 +870,14 @@ fun SecurityEncryptionSubSettings(
                     Spacer(modifier = Modifier.width(16.dp))
                     Column {
                         Text(
-                            text = "Enkripsi End-to-End OMEMO",
+                            text = strings.omemoE2eeTitle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "XEP-0384: Protokol enkripsi mutakhir berbasis Signal Double Ratchet untuk obrolan langsung 1-on-1.",
+                            text = strings.omemoE2eeDesc,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -895,24 +896,27 @@ fun SecurityEncryptionSubSettings(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Identitas Perangkat & Sidik Jari Anda",
+                        text = strings.omemoIdentityCardTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "ID Perangkat (Device ID): ${ownDeviceId ?: "Aktif & Siap"}",
+                        text = java.lang.String.format(
+                            strings.omemoDeviceIdFormat,
+                            ownDeviceId?.toString() ?: strings.omemoActiveReadyLabel
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Sidik Jari Kunci (Fingerprint):",
+                        text = strings.omemoFingerprintLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    val fpText = ownFingerprint?.chunked(8)?.joinToString(" ") ?: "Sidik jari terpasang di sesi aktif"
+                    val fpText = ownFingerprint?.chunked(8)?.joinToString(" ") ?: strings.omemoFingerprintActiveSession
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                         shape = RoundedCornerShape(8.dp),
@@ -933,14 +937,14 @@ fun SecurityEncryptionSubSettings(
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                 val clip = android.content.ClipData.newPlainText("OMEMO Fingerprint", ownFingerprint)
                                 clipboard.setPrimaryClip(clip)
-                                Toast.makeText(context, "Sidik jari OMEMO disalin ke papan klip.", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, strings.omemoFingerprintCopiedToast, Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Salin Sidik Jari Kunci")
+                            Text(strings.omemoCopyFingerprintBtn)
                         }
                     }
                 }
@@ -963,13 +967,13 @@ fun SecurityEncryptionSubSettings(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Otomatis Percayai Perangkat Baru (BTBV)",
+                            text = strings.omemoBtbvTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Blind Trust Before Verification: Secara otomatis mempercayai kunci perangkat baru dari lawan bicara agar tidak terputus saat berkirim pesan.",
+                            text = strings.omemoBtbvDesc,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1001,14 +1005,14 @@ fun SecurityEncryptionSubSettings(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Kompatibilitas OMEMO & OpenPGP",
+                            text = strings.omemoCompatibilityTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "• OMEMO (XEP-0384): Menggunakan algoritma Signal Protocol dengan Perfect Forward Secrecy (PFS), kompatibel dengan klien XMPP seperti Conversations, Dino, Gajim, Monocles, dan Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): Pesan terenkripsi OpenPGP dari klien desktop juga dideteksi otomatis pada riwayat obrolan.\n• Cara Pakai: Pada obrolan langsung (1-on-1), sentuh ikon Gembok di bar atas atau di samping kolom input untuk mengaktifkan/menonaktifkan enkripsi.",
+                        text = strings.omemoCompatibilityDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 18.sp
@@ -1135,8 +1139,6 @@ fun AccountSubSettings(
     getAccountAvatar: (String) -> ByteArray? = { null }
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
         val key = currentAccount.jid.trim().substringBefore("/").lowercase()
         if (key.isNotBlank()) accountConnectionStatuses[key] ?: connectionStatus else connectionStatus
@@ -1149,8 +1151,6 @@ fun AccountSubSettings(
             st == ConnectionStatus.CONNECTED
         }
     }
-    var showSignOutDialog by remember { mutableStateOf(false) }
-    var showExitDialog by remember { mutableStateOf(false) }
     var accountToRemove by remember { mutableStateOf<XmppAccount?>(null) }
     var backupPassphrase by remember { mutableStateOf("") }
     var backupValidationError by remember { mutableStateOf<String?>(null) }
@@ -1535,47 +1535,6 @@ fun AccountSubSettings(
                 }
             }
         }
-
-        // Dedicated Sign Out & Exit Section
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(strings.sessionActionsHeader, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showSignOutDialog = true },
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AwayAmber)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.logout, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-
-                        Button(
-                            onClick = { showExitDialog = true },
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = DndRed)
-                        ) {
-                            Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.exitAppTitle, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     if (accountToRemove != null) {
@@ -1610,31 +1569,6 @@ fun AccountSubSettings(
                     Text(strings.cancel)
                 }
             }
-        )
-    }
-
-    if (showSignOutDialog) {
-        SignOutConfirmDialog(
-            message = "${currentAccount.jid.ifBlank { strings.noActiveAccount }}\n\n${strings.signOutConfirmDesc}",
-            onConfirm = {
-                showSignOutDialog = false
-                onSignOut()
-                onSwitchToAccountTab()
-            },
-            onDismiss = { showSignOutDialog = false }
-        )
-    }
-
-    if (showExitDialog) {
-        ExitAppConfirmDialog(
-            message = strings.exitAppConfirmDesc,
-            onConfirm = {
-                showExitDialog = false
-                onExitApp()
-                activity?.finishAffinity()
-                kotlin.system.exitProcess(0)
-            },
-            onDismiss = { showExitDialog = false }
         )
     }
 }
