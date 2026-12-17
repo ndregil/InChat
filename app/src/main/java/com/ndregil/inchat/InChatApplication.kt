@@ -26,9 +26,11 @@ class InChatApplication : Application(), DefaultLifecycleObserver {
         AppBuildInfo.isDebug = BuildConfig.DEBUG
         AppBuildInfo.versionName = BuildConfig.VERSION_NAME
         AppBuildInfo.launchActivityClass = MainActivity::class.java
-        DebugCrashReporter.install(this)
-        ClientRegistryManager.init(this)
-        FcmPushManager.ensureInitialized(this)
+        runCatching { DebugCrashReporter.install(this) }
+        runCatching { ClientRegistryManager.init(this) }
+            .onFailure { Log.w(TAG, "ClientRegistryManager init failed: ${it.message}") }
+        runCatching { FcmPushManager.ensureInitialized(this) }
+            .onFailure { Log.w(TAG, "FcmPushManager init failed: ${it.message}") }
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         cleanupLegacyFeedAndExploreArtifacts()
     }
@@ -55,8 +57,8 @@ class InChatApplication : Application(), DefaultLifecycleObserver {
 
     override fun onStart(owner: LifecycleOwner) {
         FcmPushManager.isAppInForeground = true
-        FcmPushManager.setUserClosedApp(this, false)
-        XmppForegroundService.startService(this)
+        runCatching { FcmPushManager.setUserClosedApp(this, false) }
+        XmppForegroundService.startServiceIfAccountsEnabled(this, cleanupScope)
         XmppKeepAliveWorker.enqueue(this)
         Log.d(TAG, "ProcessLifecycleOwner ON_START: app entered foreground")
     }

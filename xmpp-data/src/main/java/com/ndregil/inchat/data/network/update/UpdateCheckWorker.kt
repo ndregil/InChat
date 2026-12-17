@@ -39,23 +39,31 @@ class UpdateCheckWorker(
         const val EXTRA_OPEN_UPDATE_DIALOG = "open_update_dialog"
 
         fun scheduleDaily(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
+            try {
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
 
-            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(1, TimeUnit.DAYS)
-                .setConstraints(constraints)
-                .build()
+                val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(1, TimeUnit.DAYS)
+                    .setConstraints(constraints)
+                    .build()
 
-            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-                WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
-                request
-            )
+                WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                    WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    request
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to schedule daily update check: ${t.message}")
+            }
         }
 
         fun cancelDaily(context: Context) {
-            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            try {
+                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to cancel daily update check: ${t.message}")
+            }
         }
     }
 
@@ -112,22 +120,26 @@ class UpdateCheckWorker(
 
         try {
             NotificationManagerCompat.from(applicationContext).notify(NOTIFICATION_ID, notification)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Missing notification permission when notifying update", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Missing notification permission or error when notifying update: ${t.message}")
         }
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "App Updates",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifications when a new version of InChat is available"
+            try {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "App Updates",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifications when a new version of InChat is available"
+                }
+                val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.createNotificationChannel(channel)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to create update notification channel: ${t.message}")
             }
-            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
         }
     }
 }

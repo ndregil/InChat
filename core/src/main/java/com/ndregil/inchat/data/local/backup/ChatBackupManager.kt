@@ -162,7 +162,7 @@ class ChatBackupManager(
                         val restoredAccount = rawAccount.copy(
                             jid = normJid,
                             password = if (rawAccount.password.isEmpty() && !local?.password.isNullOrEmpty()) {
-                                local!!.password
+                                local?.password ?: rawAccount.password
                             } else {
                                 rawAccount.password
                             },

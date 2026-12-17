@@ -173,8 +173,8 @@ class XmppConnectionManager(
     init {
         try {
             SmackConfiguration.DEBUG = com.ndregil.inchat.core.AppBuildInfo.isDebug
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed setting SmackConfiguration.DEBUG: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed setting SmackConfiguration.DEBUG: ${t.message}")
         }
         configureSmackIdentityAndCaps()
     }
@@ -186,8 +186,8 @@ class XmppConnectionManager(
             )
             org.jivesoftware.smackx.caps.EntityCapsManager.setDefaultEntityNode("http://ndregil.inchat")
             VersionManager.setAutoAppendSmackVersion(false)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed setting Smack default identity/caps node: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed setting Smack default identity/caps node: ${t.message}")
         }
     }
 

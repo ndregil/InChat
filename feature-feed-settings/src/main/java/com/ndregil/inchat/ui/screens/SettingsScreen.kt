@@ -1537,8 +1537,7 @@ fun AccountSubSettings(
         }
     }
 
-    if (accountToRemove != null) {
-        val targetAcc = accountToRemove!!
+    accountToRemove?.let { targetAcc ->
         AlertDialog(
             onDismissRequest = { accountToRemove = null },
             icon = {

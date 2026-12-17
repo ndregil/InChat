@@ -391,10 +391,12 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
                 _isInitialized.value = serviceReady
                 Log.i(TAG, "OMEMO Signal service initialization complete (ready=$serviceReady).")
                 serviceReady
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
                 serviceReady = false
                 _isInitialized.value = false
-                Log.e(TAG, "Failed to initialize OMEMO Signal service: ${e.message}", e)
+                Log.e(TAG, "Failed to initialize OMEMO Signal service: ${t.message}", t)
                 false
             }
         }

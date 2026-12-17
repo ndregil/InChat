@@ -204,13 +204,13 @@ class XmppRepository(
     init {
         try {
             org.jivesoftware.smack.android.AndroidSmackInitializer.initialize(context)
-        } catch (e: Exception) {
-            Log.w("XmppRepository", "AndroidSmackInitializer note: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w("XmppRepository", "AndroidSmackInitializer note: ${t.message}")
         }
         try {
             org.jivesoftware.smack.util.dns.minidns.MiniDnsResolver.setup()
-        } catch (e: Exception) {
-            Log.w("XmppRepository", "MiniDnsResolver setup note: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w("XmppRepository", "MiniDnsResolver setup note: ${t.message}")
         }
     }
 
@@ -671,14 +671,22 @@ class XmppRepository(
 
     val roomConfigs: Flow<List<RoomConfigEntity>> = database.roomConfigDao().getAllRoomConfigs()
 
-    private val firestoreDb: FirebaseFirestore by lazy {
+    private val firestoreDbOrNull: FirebaseFirestore? by lazy {
         try {
             val dbId = AppRes.str(context, "firestore_database_id")
             if (dbId.isNotBlank()) FirebaseFirestore.getInstance(dbId) else FirebaseFirestore.getInstance()
-        } catch (_: Exception) {
-            FirebaseFirestore.getInstance()
+        } catch (t: Throwable) {
+            Log.w("XmppRepository", "Firestore unavailable during init: ${t.message}")
+            try {
+                FirebaseFirestore.getInstance()
+            } catch (fallbackErr: Throwable) {
+                Log.w("XmppRepository", "Default Firestore instance unavailable: ${fallbackErr.message}")
+                null
+            }
         }
     }
+
+    private fun getFirestoreOrNull(): FirebaseFirestore? = firestoreDbOrNull
 
     private val _firestoreJelajahPosts = MutableStateFlow<List<com.ndregil.inchat.ui.model.FeedPost>>(emptyList())
     val firestoreJelajahPosts: StateFlow<List<com.ndregil.inchat.ui.model.FeedPost>> = _firestoreJelajahPosts.asStateFlow()
@@ -8381,8 +8389,8 @@ class XmppRepository(
             val auth = FirebaseAuth.getInstance()
             auth.addAuthStateListener(firebaseAuthListener)
             updateGoogleAdminState(auth.currentUser)
-        } catch (e: Exception) {
-            Log.w("XmppRepository", "Failed to initialize Google Admin auth listener: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w("XmppRepository", "Failed to initialize Google Admin auth listener: ${t.message}")
         }
     }
 
@@ -8394,11 +8402,12 @@ class XmppRepository(
                 .collect { cleanJid ->
                     currentUserBanListener?.remove()
                     currentUserBanListener = null
-                    if (cleanJid.length < 3 || !cleanJid.matches(VALID_JID_DOC_REGEX)) {
+                    val db = getFirestoreOrNull()
+                    if (db == null || cleanJid.length < 3 || !cleanJid.matches(VALID_JID_DOC_REGEX)) {
                         _currentUserJelajahBan.value = null
                     } else {
                         try {
-                            currentUserBanListener = firestoreDb.collection("jelajah_banned")
+                            currentUserBanListener = db.collection("jelajah_banned")
                                 .document(cleanJid)
                                 .addSnapshotListener { doc, error ->
                                     if (error != null) {
@@ -8421,8 +8430,8 @@ class XmppRepository(
                                         _currentUserJelajahBan.value = null
                                     }
                                 }
-                        } catch (e: Exception) {
-                            Log.w("XmppRepository", "Failed to observe ban status for $cleanJid: ${e.message}")
+                        } catch (t: Throwable) {
+                            Log.w("XmppRepository", "Failed to observe ban status for $cleanJid: ${t.message}")
                         }
                     }
                 }
@@ -8434,10 +8443,11 @@ class XmppRepository(
         normalizedEmail: String,
         forceServer: Boolean
     ): Boolean {
+        val db = getFirestoreOrNull() ?: return false
         val source = if (forceServer) Source.SERVER else Source.DEFAULT
         var isRegistryAdmin = try {
             if (uid.matches(VALID_JID_DOC_REGEX)) {
-                firestoreDb.collection("jelajah_admins").document(uid).get(source).await().exists()
+                db.collection("jelajah_admins").document(uid).get(source).await().exists()
             } else {
                 false
             }
@@ -8450,7 +8460,7 @@ class XmppRepository(
 
         if (!isRegistryAdmin && normalizedEmail.isNotBlank() && normalizedEmail.matches(VALID_JID_DOC_REGEX)) {
             isRegistryAdmin = try {
-                firestoreDb.collection("jelajah_admins").document(normalizedEmail).get(source).await().exists()
+                db.collection("jelajah_admins").document(normalizedEmail).get(source).await().exists()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -8633,9 +8643,10 @@ class XmppRepository(
 
     private fun attachAdminModerationListeners() {
         if (!_googleAdminState.value.isAdmin) return
+        val db = getFirestoreOrNull() ?: return
         if (jelajahReportsListener == null) {
             try {
-                jelajahReportsListener = firestoreDb.collection("jelajah_reports")
+                jelajahReportsListener = db.collection("jelajah_reports")
                     .orderBy("createdAt", Query.Direction.DESCENDING)
                     .limit(100)
                     .addSnapshotListener { snapshot, error ->
@@ -8667,14 +8678,14 @@ class XmppRepository(
                             }
                         }
                     }
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Failed to attach jelajah_reports listener: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w("XmppRepository", "Failed to attach jelajah_reports listener: ${t.message}")
             }
         }
 
         if (jelajahBannedListListener == null) {
             try {
-                jelajahBannedListListener = firestoreDb.collection("jelajah_banned")
+                jelajahBannedListListener = db.collection("jelajah_banned")
                     .orderBy("bannedAt", Query.Direction.DESCENDING)
                     .limit(200)
                     .addSnapshotListener { snapshot, error ->
@@ -8700,8 +8711,8 @@ class XmppRepository(
                             }
                         }
                     }
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Failed to attach jelajah_banned listener: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w("XmppRepository", "Failed to attach jelajah_banned listener: ${t.message}")
             }
         }
     }
@@ -8715,9 +8726,10 @@ class XmppRepository(
 
     private fun attachOwnerAdminRegistryListener() {
         if (!_googleAdminState.value.isOwner) return
+        val db = getFirestoreOrNull() ?: return
         if (jelajahAdminsListener == null) {
             try {
-                jelajahAdminsListener = firestoreDb.collection("jelajah_admins")
+                jelajahAdminsListener = db.collection("jelajah_admins")
                     .orderBy("addedAt", Query.Direction.DESCENDING)
                     .limit(100)
                     .addSnapshotListener { snapshot, error ->
@@ -8748,8 +8760,8 @@ class XmppRepository(
                             }
                         }
                     }
-            } catch (e: Exception) {
-                Log.w("XmppRepository", "Failed to attach jelajah_admins listener: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w("XmppRepository", "Failed to attach jelajah_admins listener: ${t.message}")
             }
         }
     }
@@ -8764,8 +8776,9 @@ class XmppRepository(
     }
 
     private fun initFirestoreJelajahListener() {
+        val db = getFirestoreOrNull() ?: return
         try {
-            firestoreDb.collection("jelajah_posts")
+            db.collection("jelajah_posts")
                 .orderBy("timestamp", Query.Direction.DESCENDING)
                 .limit(100)
                 .addSnapshotListener { snapshot, error ->
@@ -8846,8 +8859,8 @@ class XmppRepository(
                         _firestoreJelajahPosts.value = posts
                     }
                 }
-        } catch (e: Exception) {
-            Log.w("XmppRepository", "Failed to initialize Firestore jelajah listener: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w("XmppRepository", "Failed to initialize Firestore jelajah listener: ${t.message}")
         }
     }
 
@@ -8944,7 +8957,9 @@ class XmppRepository(
                 postMap["authorUid"] = firebaseUid
             }
 
-            firestoreDb.collection("jelajah_posts").document(postId).set(postMap).await()
+            val db = getFirestoreOrNull()
+                ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
+            db.collection("jelajah_posts").document(postId).set(postMap).await()
             _exploreFeedStatus.value = null
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -8966,10 +8981,11 @@ class XmppRepository(
                 val activeBan = _jelajahBannedUsers.value.find { it.jid.equals(myJid, ignoreCase = true) }
                     ?: _currentUserJelajahBan.value?.takeIf { it.jid.isBlank() || it.jid.equals(myJid, ignoreCase = true) }
                 if (activeBan != null && !_googleAdminState.value.isAdmin) return@launch
+                val db = getFirestoreOrNull() ?: return@launch
                 try {
-                    val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
+                    val docRef = db.collection("jelajah_posts").document(post.id)
                     var targetAuthorBare = ""
-                    firestoreDb.runTransaction { transaction ->
+                    db.runTransaction { transaction ->
                         val snapshot = transaction.get(docRef)
                         targetAuthorBare = (snapshot.getString("authorJid") ?: "").trim().substringBefore("/").lowercase()
                         val likes = (snapshot.get("likes") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
@@ -9159,9 +9175,13 @@ class XmppRepository(
                         commentMime?.let { commentMap["fileMimeType"] = it }
                     }
 
-                    val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
+                    val db = getFirestoreOrNull() ?: run {
+                        _feedCommentError.value = "Layanan cloud Jelajah tidak tersedia."
+                        return@launch
+                    }
+                    val docRef = db.collection("jelajah_posts").document(post.id)
                     var targetAuthorBare = ""
-                    firestoreDb.runTransaction { transaction ->
+                    db.runTransaction { transaction ->
                         val snapshot = transaction.get(docRef)
                         targetAuthorBare = (snapshot.getString("authorJid") ?: "").trim().substringBefore("/").lowercase()
                         val comments = (snapshot.get("comments") as? List<*>)
@@ -9445,9 +9465,10 @@ class XmppRepository(
                 val activeBan = _jelajahBannedUsers.value.find { it.jid.equals(myJid, ignoreCase = true) }
                     ?: _currentUserJelajahBan.value?.takeIf { it.jid.isBlank() || it.jid.equals(myJid, ignoreCase = true) }
                 if (activeBan != null && !_googleAdminState.value.isAdmin) return@launch
+                val db = getFirestoreOrNull() ?: return@launch
                 try {
-                    val docRef = firestoreDb.collection("jelajah_posts").document(post.id)
-                    firestoreDb.runTransaction { transaction ->
+                    val docRef = db.collection("jelajah_posts").document(post.id)
+                    db.runTransaction { transaction ->
                         val snapshot = transaction.get(docRef)
                         val comments = (snapshot.get("comments") as? List<*>)
                             ?.mapNotNull { it as? Map<*, *> } ?: emptyList()
@@ -9536,8 +9557,10 @@ class XmppRepository(
     }
 
     suspend fun deleteJelajahPost(postId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         try {
-            firestoreDb.collection("jelajah_posts").document(postId).delete().await()
+            db.collection("jelajah_posts").document(postId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -9547,9 +9570,11 @@ class XmppRepository(
     }
 
     suspend fun deleteJelajahComment(postId: String, commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         try {
-            val docRef = firestoreDb.collection("jelajah_posts").document(postId)
-            firestoreDb.runTransaction { transaction ->
+            val docRef = db.collection("jelajah_posts").document(postId)
+            db.runTransaction { transaction ->
                 val snapshot = transaction.get(docRef)
                 val comments = (snapshot.get("comments") as? List<*>)
                     ?.mapNotNull { it as? Map<*, *> } ?: emptyList()
@@ -9574,6 +9599,8 @@ class XmppRepository(
         if (!_googleAdminState.value.isAdmin) {
             return@withContext Result.failure(Exception("Hanya Admin Jelajah terverifikasi yang dapat memblokir pengguna."))
         }
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         try {
             val data = hashMapOf<String, Any?>(
                 "jid" to banId,
@@ -9582,7 +9609,7 @@ class XmppRepository(
                 "bannedByEmail" to currentUser.email,
                 "bannedAt" to FieldValue.serverTimestamp()
             )
-            firestoreDb.collection("jelajah_banned").document(banId).set(data).await()
+            db.collection("jelajah_banned").document(banId).set(data).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -9599,8 +9626,10 @@ class XmppRepository(
         if (!_googleAdminState.value.isAdmin) {
             return@withContext Result.failure(Exception("Hanya Admin Jelajah terverifikasi yang dapat membuka blokir."))
         }
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         try {
-            firestoreDb.collection("jelajah_banned").document(banId).delete().await()
+            db.collection("jelajah_banned").document(banId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -9622,6 +9651,8 @@ class XmppRepository(
         if (cleanReason.length < 3) {
             return@withContext Result.failure(Exception("Alasan laporan minimal 3 karakter."))
         }
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         val reportId = java.util.UUID.randomUUID().toString()
         try {
             val targetAuthorJid = normalizeBanJid(comment?.authorJid ?: post.authorJid).ifBlank { "unknown" }
@@ -9642,7 +9673,7 @@ class XmppRepository(
             if (comment != null && comment.id.isNotBlank()) {
                 reportMap["commentId"] = comment.id.take(128)
             }
-            firestoreDb.collection("jelajah_reports").document(reportId).set(reportMap).await()
+            db.collection("jelajah_reports").document(reportId).set(reportMap).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -9660,8 +9691,10 @@ class XmppRepository(
         if (statusUpper !in setOf("OPEN", "RESOLVED", "DISMISSED")) {
             return@withContext Result.failure(Exception("Status laporan tidak valid."))
         }
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         try {
-            firestoreDb.collection("jelajah_reports").document(reportId)
+            db.collection("jelajah_reports").document(reportId)
                 .update(
                     mapOf(
                         "status" to statusUpper,
@@ -9681,8 +9714,10 @@ class XmppRepository(
         if (!_googleAdminState.value.isAdmin) {
             return@withContext Result.failure(Exception("Hanya Admin Jelajah terverifikasi yang dapat menghapus laporan."))
         }
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         try {
-            firestoreDb.collection("jelajah_reports").document(reportId).delete().await()
+            db.collection("jelajah_reports").document(reportId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -9714,6 +9749,8 @@ class XmppRepository(
         val cleanDisplayName = rawDisplayName.trim()
             .ifBlank { cleanEmail.substringBefore("@").ifBlank { "Admin" } }
             .take(128)
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
 
         try {
             val data = hashMapOf<String, Any>(
@@ -9722,7 +9759,7 @@ class XmppRepository(
                 "addedByUid" to currentUser.uid,
                 "addedAt" to FieldValue.serverTimestamp()
             )
-            firestoreDb.collection("jelajah_admins").document(cleanEmail).set(data).await()
+            db.collection("jelajah_admins").document(cleanEmail).set(data).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -9748,8 +9785,10 @@ class XmppRepository(
         if (cleanDocId.equals(JELAJAH_OWNER_ADMIN_EMAIL, ignoreCase = true)) {
             return@withContext Result.failure(Exception("Akun Owner tidak dapat dihapus."))
         }
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Layanan cloud Jelajah tidak tersedia."))
         try {
-            firestoreDb.collection("jelajah_admins").document(cleanDocId).delete().await()
+            db.collection("jelajah_admins").document(cleanDocId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

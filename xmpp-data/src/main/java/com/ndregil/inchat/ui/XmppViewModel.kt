@@ -415,7 +415,9 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         val acct = pending.accountJid.ifBlank { resolveSelectedAccount(pending.targetJid) }
         viewModelScope.launch(Dispatchers.IO) {
             trustableDevices.forEach { item ->
-                trustOmemoIdentity(item.device, item.fingerprint!!, TrustState.trusted, acct)
+                item.fingerprint?.let { fp ->
+                    trustOmemoIdentity(item.device, fp, TrustState.trusted, acct)
+                }
             }
             if (skippedCount > 0) {
                 autoJoinToastStatus.value = AppRes.str(

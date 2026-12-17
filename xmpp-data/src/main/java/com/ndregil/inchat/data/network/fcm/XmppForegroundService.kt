@@ -73,19 +73,43 @@ class XmppForegroundService : Service() {
             val intent = Intent(appContext, XmppForegroundService::class.java)
             try {
                 ContextCompat.startForegroundService(appContext, intent)
-            } catch (e: Exception) {
-                Log.w(TAG, "Unable to start foreground service: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to start foreground service: ${t.message}")
+            }
+        }
+
+        fun startServiceIfAccountsEnabled(
+            context: Context,
+            externalScope: CoroutineScope? = null
+        ) {
+            val appContext = context.applicationContext
+            val runnerScope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            runnerScope.launch(Dispatchers.IO) {
+                try {
+                    val hasEnabled = XmppRepository.getInstance(appContext).hasAnyEnabledAccount()
+                    if (hasEnabled && !FcmPushManager.isUserClosedApp(appContext)) {
+                        startService(appContext)
+                    } else {
+                        Log.d(TAG, "Skipping XmppForegroundService start: no enabled accounts or user closed app")
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Unable to check enabled accounts before starting FGS: ${t.message}")
+                }
             }
         }
 
         fun stopService(context: Context) {
             val appContext = context.applicationContext
-            appContext.stopService(Intent(appContext, XmppForegroundService::class.java))
+            try {
+                appContext.stopService(Intent(appContext, XmppForegroundService::class.java))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to stop foreground service: ${t.message}")
+            }
         }
 
         fun scheduleAlarmStatic(context: Context) {
             try {
-                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
                 val intent = Intent(context, PeriodicPingReceiver::class.java).apply {
                     action = ACTION_PERIODIC_PING
                 }
@@ -105,14 +129,14 @@ class XmppForegroundService : Service() {
                 } else {
                     alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed scheduling periodic alarm: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed scheduling periodic alarm: ${t.message}")
             }
         }
 
         fun cancelAlarmStatic(context: Context) {
             try {
-                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
                 val intent = Intent(context, PeriodicPingReceiver::class.java).apply {
                     action = ACTION_PERIODIC_PING
                 }
@@ -123,8 +147,8 @@ class XmppForegroundService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 alarmManager.cancel(pendingIntent)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed cancelling periodic alarm: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed cancelling periodic alarm: ${t.message}")
             }
         }
     }
@@ -155,7 +179,8 @@ class XmppForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        if (!startForegroundCompat(createForegroundNotification(latestStatus))) {
+        if (!promoteToForegroundSafely()) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
@@ -169,16 +194,22 @@ class XmppForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand: Ensuring foreground state")
-        if (!startForegroundCompat(createForegroundNotification(latestStatus))) {
+        createNotificationChannel()
+        if (!promoteToForegroundSafely()) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
         }
         acquireTimedWakeLock()
         acquireWifiLock()
         scope.launch(Dispatchers.IO) {
-            val repo = XmppRepository.getInstance(applicationContext)
-            repo.connectionService.start()
-            repo.performReconnectCheckIfNeeded(ignoreCooldown = false, trigger = "foreground_service")
+            try {
+                val repo = XmppRepository.getInstance(applicationContext)
+                repo.connectionService.start()
+                repo.performReconnectCheckIfNeeded(ignoreCooldown = false, trigger = "foreground_service")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Error initializing connection from foreground service: ${t.message}")
+            }
         }
         return START_STICKY
     }
@@ -212,6 +243,25 @@ class XmppForegroundService : Service() {
         super.onDestroy()
     }
 
+    private fun promoteToForegroundSafely(): Boolean {
+        val primaryNotification = runCatching {
+            createForegroundNotification(latestStatus)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed building primary foreground notification: ${err.message}")
+        }.getOrNull()
+
+        if (primaryNotification != null && startForegroundCompat(primaryNotification)) {
+            return true
+        }
+        // Fallback minimal notification ensures startForeground() still executes before stopSelf(),
+        // preventing ForegroundServiceDidNotStartInTimeException on Android 8–15.
+        val fallbackNotification = runCatching { buildMinimalFallbackNotification() }.getOrNull()
+        if (fallbackNotification != null) {
+            startForegroundCompat(fallbackNotification)
+        }
+        return false
+    }
+
     private fun startForegroundCompat(notification: Notification): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -220,21 +270,12 @@ class XmppForegroundService : Service() {
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
             true
-        } catch (e: SecurityException) {
-            Log.w(TAG, "SecurityException starting foreground service: ${e.message}")
-            false
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to promote service to foreground: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to promote service to foreground: ${t.message}")
             false
         }
     }
@@ -275,12 +316,12 @@ class XmppForegroundService : Service() {
 
     private fun initWakeLock() {
         try {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG).apply {
                 setReferenceCounted(false)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to initialize WakeLock: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to initialize WakeLock: ${t.message}")
         }
     }
 
@@ -361,19 +402,35 @@ class XmppForegroundService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                AppRes.str(this, "fgs_channel_name"),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = AppRes.str(this@XmppForegroundService, "fgs_channel_desc")
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
+            try {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    AppRes.str(this, "fgs_channel_name"),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = AppRes.str(this@XmppForegroundService, "fgs_channel_desc")
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.createNotificationChannel(channel)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to create FGS notification channel: ${t.message}")
             }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
         }
+    }
+
+    private fun buildMinimalFallbackNotification(): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("InChat")
+            .setContentText("")
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
     }
 
     private fun updateNotification(status: ConnectionStatus) {
@@ -381,13 +438,11 @@ class XmppForegroundService : Service() {
         if (!canPostNotifications(managerCompat)) {
             return
         }
-        val notification = createForegroundNotification(status)
         try {
+            val notification = createForegroundNotification(status)
             managerCompat.notify(NOTIFICATION_ID, notification)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "POST_NOTIFICATIONS denied while updating foreground notification", e)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to update foreground notification: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to update foreground notification: ${t.message}")
         }
     }
 
@@ -467,10 +522,12 @@ class PeriodicPingReceiver : BroadcastReceiver() {
                     val repo = XmppRepository.getInstance(appContext)
                     repo.probeAllConnections()
                     repo.performReconnectCheckIfNeeded(ignoreCooldown = false, trigger = "periodic_alarm_ping")
-                } catch (e: Exception) {
-                    Log.w("PeriodicPingReceiver", "Error in periodic ping alarm: ${e.message}")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w("PeriodicPingReceiver", "Error in periodic ping alarm: ${t.message}")
                 } finally {
-                    pendingResult.finish()
+                    runCatching { pendingResult.finish() }
                     XmppForegroundService.scheduleAlarmStatic(appContext)
                 }
             }

@@ -35,7 +35,8 @@ class XmppConnectionService(
         private const val NETWORK_DEBOUNCE_MS = 2_500L
     }
 
-    private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val connectivityManager: ConnectivityManager? =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     @Volatile
     private var lastActiveNetwork: Network? = null
@@ -80,7 +81,9 @@ class XmppConnectionService(
 
         override fun onLost(network: Network) {
             Log.i(TAG, "Network lost: $network")
-            if (lastActiveNetwork == network || connectivityManager.activeNetwork == null) {
+            val cm = connectivityManager
+            val currentActive = runCatching { cm?.activeNetwork }.getOrNull()
+            if (lastActiveNetwork == network || currentActive == null) {
                 lastActiveNetwork = null
                 isNetworkAvailable = checkInternetAvailable()
                 if (!isNetworkAvailable) {
@@ -93,18 +96,19 @@ class XmppConnectionService(
                     repository.onNetworkLost()
                 } else {
                     // Fallback to another active network if available
-                    scheduleDebouncedNetworkProbe(connectivityManager.activeNetwork, isNew = false)
+                    scheduleDebouncedNetworkProbe(currentActive, isNew = false)
                 }
             }
         }
     }
 
     private fun checkInternetAvailable(): Boolean {
+        val cm = connectivityManager ?: return false
         return try {
-            val active = connectivityManager.activeNetwork ?: return false
-            val caps = connectivityManager.getNetworkCapabilities(active) ?: return false
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -122,26 +126,32 @@ class XmppConnectionService(
     }
 
     private fun registerNetworkCallback() {
+        val cm = connectivityManager
+        if (cm == null) {
+            Log.w(TAG, "ConnectivityManager unavailable; skipping network callback registration")
+            startWatchdog()
+            return
+        }
         if (!isNetworkCallbackRegistered) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    connectivityManager.registerDefaultNetworkCallback(networkCallback)
+                    cm.registerDefaultNetworkCallback(networkCallback)
                 } else {
                     val request = NetworkRequest.Builder()
                         .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                         .build()
-                    connectivityManager.registerNetworkCallback(request, networkCallback)
+                    cm.registerNetworkCallback(request, networkCallback)
                 }
                 isNetworkCallbackRegistered = true
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to register network callback: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to register network callback: ${t.message}")
             }
         }
 
         // Initial check
         try {
-            val activeNetwork = connectivityManager.activeNetwork
-            val caps = connectivityManager.getNetworkCapabilities(activeNetwork)
+            val activeNetwork = cm.activeNetwork
+            val caps = cm.getNetworkCapabilities(activeNetwork)
             if (activeNetwork != null && caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
                 lastActiveNetwork = activeNetwork
                 isNetworkAvailable = true
@@ -152,8 +162,8 @@ class XmppConnectionService(
                     repository.onNetworkLost()
                 }
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed checking initial network state: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed checking initial network state: ${t.message}")
             isNetworkAvailable = checkInternetAvailable()
         }
 
@@ -373,9 +383,9 @@ class XmppConnectionService(
         }
         if (isNetworkCallbackRegistered) {
             try {
-                connectivityManager.unregisterNetworkCallback(networkCallback)
-            } catch (e: Exception) {
-                Log.w(TAG, "Error unregistering network callback: ${e.message}")
+                connectivityManager?.unregisterNetworkCallback(networkCallback)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Error unregistering network callback: ${t.message}")
             } finally {
                 isNetworkCallbackRegistered = false
             }

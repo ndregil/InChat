@@ -160,10 +160,11 @@ private fun configureMediaPlayerDataSource(
     when (source) {
         is Uri -> {
             val scheme = source.scheme?.lowercase(Locale.ROOT)
+            val filePath = source.path
             if (scheme == "http" || scheme == "https") {
                 mp.setDataSource(context, source, mapOf("User-Agent" to VIDEO_USER_AGENT))
-            } else if (scheme == "file" && !source.path.isNullOrBlank()) {
-                mp.setDataSource(source.path!!)
+            } else if (scheme == "file" && !filePath.isNullOrBlank()) {
+                mp.setDataSource(filePath)
             } else {
                 mp.setDataSource(context, source)
             }
@@ -172,10 +173,11 @@ private fun configureMediaPlayerDataSource(
         is String -> {
             val uri = resolveVideoPlaybackUri(source)
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
+            val filePath = uri.path
             if (scheme == "http" || scheme == "https") {
                 mp.setDataSource(context, uri, mapOf("User-Agent" to VIDEO_USER_AGENT))
-            } else if (scheme == "file" && !uri.path.isNullOrBlank()) {
-                mp.setDataSource(uri.path!!)
+            } else if (scheme == "file" && !filePath.isNullOrBlank()) {
+                mp.setDataSource(filePath)
             } else {
                 mp.setDataSource(context, uri)
             }
