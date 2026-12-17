@@ -966,4 +966,32 @@ class ClientCapsTest {
             assertEquals(longOs, savedLongCaps?.os)
         }
     }
+
+    @Test
+    fun testSimpleNodeWithoutDotOrProtocolResolvesImmediately() {
+        val capsGajim = ClientCaps.resolveFor(name = "", jid = "gajim@xmpp.today/1", node = "gajim")
+        assertEquals("Gajim", capsGajim.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_gajim, capsGajim.iconResId)
+
+        val capsConv = ClientCaps.resolveFor(name = "", jid = "conv@xmpp.today/1", node = "conversations")
+        assertEquals("Conversations", capsConv.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_conversations, capsConv.iconResId)
+
+        val capsPsi = ClientCaps.resolveFor(name = "", jid = "psi@xmpp.today/1", node = "psi-plus")
+        assertEquals("Psi+", capsPsi.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_psi_plus, capsPsi.iconResId)
+    }
+
+    @Test
+    fun testCheogramAndBlabberSuffixResolution() {
+        val capsCheogram = ClientCaps.resolveFor(name = "", jid = "cheogram@xmpp.today/Cheogram Android")
+        assertEquals("Cheogram", capsCheogram.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, capsCheogram.iconResId)
+
+        val capsBlabber = ClientCaps.resolveFor(name = "", jid = "blabber@xmpp.today/blabber.im 1.0")
+        assertEquals("Blabber", capsBlabber.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, capsBlabber.iconResId)
+    }
 }
+
+

@@ -291,7 +291,13 @@ data class ClientCaps(
                 )
                 ?: ClientPlatform.UNKNOWN
 
-            val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http")
+            val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http") || run {
+                val list = registry?.getRegistry()
+                list?.any { def ->
+                    def.clientName.equals(cleanNode, ignoreCase = true) ||
+                    def.patterns.any { p -> p.trim().lowercase().removePrefix("http://").removePrefix("https://").removeSuffix("/") == cleanNode.lowercase() }
+                } == true
+            }
             val resolvedNodeUri = if (isLikelyNode) cleanNode else (definition?.canonicalNodeUri ?: "")
 
             return ClientCaps(
