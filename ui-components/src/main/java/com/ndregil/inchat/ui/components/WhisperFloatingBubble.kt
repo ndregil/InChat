@@ -690,18 +690,20 @@ private fun WhisperExpandedCard(
         }
     }
 
+    val uniqueMessages = remember(messages) { messages.distinctBy { it.id } }
     val listState = rememberLazyListState()
-    val lastWhisperId = messages.lastOrNull()?.id
+    val lastWhisperId = uniqueMessages.lastOrNull()?.id
 
-    LaunchedEffect(activePartner.nickname, lastWhisperId, messages.size) {
-        if (messages.isNotEmpty()) {
-            val target = messages.size - 1
+    LaunchedEffect(activePartner.nickname, lastWhisperId, uniqueMessages.size) {
+        if (uniqueMessages.isNotEmpty()) {
+            val target = uniqueMessages.size - 1
             try {
                 listState.animateScrollToItem(target)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                listState.scrollToItem(target)
+                val safeTarget = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                runCatching { listState.scrollToItem(safeTarget) }
             }
         }
     }
@@ -905,7 +907,7 @@ private fun WhisperExpandedCard(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                if (messages.isEmpty()) {
+                if (uniqueMessages.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -941,7 +943,7 @@ private fun WhisperExpandedCard(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(messages, key = { it.id }) { msg ->
+                        items(uniqueMessages, key = { it.id }) { msg ->
                             WhisperMiniAirBubble(
                                 msg = msg,
                                 isDark = isDark,

@@ -155,7 +155,10 @@ class XmppForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForegroundCompat(createForegroundNotification(latestStatus))
+        if (!startForegroundCompat(createForegroundNotification(latestStatus))) {
+            stopSelf()
+            return
+        }
 
         initWakeLock()
         initWifiLock()
@@ -166,7 +169,10 @@ class XmppForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand: Ensuring foreground state")
-        startForegroundCompat(createForegroundNotification(latestStatus))
+        if (!startForegroundCompat(createForegroundNotification(latestStatus))) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         acquireTimedWakeLock()
         acquireWifiLock()
         scope.launch(Dispatchers.IO) {
@@ -206,21 +212,30 @@ class XmppForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+    private fun startForegroundCompat(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException starting foreground service: ${e.message}")
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to promote service to foreground: ${e.message}")
+            false
         }
     }
 

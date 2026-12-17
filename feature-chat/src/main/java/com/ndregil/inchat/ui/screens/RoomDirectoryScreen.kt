@@ -881,7 +881,7 @@ fun RoomDirectoryScreen(
                                     val target = if (kw == strings.allRooms) "" else kw
                                     searchQuery = target
                                     dispatchDirectorySearch(target, page = 1)
-                                    coroutineScope.launch { directoryListState.scrollToItem(0) }
+                                    coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1094,7 +1094,8 @@ fun RoomDirectoryScreen(
                 } else {
                     val firstRoomKey = uniqueDirectoryRooms.firstOrNull()?.jid.orEmpty()
                     LaunchedEffect(currentPage, firstRoomKey) {
-                        directoryListState.scrollToItem(0)
+                        runCatching { directoryListState.scrollToItem(0) }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                     }
                     LazyColumn(
                         state = directoryListState,
@@ -1174,7 +1175,7 @@ fun RoomDirectoryScreen(
                                             onClick = {
                                                 val prevPage = (currentPage - 1).coerceAtLeast(1)
                                                 dispatchDirectorySearch(searchQuery, page = prevPage)
-                                                coroutineScope.launch { directoryListState.scrollToItem(0) }
+                                                coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1206,7 +1207,7 @@ fun RoomDirectoryScreen(
                                         Button(
                                             onClick = {
                                                 dispatchDirectorySearch(searchQuery, page = currentPage + 1)
-                                                coroutineScope.launch { directoryListState.scrollToItem(0) }
+                                                coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -1242,7 +1243,7 @@ fun RoomDirectoryScreen(
                                 it.node.orEmpty().contains(q, ignoreCase = true)
                         }
                     }
-                    base.distinctBy { it.jid to it.node.orEmpty() }
+                    base.distinctBy { "${it.jid}\u0000${it.node.orEmpty()}" }
                 }
                 val filteredRooms = remember(serverDiscoResult.rooms, discoFilterQuery) {
                     val q = discoFilterQuery.trim()
@@ -1545,7 +1546,7 @@ fun RoomDirectoryScreen(
                             if (filteredServices.isNotEmpty()) {
                                 items(
                                     filteredServices,
-                                    key = { "svc_${it.jid}_${it.node.orEmpty()}" }
+                                    key = { "svc_${it.jid}\u0000${it.node.orEmpty()}" }
                                 ) { serviceItem ->
                                     val isMucService = XmppServiceType.resolve(serviceItem).isMuc
                                     ServiceItemCard(
@@ -1632,7 +1633,7 @@ fun RoomDirectoryScreen(
                 // Local Services (discoveryMode == 2)
                 val uniqueDiscoveredServices = remember(discoveredServices, localServiceFilterQuery) {
                     val q = localServiceFilterQuery.trim()
-                    val distinct = discoveredServices.distinctBy { it.jid to it.node.orEmpty() }
+                    val distinct = discoveredServices.distinctBy { "${it.jid}\u0000${it.node.orEmpty()}" }
                     if (q.isBlank()) distinct
                     else distinct.filter {
                         it.name.contains(q, ignoreCase = true) ||
@@ -1693,7 +1694,7 @@ fun RoomDirectoryScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         contentPadding = PaddingValues(bottom = 16.dp, top = 2.dp)
                     ) {
-                        items(uniqueDiscoveredServices, key = { it.jid + "_" + (it.node ?: "") }) { serviceItem ->
+                        items(uniqueDiscoveredServices, key = { "${it.jid}\u0000${it.node.orEmpty()}" }) { serviceItem ->
                             ServiceItemCard(
                                 item = serviceItem,
                                 onClick = { selectedService = serviceItem }

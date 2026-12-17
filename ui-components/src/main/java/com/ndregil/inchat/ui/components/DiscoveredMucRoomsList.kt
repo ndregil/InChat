@@ -318,7 +318,7 @@ fun DiscoveredMucRoomsList(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 96.dp, top = 4.dp)
             ) {
-                items(filteredRooms, key = { it.jid }) { room ->
+                items(filteredRooms.distinctBy { it.jid }, key = { it.jid }) { room ->
                     val isAlreadyJoined = joinedRoomJids.any { it.equals(room.jid, ignoreCase = true) }
                     val isBookmarked = bookmarkedRoomJids.any { it.equals(room.jid, ignoreCase = true) }
                     val avatarBytes = remember(room.jid, avatarRevision) {

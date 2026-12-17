@@ -178,7 +178,7 @@ fun StanzaConsoleSheet(
                         }
                     }
                 } else {
-                    items(filteredLogs, key = { it.id }) { log ->
+                    items(filteredLogs.distinctBy { it.id }, key = { it.id }) { log ->
                         StanzaLogCard(
                             log = log,
                             onCopy = {

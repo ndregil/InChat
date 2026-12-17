@@ -536,7 +536,7 @@ fun StoriesTabContent(
                     )
                 }
 
-                items(recentUpdates, key = { it.jid }) { group ->
+                items(recentUpdates.distinctBy { it.jid }, key = { it.jid }) { group ->
                     ContactStoryRowItem(
                         group = group,
                         onClick = { viewingGroupTarget = group.jid to false }
@@ -556,7 +556,7 @@ fun StoriesTabContent(
                     )
                 }
 
-                items(viewedUpdates, key = { it.jid }) { group ->
+                items(viewedUpdates.distinctBy { it.jid }, key = { it.jid }) { group ->
                     ContactStoryRowItem(
                         group = group,
                         onClick = { viewingGroupTarget = group.jid to false }
@@ -1015,7 +1015,7 @@ private fun StoryAccountSelectorRow(
             )
         }
         items(
-            items = savedAccounts,
+            items = savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() },
             key = { it.jid.trim().substringBefore("/").lowercase() }
         ) { acc ->
             val cleanJid = acc.jid.trim().substringBefore("/").lowercase()

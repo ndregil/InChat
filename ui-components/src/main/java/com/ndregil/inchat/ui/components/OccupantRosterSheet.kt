@@ -399,7 +399,7 @@ fun OccupantRosterSheet(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                items(filteredOccupants, key = { it.nickname }) { occupant ->
+                items(filteredOccupants.distinctBy { it.nickname }, key = { it.nickname }) { occupant ->
                     OccupantItemRow(
                         occupant = occupant,
                         isOwnerOrAdmin = isOwnerOrAdmin,

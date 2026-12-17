@@ -264,7 +264,7 @@ fun AccountRegistrationForm(
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     }
 
-                    items(PROVIDERS_A_INBAND, key = { it.domain }) { item ->
+                    items(PROVIDERS_A_INBAND.distinctBy { it.domain }, key = { it.domain }) { item ->
                         val isSelected = !isCustomServerMode && regDomain.equals(item.domain, ignoreCase = true)
                         Surface(
                             onClick = {
