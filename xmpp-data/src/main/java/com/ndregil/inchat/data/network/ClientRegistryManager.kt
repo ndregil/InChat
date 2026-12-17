@@ -1302,8 +1302,11 @@ object ClientRegistryManager {
             return findDefByName("Isida bot") ?: staticRegistry.find { it.clientName.equals("Isida bot", ignoreCase = true) }
         }
 
-        // Ensure remaining node strings look like a valid node URI or domain (has dots or protocol)
-        val isLikelyNode = rawClean.contains(".") || rawClean.contains("://") || rawClean.startsWith("http")
+        // Try resolving by name/pattern directly for simple node strings (e.g. "gajim", "conversations", "psi-plus")
+        resolveByName(rawClean)?.let { return it }
+
+        // Ensure remaining node strings look like a valid node URI or domain (has dots or protocol) or match a client definition by name
+        val isLikelyNode = rawClean.contains(".") || rawClean.contains("://") || rawClean.startsWith("http") || resolveByName(rawClean) != null
         if (!isLikelyNode) return null
 
         val cleanNode = rawClean.substringBefore("#").trim().lowercase()
@@ -1389,10 +1392,34 @@ object ClientRegistryManager {
             def.patterns.any { p ->
                 val keyword = p.trim().lowercase().removePrefix("http://").removePrefix("https://").removeSuffix("/")
                 if (keyword.isBlank() || keyword == "bot") return@any false
-                cleanName == keyword
+                cleanName == keyword || cleanName.startsWith("$keyword/") || cleanName.startsWith("$keyword ")
             }
         }
         if (matchedDef != null) return matchedDef
+
+        // Pass 2: Substring / keyword containment matching for names/patterns with version/platform suffixes (e.g. "Cheogram Android", "blabber.im 1.0")
+        val sortedRegistry = registry.filter { 
+            !it.clientName.equals("InChat", ignoreCase = true) &&
+            !it.clientName.equals("Another IM", ignoreCase = true) &&
+            !it.clientName.equals("SmartNG", ignoreCase = true) &&
+            !it.clientName.equals("Isida bot", ignoreCase = true) &&
+            !it.clientName.equals("Jabber Bot", ignoreCase = true)
+        }.sortedByDescending { def -> maxOf(def.clientName.length, def.patterns.maxOfOrNull { p -> p.length } ?: 0) }
+
+        for (def in sortedRegistry) {
+            val cName = def.clientName.lowercase()
+            if (cleanName == cName || cleanName.startsWith("$cName/") || cleanName.startsWith("$cName ") || cleanName.contains(" $cName ") || cleanName.contains("/$cName") || cleanName.contains(cName)) {
+                return def
+            }
+            for (p in def.patterns) {
+                val kw = p.trim().lowercase().removePrefix("http://").removePrefix("https://").removeSuffix("/")
+                if (kw.length >= 3 && kw != "bot" && kw != "android" && kw != "im") {
+                    if (cleanName == kw || cleanName.startsWith("$kw/") || cleanName.startsWith("$kw ") || cleanName.contains(" $kw ") || cleanName.contains("/$kw") || cleanName.contains(kw)) {
+                        return def
+                    }
+                }
+            }
+        }
 
         if (hasStandaloneBotToken(cleanName)) {
             return findDefByName("Jabber Bot") ?: staticRegistry.find { it.clientName.equals("Jabber Bot", ignoreCase = true) }
@@ -1523,7 +1550,7 @@ object ClientRegistryManager {
             ?: if (effectiveName.isNotBlank()) resolveExactIconRes(effectiveName) else null
 
         val cleanNode = node.substringBefore("#").trim()
-        val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http")
+        val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http") || resolveByName(cleanNode) != null
         val resolvedNodeUri = if (isLikelyNode) cleanNode else (definition?.canonicalNodeUri ?: "")
 
         val caps = ClientCaps(
