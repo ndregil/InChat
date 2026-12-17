@@ -1213,9 +1213,9 @@ fun InteractiveMapPickerDialog(
                                         Text(strings.applyCoordinatesBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
-                                if (coordError != null) {
+                                coordError?.let { errText ->
                                     Text(
-                                        text = coordError!!,
+                                        text = errText,
                                         color = MaterialTheme.colorScheme.error,
                                         fontSize = 11.sp
                                     )

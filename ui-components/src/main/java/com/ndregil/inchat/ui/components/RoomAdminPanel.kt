@@ -292,8 +292,7 @@ fun ParticipantsTab(
     var showReasonDialog by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // targetNickname/jid to isBan
     var reasonInput by remember { mutableStateOf("") }
 
-    if (showReasonDialog != null) {
-        val (target, isBan) = showReasonDialog!!
+    showReasonDialog?.let { (target, isBan) ->
         AlertDialog(
             onDismissRequest = { showReasonDialog = null },
             title = { Text(if (isBan) "${strings.banAction} $target" else "${strings.kickAction} $target") },

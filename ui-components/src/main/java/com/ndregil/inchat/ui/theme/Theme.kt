@@ -18,7 +18,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import com.ndregil.inchat.data.model.ThemePreferences
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext?.findActivity()
+    else -> null
+}
 
 val LocalThemePreferences = compositionLocalOf { ThemePreferences() }
 
@@ -68,10 +76,14 @@ fun MyApplicationTheme(
     themePreferences: ThemePreferences = ThemePreferences(),
     content: @Composable () -> Unit,
 ) {
+    val context = LocalContext.current
     var colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            runCatching {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }.getOrElse {
+                if (darkTheme) DarkColorScheme else LightColorScheme
+            }
         }
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
@@ -88,11 +100,14 @@ fun MyApplicationTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as Activity).window
-            window.statusBarColor = Color.Transparent.toArgb()
-            window.navigationBarColor = Color.Transparent.toArgb()
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
-            WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !darkTheme
+            val activity = view.context.findActivity()
+            if (activity != null) {
+                val window = activity.window
+                window.statusBarColor = Color.Transparent.toArgb()
+                window.navigationBarColor = Color.Transparent.toArgb()
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+                WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !darkTheme
+            }
         }
     }
 
@@ -105,12 +120,16 @@ fun MyApplicationTheme(
 
     val activeLangCode = remember(themePreferences.appLanguage) {
         if (themePreferences.appLanguage == "system") {
-            val sysLocale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                android.content.res.Resources.getSystem().configuration.locales[0]
-            } else {
-                @Suppress("DEPRECATION")
-                android.content.res.Resources.getSystem().configuration.locale
-            }
+            val sysLocale = runCatching {
+                val config = android.content.res.Resources.getSystem().configuration
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    val locales = config.locales
+                    if (!locales.isEmpty) locales[0] else java.util.Locale.getDefault()
+                } else {
+                    @Suppress("DEPRECATION")
+                    config.locale ?: java.util.Locale.getDefault()
+                }
+            }.getOrNull()
             (sysLocale?.language ?: java.util.Locale.getDefault().language).lowercase()
         } else {
             themePreferences.appLanguage.lowercase()

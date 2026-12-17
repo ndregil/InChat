@@ -378,7 +378,7 @@ fun MultiRoomMainScreen(
     var selectedProfileOccupant by remember { mutableStateOf<Pair<RoomOccupant, org.jivesoftware.smackx.vcardtemp.packet.VCard?>?>(null) }
     var isLoadingProfile by remember { mutableStateOf(false) }
     val roomPagerState = rememberPagerState(initialPage = 0) { activeWindows.size + 1 }
-    val isDirectActive = isDirectConversationOpen && activeRoom != null && !activeRoom!!.isGroupChat
+    val isDirectActive = isDirectConversationOpen && activeRoom?.let { !it.isGroupChat } == true
     val isInsideRoomConversation = activeNavIndex == 0 && (activeRoom?.isGroupChat == true && roomPagerState.currentPage > 0)
     val isChatMode = activeNavIndex == 0 || activeNavIndex == 1
     val showMainChatTabs = isChatMode && !isDirectActive && !isInsideRoomConversation
@@ -2021,7 +2021,7 @@ fun MultiRoomMainScreen(
                     var showOnlySavedDirects by rememberSaveable { mutableStateOf(false) }
                     var searchDirectQuery by rememberSaveable { mutableStateOf("") }
 
-                    val hasDirectRoom = activeRoom != null && !activeRoom!!.isGroupChat
+                    val hasDirectRoom = activeRoom?.let { !it.isGroupChat } == true
                     val chatPagerState = rememberPagerState(initialPage = if (isDirectActive) 1 else 0) {
                         if (hasDirectRoom) 2 else 1
                     }
@@ -2274,7 +2274,7 @@ fun MultiRoomMainScreen(
                                     }
                                 }
                             }
-                        } else if (activeRoom != null && !activeRoom!!.isGroupChat) {
+                        } else if (activeRoom?.let { !it.isGroupChat } == true) {
                             // MODE B: Active Direct Conversation Screen
                             val activeBareJid = activeRoom?.jid?.substringBefore("/")?.trim().orEmpty()
                             val activeAcct = activeRoom?.accountJid?.trim().orEmpty()
@@ -2902,7 +2902,7 @@ fun MultiRoomMainScreen(
                                     translationPreferences = translationPrefs,
                                     onUpdateTranslationPreferences = { viewModel.updateTranslationPreferences(it) },
                                     isUploadingFile = isUploadingFile,
-                                    isOmemoEnabled = if (activeRoom != null) omemoEnabledJids.contains(activeRoom!!.jid.trim().substringBefore("/").lowercase()) else false,
+                                    isOmemoEnabled = activeRoom?.let { omemoEnabledJids.contains(it.jid.trim().substringBefore("/").lowercase()) } == true,
                                     isOmemoSupportedByContact = activeRoom?.jid?.trim()?.substringBefore("/")?.lowercase()?.let { contactOmemoSupport[it] },
                                     onToggleOmemo = {
                                         activeRoom?.let { room ->

@@ -56,15 +56,19 @@ class XmppKeepAliveWorker(context: Context, params: WorkerParameters) : Coroutin
                     ExistingPeriodicWorkPolicy.KEEP,
                     workRequest
                 )
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 hasEnqueuedOnce.set(false)
-                Log.w(TAG, "Failed to enqueue keep-alive watchdog: ${e.message}")
+                Log.w(TAG, "Failed to enqueue keep-alive watchdog: ${t.message}")
             }
         }
 
         fun stop(context: Context) {
             hasEnqueuedOnce.set(false)
-            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            try {
+                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to stop keep-alive watchdog: ${t.message}")
+            }
         }
     }
 
@@ -77,15 +81,17 @@ class XmppKeepAliveWorker(context: Context, params: WorkerParameters) : Coroutin
                 repo.performReconnectCheckIfNeeded()
             }
 
-            ensureForegroundServiceRunningIfActive()
+            if (repo.hasAnyEnabledAccount()) {
+                ensureForegroundServiceRunningIfActive()
+            }
             Result.success()
         } catch (e: TimeoutCancellationException) {
             Log.w(TAG, "XMPP keep-alive watchdog reconnect timed out after ${RECONNECT_TIMEOUT_MS}ms; scheduling retry")
             Result.retry()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Transient failure in keep-alive watchdog, scheduling retry", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Transient failure in keep-alive watchdog, scheduling retry", t)
             Result.retry()
         }
     }
@@ -98,13 +104,13 @@ class XmppKeepAliveWorker(context: Context, params: WorkerParameters) : Coroutin
         val intent = Intent(applicationContext, XmppForegroundService::class.java)
         try {
             ContextCompat.startForegroundService(applicationContext, intent)
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                e is ForegroundServiceStartNotAllowedException
+                t is ForegroundServiceStartNotAllowedException
             ) {
                 Log.w(TAG, "Cannot start XmppForegroundService from background (Android 12+ restriction); relying on FCM data messages")
             } else {
-                Log.w(TAG, "Unable to ensure XmppForegroundService running: ${e.message}")
+                Log.w(TAG, "Unable to ensure XmppForegroundService running: ${t.message}")
             }
         }
     }

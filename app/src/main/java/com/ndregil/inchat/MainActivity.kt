@@ -99,19 +99,24 @@ class MainActivity : ComponentActivity() {
         }
 
         // Initialize client registry and FCM push channels
-        ClientRegistryManager.init(this)
-        FcmPushManager.init(this)
+        runCatching { ClientRegistryManager.init(this) }
+            .onFailure { Log.w("MainActivity", "ClientRegistryManager init warning: ${it.message}") }
+        runCatching { FcmPushManager.init(this) }
+            .onFailure { Log.w("MainActivity", "FcmPushManager init warning: ${it.message}") }
 
-        // Start foreground service and keep-alive worker unconditionally across recreations,
+        // Start foreground service only when enabled accounts exist,
         // while respecting explicit user-closed-app preference.
         if (!FcmPushManager.isUserClosedApp(this)) {
-            XmppForegroundService.startService(this)
+            XmppForegroundService.startServiceIfAccountsEnabled(this)
             XmppKeepAliveWorker.enqueue(this)
         }
 
-        handleNotificationIntent(intent)
-        viewModel.checkUpdatesOnAppStart()
-        checkAndRequestNotificationPermission()
+        runCatching { handleNotificationIntent(intent) }
+            .onFailure { Log.w("MainActivity", "handleNotificationIntent warning: ${it.message}") }
+        runCatching { viewModel.checkUpdatesOnAppStart() }
+            .onFailure { Log.w("MainActivity", "checkUpdatesOnAppStart warning: ${it.message}") }
+        runCatching { checkAndRequestNotificationPermission() }
+            .onFailure { Log.w("MainActivity", "checkAndRequestNotificationPermission warning: ${it.message}") }
 
         setContent {
             val isDarkModeOverride by viewModel.isDarkMode.collectAsStateWithLifecycle()

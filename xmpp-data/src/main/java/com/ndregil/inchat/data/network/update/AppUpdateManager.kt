@@ -82,9 +82,11 @@ class AppUpdateManager private constructor(
         startupCheckStarted = true
 
         if (prefs.getBoolean(KEY_AUTO_CHECK_ENABLED, true)) {
-            UpdateCheckWorker.scheduleDaily(appContext)
             scope.launch {
-                checkForUpdates(isManual = false, installedVersionName = installedVersionName)
+                runCatching { UpdateCheckWorker.scheduleDaily(appContext) }
+                runCatching {
+                    checkForUpdates(isManual = false, installedVersionName = installedVersionName)
+                }
             }
         }
     }
@@ -92,10 +94,14 @@ class AppUpdateManager private constructor(
     fun setAutoCheckEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CHECK_ENABLED, enabled).apply()
         _uiState.update { it.copy(autoCheckEnabled = enabled) }
-        if (enabled) {
-            UpdateCheckWorker.scheduleDaily(appContext)
-        } else {
-            UpdateCheckWorker.cancelDaily(appContext)
+        scope.launch {
+            runCatching {
+                if (enabled) {
+                    UpdateCheckWorker.scheduleDaily(appContext)
+                } else {
+                    UpdateCheckWorker.cancelDaily(appContext)
+                }
+            }
         }
     }
 

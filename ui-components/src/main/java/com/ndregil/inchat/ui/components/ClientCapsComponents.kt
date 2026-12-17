@@ -104,11 +104,12 @@ fun ClientCapsIcon(
                 false
             }
         }
+        val capsName = clientCaps?.clientName
         when {
             isDrawableRes(iconRes) -> iconRes
-            !clientCaps?.clientName.isNullOrBlank() -> {
+            !capsName.isNullOrBlank() -> {
                 val fallback = com.ndregil.inchat.core.ClientRegistryBridge.get()
-                    ?.resolveExactIconRes(clientCaps!!.clientName)
+                    ?.resolveExactIconRes(capsName)
                 if (isDrawableRes(fallback)) fallback else null
             }
             else -> null
@@ -374,7 +375,7 @@ fun ClientCapsDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = queryStatusMessage!!,
+                                text = queryStatusMessage.orEmpty(),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (isFallbackData) {
@@ -400,8 +401,7 @@ fun ClientCapsDialog(
                 }
 
                 // Live Version or Verified Disco/Registry Fallback Card
-                if (liveVersionResult != null) {
-                    val ver = liveVersionResult!!
+                liveVersionResult?.let { ver ->
                     val showAsValidVersion = ver.source == ClientCapsSource.VERSION
                     val softwareNameText = if (showAsValidVersion) ver.softwareName.ifBlank { strings.unknownLabel } else strings.unknownLabel
                     val versionValueText = if (showAsValidVersion) {

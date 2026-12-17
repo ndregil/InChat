@@ -224,7 +224,7 @@ object FcmPushManager {
                 .addOnFailureListener {
                     // Handled gracefully in environments without full Play Services
                 }
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             // Handled gracefully
         }
     }
@@ -468,69 +468,75 @@ object FcmPushManager {
     fun createNotificationChannels(context: Context) {
         val appContext = context.applicationContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
+            try {
+                val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val defaultSoundUri = runCatching {
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                }.getOrNull()
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
 
-            // MUC Group Chat Channel
-            val mucChannel = NotificationChannel(
-                CHANNEL_MUC,
-                AppRes.str(appContext, "notif_channel_muc_name"),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = AppRes.str(appContext, "notif_channel_muc_desc")
-                setSound(defaultSoundUri, audioAttributes)
-                enableVibration(true)
-                vibrationPattern = VIBRATION_PATTERN
-                setShowBadge(true)
+                // MUC Group Chat Channel
+                val mucChannel = NotificationChannel(
+                    CHANNEL_MUC,
+                    AppRes.str(appContext, "notif_channel_muc_name"),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = AppRes.str(appContext, "notif_channel_muc_desc")
+                    if (defaultSoundUri != null) setSound(defaultSoundUri, audioAttributes)
+                    enableVibration(true)
+                    vibrationPattern = VIBRATION_PATTERN
+                    setShowBadge(true)
+                }
+
+                // Private Whisper Channel
+                val whisperChannel = NotificationChannel(
+                    CHANNEL_WHISPER,
+                    AppRes.str(appContext, "notif_channel_whisper_name"),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = AppRes.str(appContext, "notif_channel_whisper_desc")
+                    if (defaultSoundUri != null) setSound(defaultSoundUri, audioAttributes)
+                    enableVibration(true)
+                    vibrationPattern = VIBRATION_PATTERN
+                    setShowBadge(true)
+                }
+
+                // Direct 1-on-1 Chat Channel
+                val directChannel = NotificationChannel(
+                    CHANNEL_DIRECT,
+                    AppRes.str(appContext, "notif_channel_direct_name"),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = AppRes.str(appContext, "notif_channel_direct_desc")
+                    if (defaultSoundUri != null) setSound(defaultSoundUri, audioAttributes)
+                    enableVibration(true)
+                    vibrationPattern = VIBRATION_PATTERN
+                    setShowBadge(true)
+                }
+
+                // InChat Feed Channel
+                val feedChannel = NotificationChannel(
+                    CHANNEL_FEED,
+                    AppRes.str(appContext, "notif_channel_feed_name"),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = AppRes.str(appContext, "notif_channel_feed_desc")
+                    if (defaultSoundUri != null) setSound(defaultSoundUri, audioAttributes)
+                    enableVibration(true)
+                    vibrationPattern = VIBRATION_PATTERN
+                    setShowBadge(true)
+                }
+
+                notificationManager.createNotificationChannel(mucChannel)
+                notificationManager.createNotificationChannel(whisperChannel)
+                notificationManager.createNotificationChannel(directChannel)
+                notificationManager.createNotificationChannel(feedChannel)
+            } catch (t: Throwable) {
+                android.util.Log.w("FcmPushManager", "Failed to create FCM notification channels: ${t.message}")
             }
-
-            // Private Whisper Channel
-            val whisperChannel = NotificationChannel(
-                CHANNEL_WHISPER,
-                AppRes.str(appContext, "notif_channel_whisper_name"),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = AppRes.str(appContext, "notif_channel_whisper_desc")
-                setSound(defaultSoundUri, audioAttributes)
-                enableVibration(true)
-                vibrationPattern = VIBRATION_PATTERN
-                setShowBadge(true)
-            }
-
-            // Direct 1-on-1 Chat Channel
-            val directChannel = NotificationChannel(
-                CHANNEL_DIRECT,
-                AppRes.str(appContext, "notif_channel_direct_name"),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = AppRes.str(appContext, "notif_channel_direct_desc")
-                setSound(defaultSoundUri, audioAttributes)
-                enableVibration(true)
-                vibrationPattern = VIBRATION_PATTERN
-                setShowBadge(true)
-            }
-
-            // InChat Feed Channel
-            val feedChannel = NotificationChannel(
-                CHANNEL_FEED,
-                AppRes.str(appContext, "notif_channel_feed_name"),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = AppRes.str(appContext, "notif_channel_feed_desc")
-                setSound(defaultSoundUri, audioAttributes)
-                enableVibration(true)
-                vibrationPattern = VIBRATION_PATTERN
-                setShowBadge(true)
-            }
-
-            notificationManager.createNotificationChannel(mucChannel)
-            notificationManager.createNotificationChannel(whisperChannel)
-            notificationManager.createNotificationChannel(directChannel)
-            notificationManager.createNotificationChannel(feedChannel)
         }
     }
 

@@ -2802,7 +2802,7 @@ private fun FeedCommentsFullScreenView(
         uniqueComments
             .filter { !it.parentCommentId.isNullOrBlank() && commentIds.contains(it.parentCommentId) }
             .sortedBy { it.timestamp }
-            .groupBy { it.parentCommentId!! }
+            .groupBy { it.parentCommentId.orEmpty() }
     }
     val commentItemIndexMap = remember(rootComments, repliesByRoot) {
         val indexMap = HashMap<String, Int>()

@@ -177,8 +177,9 @@ fun FileMessageBubbleContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val validSize = message.fileSize?.takeIf { it > 0L }
                     Text(
-                        text = if ((message.fileSize ?: 0L) > 0L) formatFileSize(message.fileSize!!) else primaryUrl,
+                        text = if (validSize != null) formatFileSize(validSize) else primaryUrl,
                         color = textColor.copy(alpha = 0.7f),
                         fontSize = 11.sp,
                         maxLines = 1,
