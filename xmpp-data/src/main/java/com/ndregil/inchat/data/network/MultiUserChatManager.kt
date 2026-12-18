@@ -2154,20 +2154,39 @@ class MultiUserChatManager(
 
                 // Extract XEP-0115 Entity Capabilities directly from raw incoming presence
                 val extracted = ClientRegistryManager.extractCapsTripleFromPresence(presence)
+                val node = extracted?.first ?: ""
+                val ver = extracted?.second ?: ""
+                val hash = extracted?.third ?: "sha-1"
 
                 // Also try to extract real JID from MUCUser extension for better caching
                 val mucUser = org.jivesoftware.smackx.muc.packet.MUCUser.from(presence)
                 val realJid = mucUser?.item?.jid?.toString() ?: fromJid.toString()
 
+                val isMyPresence = nick.equals(
+                    muc.nickname?.toString()?.takeIf { it.isNotBlank() }
+                        ?: roomNicknames[norm]
+                        ?: roomNicknames[roomJid]
+                        ?: myNickname,
+                    ignoreCase = true
+                )
+
                 var capsChanged = false
                 if (extracted != null) {
-                    val (node, ver, hash) = extracted
                     ClientRegistryManager.invalidateJidIfCapsChanged(realJid, node, ver)
                     if (!realJid.equals(fromJid.toString(), ignoreCase = true)) {
                         ClientRegistryManager.invalidateJidIfCapsChanged(fromJid.toString(), node, ver)
                     }
-                    val caps = resolvePresenceCaps(fromJid, realJid, node, ver, hash)
-                    val roomCapsMap = roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }
+                }
+
+                if (presence.type != Presence.Type.unavailable && !isMyPresence) {
+                    val roomCapsMap = roomOccupantCapsCache.computeIfAbsent(norm) { java.util.concurrent.ConcurrentHashMap() }
+                    var caps = resolvePresenceCaps(fromJid, realJid, node, ver, hash)
+                    if (!caps.hasClientInfo() && extracted == null) {
+                        caps = roomCapsMap[nick]?.takeIf { it.hasClientInfo() }
+                            ?: ClientRegistryManager.getCachedCaps(realJid)?.takeIf { it.hasClientInfo() }
+                            ?: ClientRegistryManager.getCachedCaps(fromJid.toString())?.takeIf { it.hasClientInfo() }
+                            ?: caps
+                    }
                     if (caps.hasClientInfo()) {
                         val prevCaps = roomCapsMap[nick]
                         if (prevCaps != caps) {
@@ -2178,29 +2197,35 @@ class MultiUserChatManager(
                         if (!realJid.equals(fromJid.toString(), ignoreCase = true)) {
                             ClientRegistryManager.putCachedCaps(fromJid.toString(), caps)
                         }
-                    } else {
+                    } else if (extracted != null) {
                         if (roomCapsMap.remove(nick) != null) {
                             capsChanged = true
                         }
-                        if (node.isNotBlank()) {
-                            val targetFull = if (realJid.contains("/")) realJid else fromJid.toString()
-                            scope.launch(Dispatchers.IO) {
-                                val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
-                                    connection = connectionManager.getRawConnection(),
-                                    targetFullJid = targetFull,
-                                    node = node,
-                                    ver = ver,
-                                    hash = hash
-                                )
-                                if (discoResolved != null && discoResolved.hasClientInfo()) {
-                                    roomCapsMap[nick] = discoResolved
-                                    ClientRegistryManager.putCachedCaps(realJid, discoResolved)
-                                    if (!realJid.equals(fromJid.toString(), ignoreCase = true)) {
-                                        ClientRegistryManager.putCachedCaps(fromJid.toString(), discoResolved)
-                                    }
-                                    getMultiUserChat(roomJid)?.let { activeMuc ->
-                                        updateOccupantsForRoom(roomJid, activeMuc)
-                                    }
+                    }
+
+                    val needsDiscovery = !caps.isIdentified() &&
+                        caps.platform == com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN
+                    if (needsDiscovery) {
+                        val fallbackJid = realJid.takeIf { it.contains("/") && !it.equals(fromJid.toString(), ignoreCase = true) }
+                        val existingHint = caps.takeIf { it.hasClientInfo() }
+                        scope.launch(Dispatchers.IO) {
+                            val resolved = ClientRegistryManager.resolveUnknownPeerCapabilities(
+                                connection = connectionManager.getRawConnection(),
+                                primaryFullJid = fromJid.toString(),
+                                fallbackFullJid = fallbackJid,
+                                node = node,
+                                ver = ver,
+                                hash = hash,
+                                existingCaps = existingHint
+                            )
+                            if (resolved != null && resolved.hasClientInfo()) {
+                                roomCapsMap[nick] = resolved
+                                ClientRegistryManager.putCachedCaps(realJid, resolved)
+                                if (!realJid.equals(fromJid.toString(), ignoreCase = true)) {
+                                    ClientRegistryManager.putCachedCaps(fromJid.toString(), resolved)
+                                }
+                                getMultiUserChat(roomJid)?.let { activeMuc ->
+                                    updateOccupantsForRoom(roomJid, activeMuc)
                                 }
                             }
                         }
@@ -2343,20 +2368,82 @@ class MultiUserChatManager(
 
         // Secondary check via Smack's local EntityCapsManager disco#info cache (pure memory lookup):
         // recognizes peer clients (including InChat or unknown nodes) via disco#info identity.
-        if (presenceFrom != null) {
-            try {
-                val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presenceFrom)
-                val fromDisco = ClientRegistryManager.fromDiscoverInfo(
-                    discoInfo = discoInfo,
-                    node = node,
-                    ver = ver,
-                    hash = hash,
-                    jid = realJid.ifBlank { effectiveJid }
-                )
-                if (fromDisco != null && fromDisco.hasClientInfo()) return fromDisco
-            } catch (_: Exception) {}
+        val discoInfo = try {
+            val byUser = if (presenceFrom != null) {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presenceFrom)
+            } else null
+            byUser ?: if (node.isNotBlank() && ver.isNotBlank()) {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoveryInfoByNodeVer("$node#$ver")
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        if (discoInfo != null) {
+            val fromDisco = ClientRegistryManager.fromDiscoverInfo(
+                discoInfo = discoInfo,
+                node = node,
+                ver = ver,
+                hash = hash,
+                jid = realJid.ifBlank { effectiveJid }
+            )
+            if (fromDisco != null && fromDisco.hasClientInfo()) return fromDisco
         }
         return resolved
+    }
+
+    /**
+     * Enriches unknown occupant clientCaps from ClientRegistryManager when cache updates asynchronously.
+     */
+    fun refreshAllActiveRoomOccupantsFromCache() {
+        val currentAll = _roomOccupants.value
+        var anyRoomUpdated = false
+        val updatedAll = currentAll.toMutableMap()
+
+        activeMucs.forEach { (roomKey, _) ->
+            val normJid = roomKey.trim().lowercase()
+            val occupants = currentAll[normJid] ?: currentAll[roomKey] ?: return@forEach
+            var anyOccupantUpdated = false
+            val enriched = occupants.map { occ ->
+                if (occ.isMe) return@map occ
+                val current = occ.clientCaps
+                val cached = ClientRegistryManager.getCachedCaps(
+                    jid = occ.jid,
+                    ver = current.ver.takeIf { it.isNotBlank() },
+                    node = current.rawNode.takeIf { it.isNotBlank() },
+                    hash = current.hash.takeIf { it.isNotBlank() }
+                ) ?: ClientRegistryManager.getCachedCaps(
+                    jid = occ.fullJid,
+                    ver = current.ver.takeIf { it.isNotBlank() },
+                    node = current.rawNode.takeIf { it.isNotBlank() },
+                    hash = current.hash.takeIf { it.isNotBlank() }
+                )
+                val shouldUpgrade = cached != null && cached.hasClientInfo() && cached != current && (
+                    !current.hasClientInfo() ||
+                        (cached.iconResId != null && current.iconResId == null) ||
+                        (cached.platform != com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN &&
+                            current.platform == com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN) ||
+                        (cached.source == com.ndregil.inchat.data.model.ClientCapsSource.VERSION &&
+                            current.source != com.ndregil.inchat.data.model.ClientCapsSource.VERSION)
+                    )
+                if (shouldUpgrade) {
+                    anyOccupantUpdated = true
+                    roomOccupantCapsCache.computeIfAbsent(normJid) {
+                        java.util.concurrent.ConcurrentHashMap()
+                    }[occ.nickname] = cached!!
+                    occ.copy(clientCaps = cached)
+                } else {
+                    occ
+                }
+            }
+            if (anyOccupantUpdated) {
+                anyRoomUpdated = true
+                updatedAll[roomKey] = enriched
+                updatedAll[normJid] = enriched
+            }
+        }
+        if (anyRoomUpdated) {
+            _roomOccupants.value = updatedAll
+        }
     }
 
     /**
@@ -2371,9 +2458,10 @@ class MultiUserChatManager(
             kotlinx.coroutines.delay(400)
             
             try {
+                val normJid = roomJid.trim().lowercase()
                 val myNickname = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
                     ?: roomNicknames[roomJid]
-                    ?: roomNicknames[roomJid.trim().lowercase()]
+                    ?: roomNicknames[normJid]
                     ?: ""
                 val occupantsList = mutableListOf<RoomOccupant>()
                 val seenNicknames = mutableSetOf<String>()
@@ -2445,7 +2533,8 @@ class MultiUserChatManager(
                     }
 
                     // Check cached caps as fallback when presence doesn't carry <c>
-                    val roomCached = roomOccupantCapsCache[roomJid]?.get(nickname)
+                    val roomCached = roomOccupantCapsCache[normJid]?.get(nickname)
+                        ?: roomOccupantCapsCache[roomJid]?.get(nickname)
                     val globalCached = ClientRegistryManager.getCachedCaps(realJid, verHash, nodeStr, hashAlgo)
                         ?: ClientRegistryManager.getCachedCaps(occupantJid.toString(), verHash, nodeStr, hashAlgo)
 
@@ -2475,7 +2564,7 @@ class MultiUserChatManager(
                         extractedCaps != null -> {
                             val caps = resolvePresenceCaps(occupantJid, realJid, nodeStr, extractedCaps.second, hashAlgo)
                             if (caps.hasClientInfo()) {
-                                roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = caps
+                                roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = caps
                                 if (realJid.isNotBlank()) {
                                     ClientRegistryManager.putCachedCaps(realJid, caps)
                                 }
@@ -2484,39 +2573,57 @@ class MultiUserChatManager(
                             } else if (cachedCaps != null && cachedCaps.hasClientInfo() && cachedCaps.ver == extractedCaps.second) {
                                 cachedCaps
                             } else {
-                                if (nodeStr.isNotBlank()) {
-                                    val targetFull = if (realJid.contains("/")) realJid else occupantJid.toString()
-                                    scope.launch(Dispatchers.IO) {
-                                        val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
-                                            connection = connectionManager.getRawConnection(),
-                                            targetFullJid = targetFull,
-                                            node = nodeStr,
-                                            ver = extractedCaps.second,
-                                            hash = hashAlgo
-                                        )
-                                        if (discoResolved != null && discoResolved.hasClientInfo()) {
-                                            roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = discoResolved
-                                            if (realJid.isNotBlank()) {
-                                                ClientRegistryManager.putCachedCaps(realJid, discoResolved)
-                                            }
-                                            ClientRegistryManager.putCachedCaps(occupantJid.toString(), discoResolved)
-                                            updateOccupantsForRoom(roomJid, muc)
-                                        }
-                                    }
-                                }
                                 caps
                             }
                         }
-                        cachedCaps != null && cachedCaps.hasClientInfo() -> {
-                            cachedCaps
-                        }
                         else -> {
-                            val targetJid = if (realJid.isNotBlank() && realJid.contains("/")) realJid else occupantJid.toString()
-                            com.ndregil.inchat.data.model.ClientCaps.resolveFor(
-                                name = "",
-                                jid = targetJid,
-                                node = ""
+                            val localResolved = resolvePresenceCaps(occupantJid, realJid, "", "", hashAlgo)
+                            when {
+                                localResolved.hasClientInfo() -> {
+                                    roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = localResolved
+                                    if (realJid.isNotBlank()) {
+                                        ClientRegistryManager.putCachedCaps(realJid, localResolved)
+                                    }
+                                    ClientRegistryManager.putCachedCaps(occupantJid.toString(), localResolved)
+                                    localResolved
+                                }
+                                cachedCaps != null && cachedCaps.hasClientInfo() -> cachedCaps
+                                else -> {
+                                    val targetJid = if (realJid.isNotBlank() && realJid.contains("/")) realJid else occupantJid.toString()
+                                    com.ndregil.inchat.data.model.ClientCaps.resolveFor(
+                                        name = "",
+                                        jid = targetJid,
+                                        node = ""
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isMe && userPresence != UserPresence.OFFLINE &&
+                        !occupantCaps.isIdentified() &&
+                        occupantCaps.platform == com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN
+                    ) {
+                        val fallbackJid = realJid.takeIf { it.contains("/") && !it.equals(occupantJid.toString(), ignoreCase = true) }
+                        val existingHint = occupantCaps.takeIf { it.hasClientInfo() }
+                        scope.launch(Dispatchers.IO) {
+                            val resolved = ClientRegistryManager.resolveUnknownPeerCapabilities(
+                                connection = connectionManager.getRawConnection(),
+                                primaryFullJid = occupantJid.toString(),
+                                fallbackFullJid = fallbackJid,
+                                node = nodeStr,
+                                ver = verHash ?: "",
+                                hash = hashAlgo,
+                                existingCaps = existingHint
                             )
+                            if (resolved != null && resolved.hasClientInfo()) {
+                                roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = resolved
+                                if (realJid.isNotBlank()) {
+                                    ClientRegistryManager.putCachedCaps(realJid, resolved)
+                                }
+                                ClientRegistryManager.putCachedCaps(occupantJid.toString(), resolved)
+                                updateOccupantsForRoom(roomJid, muc)
+                            }
                         }
                     }
 
@@ -2538,11 +2645,13 @@ class MultiUserChatManager(
                     )
                 }
 
-                val currentMap = _roomOccupants.value.toMutableMap()
-                currentMap[roomJid] = occupantsList
-                val normJid = roomJid.trim().lowercase()
-                currentMap[normJid] = occupantsList
-                _roomOccupants.value = currentMap
+                val prevAll = _roomOccupants.value
+                if (prevAll[normJid] != occupantsList || prevAll[roomJid] != occupantsList) {
+                    val currentMap = prevAll.toMutableMap()
+                    currentMap[roomJid] = occupantsList
+                    currentMap[normJid] = occupantsList
+                    _roomOccupants.value = currentMap
+                }
             } catch (e: Exception) {
                 if (e !is kotlinx.coroutines.CancellationException) {
                     Log.w(TAG, "Error updating occupants for $roomJid: ${e.message}")

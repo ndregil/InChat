@@ -1225,11 +1225,34 @@ class XmppRepository(
         refreshAggregateBlockedJids()
     }
 
+    @OptIn(FlowPreview::class)
+    private fun startCapsRevisionObserver() {
+        scope.launch(Dispatchers.IO) {
+            ClientRegistryManager.capsRevision
+                .drop(1)
+                .debounce(150L)
+                .collect {
+                    var contactsUpdated = false
+                    sessions.values.toList().forEach { session ->
+                        if (session.smackRosterManager.refreshClientCapsFromCache()) {
+                            contactsUpdated = true
+                        }
+                        session.smackMucManager.refreshAllActiveRoomOccupantsFromCache()
+                    }
+                    if (contactsUpdated) {
+                        refreshAggregateRosters()
+                    }
+                    refreshAggregateOccupants()
+                }
+        }
+    }
+
     init {
         initFirestoreJelajahListener()
         initGoogleAdminAuthObserver()
         initCurrentUserBanObserver()
         ClientRegistryManager.attachCapabilityDao(database.clientCapabilityDao(), scope)
+        startCapsRevisionObserver()
 
         scope.launch(Dispatchers.IO) {
             FcmPushManager.ensureInitialized(context)
@@ -1261,7 +1284,10 @@ class XmppRepository(
                 val resolvedCaps = if (xmppMsg.isMine) {
                     buildOwnClientCaps(acctJid)
                 } else {
-                    contactMatch?.clientCaps ?: xmppMsg.senderClientCaps
+                    contactMatch?.clientCaps?.takeIf { it.hasClientInfo() }
+                        ?: ClientRegistryManager.getCachedCaps(xmppMsg.senderJid)
+                        ?: ClientRegistryManager.getCachedCaps(bareRoom)
+                        ?: xmppMsg.senderClientCaps
                 }
                 processIncomingMessage(
                     xmppMsg.copy(
@@ -3412,8 +3438,9 @@ class XmppRepository(
                                 senderNickname = fallbackNick,
                                 senderJid = fromStr,
                                 avatarKey = fromStr,
-                                senderClientCaps = contactMatch?.clientCaps
+                                senderClientCaps = contactMatch?.clientCaps?.takeIf { it.hasClientInfo() }
                                     ?: ClientRegistryManager.getCachedCaps(fromStr)
+                                    ?: ClientRegistryManager.getCachedCaps(cleanBare)
                                     ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", fromStr),
                                 body = "",
                                 timestamp = org.jivesoftware.smackx.delay.DelayInformationManager.getDelayInformation(message)?.stamp?.time
@@ -3570,7 +3597,7 @@ class XmppRepository(
                     val cachedCaps = if (isMucContext) {
                         session.smackMucManager.getOccupantCaps(targetRoomJid, senderNick)
                     } else {
-                        contactMatch?.clientCaps
+                        contactMatch?.clientCaps?.takeIf { it.hasClientInfo() }
                     }
 
                     val serverMsgId = try {
@@ -3579,16 +3606,22 @@ class XmppRepository(
                         null
                     }
 
+                    val effectiveSenderJid = if (isSentByMe) myJid else fromStr
                     val xmppMsg = XmppMessage(
                         accountJid = acctKey,
                         id = rawStanzaId ?: java.util.UUID.randomUUID().toString(),
                         roomJid = targetRoomJid,
                         senderNickname = senderNick,
-                        senderJid = if (isSentByMe) myJid else fromStr,
-                        avatarKey = if (isSentByMe) myJid else fromStr,
-                        senderClientCaps = cachedCaps
-                            ?: ClientRegistryManager.getCachedCaps(if (isSentByMe) myJid else fromStr)
-                            ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", if (isSentByMe) myJid else fromStr),
+                        senderJid = effectiveSenderJid,
+                        avatarKey = effectiveSenderJid,
+                        senderClientCaps = if (isSentByMe) {
+                            buildOwnClientCaps(acctKey)
+                        } else {
+                            cachedCaps?.takeIf { it.hasClientInfo() }
+                                ?: ClientRegistryManager.getCachedCaps(effectiveSenderJid)
+                                ?: ClientRegistryManager.getCachedCaps(cleanTargetBareJid)
+                                ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", effectiveSenderJid)
+                        },
                         body = bodyText,
                         timestamp = stanzaTimestamp,
                         isMine = isSentByMe,
@@ -7522,10 +7555,9 @@ class XmppRepository(
                 forceRefresh = forceRefresh
             ).getOrNull()
             if (searchResult != null) {
-                if (searchResult.rooms.isNotEmpty() || safePage > 1) {
-                    return searchResult
-                }
-            } else if (safePage > 1) {
+                return searchResult
+            }
+            if (query.isNotBlank() || serviceJid == null || safePage > 1) {
                 return com.ndregil.inchat.data.network.JabberNetworkSearchManager.PagedDirectoryResult(
                     rooms = emptyList(),
                     currentPage = safePage,
@@ -7534,7 +7566,7 @@ class XmppRepository(
             }
         }
 
-        // 2. Fallback to traditional XEP-0030 Service Discovery on the server (page 1 only)
+        // 2. Fallback to traditional XEP-0030 Service Discovery on the server only when explicitly querying a service JID
         val result = resolveSession(accountJid).smackDiscoManager.discoverRooms(serviceJid)
         return com.ndregil.inchat.data.network.JabberNetworkSearchManager.PagedDirectoryResult(
             rooms = result.getOrElse { emptyList() },

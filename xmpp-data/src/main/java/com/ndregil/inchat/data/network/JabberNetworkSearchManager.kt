@@ -3,21 +3,33 @@ package com.ndregil.inchat.data.network
 import android.util.Log
 import com.ndregil.inchat.data.model.DiscoveredRoom
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
- * Manager to fetch and search public MUC rooms from https://search.jabber.network
- * Uses the JSON directory API (/api/1.0/rooms/unsafe, fallback /api/1.0/rooms) for
- * full multi-page discovery (25 rooms per page), with resilient HTML pagination
- * (/channels/{page}, /search?q=...&page={page}) and curated fallback directory.
+ * Manager to fetch and search public MUC rooms from https://search.jabber.network.
+ * - For empty queries (full channel browsing): uses /api/1.0/rooms/unsafe -> /api/1.0/rooms
+ *   with single-flight caching and /channels/{page} HTML fallback.
+ * - For search queries: uses cached directory (when already warm) or fast direct server search
+ *   (POST /api/1.0/search -> GET /search?q=...) with relevance-ranked pagination.
  */
 class JabberNetworkSearchManager {
     companion object {
@@ -25,8 +37,11 @@ class JabberNetworkSearchManager {
         private const val BASE_URL = "https://search.jabber.network"
         private const val API_ROOMS_UNSAFE_URL = "$BASE_URL/api/1.0/rooms/unsafe"
         private const val API_ROOMS_SAFE_URL = "$BASE_URL/api/1.0/rooms"
+        private const val API_SEARCH_URL = "$BASE_URL/api/1.0/search"
         const val PAGE_SIZE = 25
         private const val API_CACHE_TTL_MS = 5 * 60 * 1000L
+        private const val QUERY_CACHE_TTL_MS = 2 * 60 * 1000L
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         // Curated popular global XMPP public rooms for instant offline/network fallback
         private val CURATED_PUBLIC_ROOMS = listOf(
@@ -150,16 +165,45 @@ class JabberNetworkSearchManager {
         val nextPageUrl: String? = null
     )
 
-    private val client = OkHttpClient.Builder()
+    private data class CachedQueryEntry(
+        val rooms: List<DiscoveredRoom>,
+        val languages: Map<String, String>,
+        val tags: Map<String, List<String>>,
+        val fetchedAtMs: Long
+    )
+
+    private data class DirectoryIndex(
+        val rooms: List<DiscoveredRoom>,
+        val languages: Map<String, String>,
+        val tags: Map<String, List<String>>
+    )
+
+    private data class HttpFetchResult(
+        val isSuccess: Boolean,
+        val statusCode: Int,
+        val finalUrl: String,
+        val body: String
+    )
+
+    private val searchClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val bulkClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
     private val cacheLock = Any()
+    private val apiFetchMutex = Mutex()
     private var cachedApiRooms: List<DiscoveredRoom> = emptyList()
     private var cachedApiLanguages: Map<String, String> = emptyMap()
+    private var cachedApiTags: Map<String, List<String>> = emptyMap()
     private var cachedApiFetchedAtMs: Long = 0L
+    private val cachedQueryResults = mutableMapOf<String, CachedQueryEntry>()
     private val cachedHtmlPage1Jids = mutableMapOf<String, Set<String>>()
 
     suspend fun searchRooms(query: String = ""): Result<List<DiscoveredRoom>> =
@@ -174,87 +218,366 @@ class JabberNetworkSearchManager {
         val safePage = page.coerceAtLeast(1)
         val trimmedQuery = query.trim()
 
-        // 1. Primary path: JSON directory API (/api/1.0/rooms/unsafe -> /api/1.0/rooms)
-        // Gives the complete indexed directory so every Next Page slice is distinct and deterministic.
+        if (trimmedQuery.isNotBlank()) {
+            return@withContext searchWithQuery(
+                trimmedQuery = trimmedQuery,
+                safePage = safePage,
+                pageUrl = pageUrl,
+                forceRefresh = forceRefresh
+            )
+        }
+
+        // Empty query (full channel directory): prefer bulk JSON API for deterministic multi-page slicing
         val apiDirectory = getOrFetchApiDirectory(forceRefresh = forceRefresh)
-        if (apiDirectory.first.isNotEmpty()) {
+        if (apiDirectory.rooms.isNotEmpty()) {
             val paged = paginateRooms(
-                allRooms = apiDirectory.first,
-                roomLanguages = apiDirectory.second,
-                query = trimmedQuery,
+                allRooms = apiDirectory.rooms,
+                roomLanguages = apiDirectory.languages,
+                roomTags = apiDirectory.tags,
+                query = "",
                 page = safePage
             )
             Log.i(
                 TAG,
-                "API directory page=$safePage query='$trimmedQuery' -> ${paged.rooms.size} rooms (hasNext=${paged.hasNextPage})"
+                "API directory page=$safePage -> ${paged.rooms.size} rooms (hasNext=${paged.hasNextPage})"
             )
             return@withContext Result.success(paged)
         }
 
-        // 2. Fallback path: HTML scraping with candidate pagination URLs and duplicate-page guard
-        fetchHtmlPaged(
+        // Fallback for empty query: HTML /channels/{page}
+        val htmlResult = fetchHtmlPaged(
+            trimmedQuery = "",
+            safePage = safePage,
+            pageUrl = pageUrl
+        )
+        val htmlPaged = htmlResult.getOrNull()
+        if (htmlPaged != null && htmlPaged.rooms.isNotEmpty()) {
+            return@withContext htmlResult
+        }
+
+        if (safePage == 1 && pageUrl == null) {
+            return@withContext Result.success(
+                PagedDirectoryResult(
+                    rooms = CURATED_PUBLIC_ROOMS,
+                    currentPage = 1,
+                    hasNextPage = false
+                )
+            )
+        }
+        return@withContext Result.success(
+            PagedDirectoryResult(
+                rooms = emptyList(),
+                currentPage = safePage,
+                hasNextPage = false
+            )
+        )
+    }
+
+    private suspend fun searchWithQuery(
+        trimmedQuery: String,
+        safePage: Int,
+        pageUrl: String?,
+        forceRefresh: Boolean
+    ): Result<PagedDirectoryResult> {
+        val now = System.currentTimeMillis()
+        val queryKey = trimmedQuery.lowercase(Locale.ROOT)
+
+        // 1. If full API index is already warm in memory and not force-refreshing, slice with relevance ranking
+        val warmIndex = synchronized(cacheLock) {
+            if (!forceRefresh && cachedApiRooms.isNotEmpty() && (now - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
+                DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+            } else null
+        }
+        if (warmIndex != null) {
+            val paged = paginateRooms(
+                allRooms = warmIndex.rooms,
+                roomLanguages = warmIndex.languages,
+                roomTags = warmIndex.tags,
+                query = trimmedQuery,
+                page = safePage
+            )
+            if (paged.rooms.isNotEmpty() || safePage > 1) {
+                Log.i(TAG, "Warm directory search page=$safePage query='$trimmedQuery' -> ${paged.rooms.size} rooms")
+                return Result.success(paged)
+            }
+        }
+
+        // 2. Check cached server query results for fast deterministic pagination (when page > 1 or non-forced)
+        if (!forceRefresh) {
+            val cachedQuery = synchronized(cacheLock) {
+                cachedQueryResults[queryKey]?.takeIf { (now - it.fetchedAtMs) < QUERY_CACHE_TTL_MS }
+            }
+            if (cachedQuery != null && cachedQuery.rooms.isNotEmpty()) {
+                val paged = paginateRooms(
+                    allRooms = cachedQuery.rooms,
+                    roomLanguages = cachedQuery.languages,
+                    roomTags = cachedQuery.tags,
+                    query = trimmedQuery,
+                    page = safePage
+                )
+                return Result.success(paged)
+            }
+        } else {
+            synchronized(cacheLock) {
+                cachedQueryResults.remove(queryKey)
+            }
+        }
+
+        // 3. Direct fast Muclumbus JSON search API (POST /api/1.0/search)
+        var anyNetworkSucceeded = false
+        val apiSearchOutcome = fetchDirectApiSearch(trimmedQuery)
+        if (apiSearchOutcome.first) {
+            anyNetworkSucceeded = true
+        }
+        val apiSearchIndex = apiSearchOutcome.second
+        if (apiSearchIndex.rooms.isNotEmpty()) {
+            val ranked = rankRoomsForQuery(
+                rooms = apiSearchIndex.rooms,
+                roomLanguages = apiSearchIndex.languages,
+                roomTags = apiSearchIndex.tags,
+                query = trimmedQuery,
+                requireLocalMatch = false
+            )
+            synchronized(cacheLock) {
+                cachedQueryResults[queryKey] = CachedQueryEntry(
+                    rooms = ranked,
+                    languages = apiSearchIndex.languages,
+                    tags = apiSearchIndex.tags,
+                    fetchedAtMs = System.currentTimeMillis()
+                )
+            }
+            val paged = sliceRoomsPage(ranked, safePage, PAGE_SIZE)
+            Log.i(TAG, "Direct API search query='$trimmedQuery' page=$safePage -> ${paged.rooms.size} rooms")
+            return Result.success(paged)
+        }
+
+        // 4. Direct HTML search fallback (GET /search?q=...)
+        val htmlOutcome = fetchHtmlSearchPaged(
             trimmedQuery = trimmedQuery,
             safePage = safePage,
             pageUrl = pageUrl
         )
+        if (htmlOutcome.first) {
+            anyNetworkSucceeded = true
+        }
+        val htmlPaged = htmlOutcome.second
+        if (htmlPaged != null && htmlPaged.rooms.isNotEmpty()) {
+            val rankedHtml = rankRoomsForQuery(
+                rooms = htmlPaged.rooms,
+                roomLanguages = emptyMap(),
+                roomTags = emptyMap(),
+                query = trimmedQuery,
+                requireLocalMatch = false
+            )
+            Log.i(TAG, "Direct HTML search query='$trimmedQuery' page=$safePage -> ${rankedHtml.size} rooms")
+            return Result.success(htmlPaged.copy(rooms = rankedHtml))
+        }
+
+        // 5. Fallback to fetching full JSON directory if direct search endpoints returned nothing/failed
+        if (warmIndex == null) {
+            val fetchedIndex = getOrFetchApiDirectory(forceRefresh = forceRefresh)
+            if (fetchedIndex.rooms.isNotEmpty()) {
+                anyNetworkSucceeded = true
+                val paged = paginateRooms(
+                    allRooms = fetchedIndex.rooms,
+                    roomLanguages = fetchedIndex.languages,
+                    roomTags = fetchedIndex.tags,
+                    query = trimmedQuery,
+                    page = safePage
+                )
+                return Result.success(paged)
+            }
+        } else {
+            // Warm index already checked and found 0 matches
+            return Result.success(
+                PagedDirectoryResult(
+                    rooms = emptyList(),
+                    currentPage = safePage,
+                    hasNextPage = false
+                )
+            )
+        }
+
+        // 6. If the server responded HTTP 200 with genuinely 0 matches, return empty instead of unrelated curated items
+        if (anyNetworkSucceeded) {
+            return Result.success(
+                PagedDirectoryResult(
+                    rooms = emptyList(),
+                    currentPage = safePage,
+                    hasNextPage = false
+                )
+            )
+        }
+
+        // 7. Offline/network-error fallback
+        if (safePage == 1 && pageUrl == null) {
+            return Result.success(
+                PagedDirectoryResult(
+                    rooms = getFallbackRooms(trimmedQuery),
+                    currentPage = 1,
+                    hasNextPage = false
+                )
+            )
+        }
+        return Result.success(
+            PagedDirectoryResult(
+                rooms = emptyList(),
+                currentPage = safePage,
+                hasNextPage = false
+            )
+        )
     }
 
-    private fun getOrFetchApiDirectory(forceRefresh: Boolean): Pair<List<DiscoveredRoom>, Map<String, String>> {
+    private suspend fun fetchDirectApiSearch(trimmedQuery: String): Pair<Boolean, DirectoryIndex> {
+        // Muclumbus POST /api/1.0/search
+        try {
+            val payload = JSONObject().apply {
+                put("q", trimmedQuery)
+                put("min_users", 0)
+            }.toString()
+            val request = Request.Builder()
+                .url(API_SEARCH_URL)
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
+                .header("Accept", "application/json")
+                .build()
+            val result = executeCancellable(searchClient, request)
+            if (result.isSuccess && result.body.isNotBlank()) {
+                val parsed = parseJsonDirectoryWithTags(result.body)
+                if (parsed.rooms.isNotEmpty()) {
+                    return true to parsed
+                }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "POST $API_SEARCH_URL failed: ${e.message}")
+        }
+
+        // Try GET /api/1.0/search?q=... as secondary API endpoint
+        try {
+            val encoded = java.net.URLEncoder.encode(trimmedQuery, "UTF-8")
+            val request = Request.Builder()
+                .url("$API_SEARCH_URL?q=$encoded")
+                .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
+                .header("Accept", "application/json")
+                .build()
+            val result = executeCancellable(searchClient, request)
+            if (result.isSuccess && result.body.isNotBlank()) {
+                val parsed = parseJsonDirectoryWithTags(result.body)
+                if (parsed.rooms.isNotEmpty()) {
+                    return true to parsed
+                }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "GET $API_SEARCH_URL failed: ${e.message}")
+        }
+
+        return false to DirectoryIndex(emptyList(), emptyMap(), emptyMap())
+    }
+
+    private suspend fun getOrFetchApiDirectory(forceRefresh: Boolean): DirectoryIndex {
         val now = System.currentTimeMillis()
         synchronized(cacheLock) {
             if (!forceRefresh && cachedApiRooms.isNotEmpty() && (now - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
-                return cachedApiRooms to cachedApiLanguages
+                return DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
             }
         }
 
-        val endpoints = listOf(API_ROOMS_UNSAFE_URL, API_ROOMS_SAFE_URL)
-        for (endpoint in endpoints) {
-            try {
-                val request = Request.Builder()
-                    .url(endpoint)
-                    .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
-                    .header("Accept", "application/json")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        Log.w(TAG, "API $endpoint returned HTTP ${response.code}")
-                        return@use
+        return apiFetchMutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            synchronized(cacheLock) {
+                if (!forceRefresh && cachedApiRooms.isNotEmpty() && (recheckNow - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
+                    return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                }
+            }
+
+            val endpoints = listOf(API_ROOMS_UNSAFE_URL, API_ROOMS_SAFE_URL)
+            for (endpoint in endpoints) {
+                try {
+                    val request = Request.Builder()
+                        .url(endpoint)
+                        .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
+                        .header("Accept", "application/json")
+                        .build()
+                    val result = executeCancellable(bulkClient, request)
+                    if (!result.isSuccess) {
+                        Log.w(TAG, "API $endpoint returned HTTP ${result.statusCode}")
+                        continue
                     }
-                    val body = response.body?.string().orEmpty()
-                    if (body.isBlank()) return@use
-                    val parsed = parseJsonDirectoryResponse(body)
-                    if (parsed.first.isNotEmpty()) {
+                    if (result.body.isBlank()) continue
+                    val parsed = parseJsonDirectoryWithTags(result.body)
+                    if (parsed.rooms.isNotEmpty()) {
                         synchronized(cacheLock) {
-                            cachedApiRooms = parsed.first
-                            cachedApiLanguages = parsed.second
+                            cachedApiRooms = parsed.rooms
+                            cachedApiLanguages = parsed.languages
+                            cachedApiTags = parsed.tags
                             cachedApiFetchedAtMs = System.currentTimeMillis()
                         }
-                        Log.i(TAG, "Cached ${parsed.first.size} rooms from $endpoint")
-                        return parsed
+                        Log.i(TAG, "Cached ${parsed.rooms.size} rooms from $endpoint")
+                        return@withLock parsed
                     }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    Log.w(TAG, "Failed fetching JSON directory from $endpoint: ${e.message}")
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed fetching JSON directory from $endpoint: ${e.message}")
             }
-        }
 
-        synchronized(cacheLock) {
-            if (cachedApiRooms.isNotEmpty()) {
-                return cachedApiRooms to cachedApiLanguages
+            synchronized(cacheLock) {
+                if (cachedApiRooms.isNotEmpty()) {
+                    return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                }
             }
+            DirectoryIndex(emptyList(), emptyMap(), emptyMap())
         }
-        return emptyList<DiscoveredRoom>() to emptyMap()
     }
 
+    private suspend fun executeCancellable(httpClient: OkHttpClient, request: Request): HttpFetchResult =
+        suspendCancellableCoroutine { cont ->
+            val call = httpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        val bodyStr = try {
+                            res.body?.string().orEmpty()
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        val fetchResult = HttpFetchResult(
+                            isSuccess = res.isSuccessful,
+                            statusCode = res.code,
+                            finalUrl = res.request.url.toString(),
+                            body = bodyStr
+                        )
+                        if (cont.isActive) {
+                            cont.resume(fetchResult)
+                        }
+                    }
+                }
+            })
+        }
+
     fun parseJsonDirectoryResponse(jsonBody: String): Pair<List<DiscoveredRoom>, Map<String, String>> {
+        val parsed = parseJsonDirectoryWithTags(jsonBody)
+        return parsed.rooms to parsed.languages
+    }
+
+    private fun parseJsonDirectoryWithTags(jsonBody: String): DirectoryIndex {
         val trimmed = jsonBody.trim()
-        if (trimmed.isEmpty()) return emptyList<DiscoveredRoom>() to emptyMap()
+        if (trimmed.isEmpty()) return DirectoryIndex(emptyList(), emptyMap(), emptyMap())
 
         val root = try {
             JSONTokener(trimmed).nextValue()
         } catch (e: Exception) {
             Log.w(TAG, "Invalid JSON directory response: ${e.message}")
-            return emptyList<DiscoveredRoom>() to emptyMap()
+            return DirectoryIndex(emptyList(), emptyMap(), emptyMap())
         }
 
         val itemsArray: JSONArray? = when (root) {
@@ -264,16 +587,23 @@ class JabberNetworkSearchManager {
                     ?: root.optJSONArray("rooms")
                     ?: root.optJSONArray("results")
                     ?: root.optJSONArray("channels")
+                    ?: root.optJSONArray("data")
+                    ?: root.optJSONObject("result")?.let { resObj ->
+                        resObj.optJSONArray("items")
+                            ?: resObj.optJSONArray("rooms")
+                            ?: resObj.optJSONArray("results")
+                    }
             }
             else -> null
         }
         if (itemsArray == null || itemsArray.length() == 0) {
-            return emptyList<DiscoveredRoom>() to emptyMap()
+            return DirectoryIndex(emptyList(), emptyMap(), emptyMap())
         }
 
         val rooms = ArrayList<DiscoveredRoom>(itemsArray.length())
         val seenJids = HashSet<String>(itemsArray.length())
         val languages = HashMap<String, String>(itemsArray.length())
+        val tagsMap = HashMap<String, List<String>>()
 
         for (i in 0 until itemsArray.length()) {
             val obj = itemsArray.optJSONObject(i) ?: continue
@@ -298,6 +628,18 @@ class JabberNetworkSearchManager {
             val language = firstNonBlankString(obj, "language", "lang")
             if (language.isNotBlank()) {
                 languages[dedupKey] = language.lowercase(Locale.ROOT)
+            }
+
+            val tagsArr = obj.optJSONArray("tags")
+            if (tagsArr != null && tagsArr.length() > 0) {
+                val roomTags = ArrayList<String>(tagsArr.length())
+                for (tIdx in 0 until tagsArr.length()) {
+                    val tagVal = tagsArr.optString(tIdx, "").trim()
+                    if (tagVal.isNotBlank()) roomTags.add(tagVal.lowercase(Locale.ROOT))
+                }
+                if (roomTags.isNotEmpty()) {
+                    tagsMap[dedupKey] = roomTags
+                }
             }
 
             val isPasswordProtected = obj.optBoolean("password_protected", false) ||
@@ -332,7 +674,7 @@ class JabberNetworkSearchManager {
                 .thenBy { it.name.lowercase(Locale.ROOT) }
                 .thenBy { it.jid.lowercase(Locale.ROOT) }
         )
-        return sorted to languages
+        return DirectoryIndex(sorted, languages, tagsMap)
     }
 
     fun paginateRooms(
@@ -341,46 +683,231 @@ class JabberNetworkSearchManager {
         query: String,
         page: Int,
         pageSize: Int = PAGE_SIZE
+    ): PagedDirectoryResult = paginateRooms(
+        allRooms = allRooms,
+        roomLanguages = roomLanguages,
+        roomTags = emptyMap(),
+        query = query,
+        page = page,
+        pageSize = pageSize
+    )
+
+    private fun paginateRooms(
+        allRooms: List<DiscoveredRoom>,
+        roomLanguages: Map<String, String>,
+        roomTags: Map<String, List<String>>,
+        query: String,
+        page: Int,
+        pageSize: Int = PAGE_SIZE
+    ): PagedDirectoryResult {
+        val cleanQuery = query.trim()
+        val ranked = if (cleanQuery.isBlank()) {
+            allRooms
+        } else {
+            rankRoomsForQuery(
+                rooms = allRooms,
+                roomLanguages = roomLanguages,
+                roomTags = roomTags,
+                query = cleanQuery,
+                requireLocalMatch = true
+            )
+        }
+        return sliceRoomsPage(ranked, page, pageSize)
+    }
+
+    private fun sliceRoomsPage(
+        rooms: List<DiscoveredRoom>,
+        page: Int,
+        pageSize: Int
     ): PagedDirectoryResult {
         val safePage = page.coerceAtLeast(1)
         val safeSize = pageSize.coerceAtLeast(1)
-        val cleanQuery = query.trim()
-
-        val filtered = if (cleanQuery.isBlank()) {
-            allRooms
-        } else {
-            val tokens = cleanQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
-            allRooms.filter { room ->
-                val lang = roomLanguages[room.jid.lowercase(Locale.ROOT)].orEmpty()
-                tokens.all { token ->
-                    if (token.startsWith("lang:", ignoreCase = true)) {
-                        val targetLang = token.substringAfter(":").trim().lowercase(Locale.ROOT)
-                        targetLang.isBlank() || lang == targetLang || lang.startsWith("$targetLang-")
-                    } else {
-                        room.name.contains(token, ignoreCase = true) ||
-                            room.jid.contains(token, ignoreCase = true) ||
-                            room.description.contains(token, ignoreCase = true) ||
-                            room.subject.contains(token, ignoreCase = true) ||
-                            (lang.isNotBlank() && lang.equals(token, ignoreCase = true))
-                    }
-                }
-            }
-        }
-
         val fromIndex = (safePage - 1) * safeSize
-        if (fromIndex >= filtered.size) {
+        if (fromIndex >= rooms.size) {
             return PagedDirectoryResult(
                 rooms = emptyList(),
                 currentPage = safePage,
                 hasNextPage = false
             )
         }
-        val toIndex = minOf(fromIndex + safeSize, filtered.size)
+        val toIndex = minOf(fromIndex + safeSize, rooms.size)
         return PagedDirectoryResult(
-            rooms = filtered.subList(fromIndex, toIndex),
+            rooms = rooms.subList(fromIndex, toIndex),
             currentPage = safePage,
-            hasNextPage = toIndex < filtered.size
+            hasNextPage = toIndex < rooms.size
         )
+    }
+
+    private fun rankRoomsForQuery(
+        rooms: List<DiscoveredRoom>,
+        roomLanguages: Map<String, String>,
+        roomTags: Map<String, List<String>>,
+        query: String,
+        requireLocalMatch: Boolean
+    ): List<DiscoveredRoom> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return rooms
+
+        val rawTokens = cleanQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val langFilters = mutableListOf<String>()
+        val textTokens = mutableListOf<String>()
+        for (token in rawTokens) {
+            if (token.startsWith("lang:", ignoreCase = true)) {
+                val langCode = token.substringAfter(":").trim().lowercase(Locale.ROOT)
+                if (langCode.isNotBlank()) langFilters.add(langCode)
+            } else {
+                val cleaned = token.removePrefix("#")
+                if (cleaned.isNotBlank()) textTokens.add(cleaned)
+            }
+        }
+
+        val fullTextQuery = textTokens.joinToString(" ").lowercase(Locale.ROOT)
+        val scored = ArrayList<Pair<DiscoveredRoom, Int>>(rooms.size)
+
+        for (room in rooms) {
+            val jidLower = room.jid.lowercase(Locale.ROOT)
+            val lang = roomLanguages[jidLower].orEmpty()
+            val tags = roomTags[jidLower].orEmpty()
+
+            if (langFilters.isNotEmpty() && langFilters.none { target -> lang == target || lang.startsWith("$target-") }) {
+                if (requireLocalMatch) continue
+            }
+
+            val score = computeRelevanceScore(
+                room = room,
+                lang = lang,
+                tags = tags,
+                textTokens = textTokens,
+                fullTextQuery = fullTextQuery,
+                requireAllTokens = requireLocalMatch
+            )
+
+            if (score > 0 || !requireLocalMatch) {
+                scored.add(room to score)
+            }
+        }
+
+        // Fallback: if strict short-token matching yielded nothing, retry allowing substring description matches
+        if (scored.isEmpty() && requireLocalMatch && textTokens.any { it.length <= 2 }) {
+            for (room in rooms) {
+                val jidLower = room.jid.lowercase(Locale.ROOT)
+                val lang = roomLanguages[jidLower].orEmpty()
+                val tags = roomTags[jidLower].orEmpty()
+                if (langFilters.isNotEmpty() && langFilters.none { target -> lang == target || lang.startsWith("$target-") }) {
+                    continue
+                }
+                val score = computeRelevanceScore(
+                    room = room,
+                    lang = lang,
+                    tags = tags,
+                    textTokens = textTokens,
+                    fullTextQuery = fullTextQuery,
+                    requireAllTokens = true,
+                    allowShortSubstringInDesc = true
+                )
+                if (score > 0) scored.add(room to score)
+            }
+        }
+
+        return scored
+            .sortedWith(
+                compareByDescending<Pair<DiscoveredRoom, Int>> { it.first.occupantsCount }
+                    .thenByDescending { it.second }
+                    .thenBy { it.first.name.lowercase(Locale.ROOT) }
+                    .thenBy { it.first.jid.lowercase(Locale.ROOT) }
+            )
+            .map { it.first }
+    }
+
+    private fun computeRelevanceScore(
+        room: DiscoveredRoom,
+        lang: String,
+        tags: List<String>,
+        textTokens: List<String>,
+        fullTextQuery: String,
+        requireAllTokens: Boolean,
+        allowShortSubstringInDesc: Boolean = false
+    ): Int {
+        if (textTokens.isEmpty()) {
+            // Pure lang:xx query
+            return 1000 + minOf(room.occupantsCount, 999)
+        }
+
+        val nameLower = room.name.lowercase(Locale.ROOT)
+        val jidLower = room.jid.lowercase(Locale.ROOT)
+        val jidLocalLower = jidLower.substringBefore("@")
+        val jidDomainLower = jidLower.substringAfter("@", "")
+        val descLower = room.description.lowercase(Locale.ROOT)
+        val subjLower = room.subject.lowercase(Locale.ROOT)
+
+        var totalScore = 0
+
+        if (fullTextQuery.isNotBlank()) {
+            when {
+                nameLower == fullTextQuery -> totalScore += 10_000
+                jidLower == fullTextQuery || jidLocalLower == fullTextQuery -> totalScore += 9_500
+                (fullTextQuery.length >= 3 || allowShortSubstringInDesc) && nameLower.startsWith(fullTextQuery) -> totalScore += 5_000
+                (fullTextQuery.length >= 3 || allowShortSubstringInDesc) && jidLocalLower.startsWith(fullTextQuery) -> totalScore += 4_500
+                (fullTextQuery.length >= 3 || allowShortSubstringInDesc) && nameLower.contains(fullTextQuery) -> totalScore += 2_200
+                (fullTextQuery.length >= 3 || allowShortSubstringInDesc) && jidLower.contains(fullTextQuery) -> totalScore += 1_800
+            }
+        }
+
+        for (tokenRaw in textTokens) {
+            val token = tokenRaw.lowercase(Locale.ROOT)
+            val isShort = token.length <= 2
+            var tokenScore = 0
+
+            if (nameLower == token) tokenScore = maxOf(tokenScore, 4000)
+            if (jidLocalLower == token || jidLower == token) tokenScore = maxOf(tokenScore, 3800)
+
+            if (containsWord(nameLower, token)) tokenScore = maxOf(tokenScore, 2200)
+            if (containsWord(jidLocalLower, token)) tokenScore = maxOf(tokenScore, 1900)
+            if (jidDomainLower.contains(token) && token.length >= 3) tokenScore = maxOf(tokenScore, 900)
+
+            if ((!isShort || allowShortSubstringInDesc) && nameLower.contains(token)) {
+                tokenScore = maxOf(tokenScore, if (isShort) 650 else 1200)
+            }
+            if ((!isShort || allowShortSubstringInDesc) && jidLower.contains(token)) {
+                tokenScore = maxOf(tokenScore, if (isShort) 550 else 950)
+            }
+
+            if (tags.any { it == token }) tokenScore = maxOf(tokenScore, 900)
+            else if (!isShort && tags.any { it.contains(token) }) tokenScore = maxOf(tokenScore, 500)
+
+            if (lang.isNotBlank() && (lang == token || lang.startsWith("$token-"))) {
+                tokenScore = maxOf(tokenScore, 700)
+            }
+
+            if (containsWord(descLower, token) || containsWord(subjLower, token)) {
+                tokenScore = maxOf(tokenScore, 320)
+            } else if ((!isShort || allowShortSubstringInDesc) && (descLower.contains(token) || subjLower.contains(token))) {
+                tokenScore = maxOf(tokenScore, 60)
+            }
+
+            if (tokenScore == 0) {
+                if (requireAllTokens) return 0
+            } else {
+                totalScore += tokenScore
+            }
+        }
+
+        if (totalScore == 0) return 0
+        // Bounded popularity tie-breaker so high-occupant unrelated rooms cannot outrank exact name/JID matches
+        return totalScore + minOf(room.occupantsCount, 800)
+    }
+
+    private fun containsWord(text: String, word: String): Boolean {
+        if (text.isEmpty() || word.isEmpty()) return false
+        var index = text.indexOf(word)
+        while (index >= 0) {
+            val beforeOk = index == 0 || !text[index - 1].isLetterOrDigit()
+            val afterIdx = index + word.length
+            val afterOk = afterIdx == text.length || !text[afterIdx].isLetterOrDigit()
+            if (beforeOk && afterOk) return true
+            index = text.indexOf(word, startIndex = index + 1)
+        }
+        return false
     }
 
     private fun firstNonBlankString(obj: JSONObject, vararg keys: String): String {
@@ -405,15 +932,35 @@ class JabberNetworkSearchManager {
         }
     }
 
-    private fun fetchHtmlPaged(
+    private suspend fun fetchHtmlPaged(
         trimmedQuery: String,
         safePage: Int,
         pageUrl: String?
     ): Result<PagedDirectoryResult> {
+        val outcome = fetchHtmlSearchPaged(trimmedQuery, safePage, pageUrl)
+        val paged = outcome.second
+        if (paged != null) {
+            return Result.success(paged)
+        }
+        return Result.success(
+            PagedDirectoryResult(
+                rooms = emptyList(),
+                currentPage = safePage,
+                hasNextPage = false
+            )
+        )
+    }
+
+    private suspend fun fetchHtmlSearchPaged(
+        trimmedQuery: String,
+        safePage: Int,
+        pageUrl: String?
+    ): Pair<Boolean, PagedDirectoryResult?> {
         val candidateUrls = buildHtmlCandidateUrls(trimmedQuery, safePage, pageUrl)
         val page1Jids = synchronized(cacheLock) {
             cachedHtmlPage1Jids[trimmedQuery.lowercase(Locale.ROOT)].orEmpty()
         }
+        var anyHttp200 = false
 
         for (url in candidateUrls) {
             try {
@@ -423,79 +970,60 @@ class JabberNetworkSearchManager {
                     .header("Accept", "text/html,application/xhtml+xml")
                     .build()
 
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        Log.w(TAG, "HTTP error ${response.code} from $url")
-                        return@use
-                    }
+                val res = executeCancellable(searchClient, request)
+                if (!res.isSuccess) {
+                    Log.w(TAG, "HTTP error ${res.statusCode} from $url")
+                    continue
+                }
+                anyHttp200 = true
+                val finalUrl = res.finalUrl
+                val html = res.body
+                val parsedRooms = parseHtmlRoomCards(html)
+                if (parsedRooms.isEmpty()) continue
 
-                    val finalUrl = response.request.url.toString()
-                    val html = response.body?.string().orEmpty()
-                    val parsedRooms = parseHtmlRoomCards(html)
-                    if (parsedRooms.isEmpty()) return@use
-
-                    if (safePage == 1) {
-                        val jidSet = parsedRooms.map { it.jid.lowercase(Locale.ROOT) }.toSet()
-                        synchronized(cacheLock) {
-                            cachedHtmlPage1Jids[trimmedQuery.lowercase(Locale.ROOT)] = jidSet
-                        }
-                        val nextUrl = parseNextPageUrl(html, trimmedQuery, safePage, parsedRooms.size)
-                            ?.takeUnless { it.equals(finalUrl, ignoreCase = true) || it.equals(url, ignoreCase = true) }
-                        Log.i(TAG, "HTML parsed ${parsedRooms.size} rooms from $finalUrl (page=1, hasNext=${nextUrl != null})")
-                        return Result.success(
-                            PagedDirectoryResult(
-                                rooms = parsedRooms,
-                                currentPage = 1,
-                                hasNextPage = nextUrl != null,
-                                nextPageUrl = nextUrl
-                            )
-                        )
+                if (safePage == 1) {
+                    val jidSet = parsedRooms.map { it.jid.lowercase(Locale.ROOT) }.toSet()
+                    synchronized(cacheLock) {
+                        cachedHtmlPage1Jids[trimmedQuery.lowercase(Locale.ROOT)] = jidSet
                     }
-
-                    // For page > 1: guard against servers ignoring the page param or redirecting back to page 1
-                    val distinctNewRooms = if (page1Jids.isNotEmpty()) {
-                        parsedRooms.filter { !page1Jids.contains(it.jid.lowercase(Locale.ROOT)) }
-                    } else {
-                        parsedRooms
-                    }
-                    if (distinctNewRooms.isEmpty()) {
-                        Log.w(TAG, "HTML $finalUrl returned identical rooms to page 1; trying next candidate")
-                        return@use
-                    }
-
                     val nextUrl = parseNextPageUrl(html, trimmedQuery, safePage, parsedRooms.size)
                         ?.takeUnless { it.equals(finalUrl, ignoreCase = true) || it.equals(url, ignoreCase = true) }
-                    Log.i(TAG, "HTML parsed ${distinctNewRooms.size} new rooms from $finalUrl (page=$safePage)")
-                    return Result.success(
-                        PagedDirectoryResult(
-                            rooms = distinctNewRooms,
-                            currentPage = safePage,
-                            hasNextPage = nextUrl != null,
-                            nextPageUrl = nextUrl
-                        )
+                    Log.i(TAG, "HTML parsed ${parsedRooms.size} rooms from $finalUrl (page=1, hasNext=${nextUrl != null})")
+                    return true to PagedDirectoryResult(
+                        rooms = parsedRooms,
+                        currentPage = 1,
+                        hasNextPage = nextUrl != null,
+                        nextPageUrl = nextUrl
                     )
                 }
+
+                // For page > 1: guard against servers ignoring the page param or redirecting back to page 1
+                val distinctNewRooms = if (page1Jids.isNotEmpty()) {
+                    parsedRooms.filter { !page1Jids.contains(it.jid.lowercase(Locale.ROOT)) }
+                } else {
+                    parsedRooms
+                }
+                if (distinctNewRooms.isEmpty()) {
+                    Log.w(TAG, "HTML $finalUrl returned identical rooms to page 1; trying next candidate")
+                    continue
+                }
+
+                val nextUrl = parseNextPageUrl(html, trimmedQuery, safePage, parsedRooms.size)
+                    ?.takeUnless { it.equals(finalUrl, ignoreCase = true) || it.equals(url, ignoreCase = true) }
+                Log.i(TAG, "HTML parsed ${distinctNewRooms.size} new rooms from $finalUrl (page=$safePage)")
+                return true to PagedDirectoryResult(
+                    rooms = distinctNewRooms,
+                    currentPage = safePage,
+                    hasNextPage = nextUrl != null,
+                    nextPageUrl = nextUrl
+                )
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w(TAG, "HTML fetch failed for $url: ${e.message}")
             }
         }
 
-        if (safePage == 1 && pageUrl == null) {
-            return Result.success(
-                PagedDirectoryResult(
-                    rooms = getFallbackRooms(trimmedQuery),
-                    currentPage = 1,
-                    hasNextPage = false
-                )
-            )
-        }
-        return Result.success(
-            PagedDirectoryResult(
-                rooms = emptyList(),
-                currentPage = safePage,
-                hasNextPage = false
-            )
-        )
+        return anyHttp200 to null
     }
 
     private fun buildHtmlCandidateUrls(
@@ -595,26 +1123,25 @@ class JabberNetworkSearchManager {
         return null
     }
 
-    private fun parseHtmlRoomCards(html: String): List<DiscoveredRoom> {
+    fun parseHtmlRoomCards(html: String): List<DiscoveredRoom> {
         val rooms = mutableListOf<DiscoveredRoom>()
-        val cardStartRegex = Regex("<li\\b[^>]*class=['\"][^'\"]*\\broomcard\\b[^'\"]*['\"][^>]*>", RegexOption.IGNORE_CASE)
+        val seenJids = HashSet<String>()
+        val cardStartRegex = Regex(
+            "<(?:li|div|article|tr)\\b[^>]*class=['\"][^'\"]*\\broomcard\\b[^'\"]*['\"][^>]*>",
+            RegexOption.IGNORE_CASE
+        )
         val starts = cardStartRegex.findAll(html).toList()
-        if (starts.isEmpty()) return emptyList()
 
-        val jidPattern = Pattern.compile("href=['\"]xmpp:([^?\"#\\s]+)\\?join['\"]", Pattern.CASE_INSENSITIVE)
+        val jidPattern = Pattern.compile("href=['\"]xmpp:([^?\"#\\s]+)(?:\\?[^'\"#\\s]*)?['\"]", Pattern.CASE_INSENSITIVE)
         val altJidPattern = Pattern.compile("class=['\"][^'\"]*\\baddress\\b[^'\"]*['\"][^>]*>([^<]+)<", Pattern.CASE_INSENSITIVE)
-        val titlePattern = Pattern.compile("<h3[^>]*class=['\"][^'\"]*\\btitle\\b[^'\"]*['\"][^>]*>(.*?)</h3>", Pattern.DOTALL or Pattern.CASE_INSENSITIVE)
+        val titlePattern = Pattern.compile("<h[234][^>]*>(.*?)</h[234]>", Pattern.DOTALL or Pattern.CASE_INSENSITIVE)
         val usersPattern = Pattern.compile("data-content=['\"](\\d+)['\"]", Pattern.CASE_INSENSITIVE)
+        val altUsersPattern = Pattern.compile("(\\d+)\\s*(?:users|occupants|members|online)", Pattern.CASE_INSENSITIVE)
         val descrPattern = Pattern.compile("<p[^>]*class=['\"][^'\"]*\\bdescr\\b[^'\"]*['\"][^>]*>(.*?)</p>", Pattern.DOTALL or Pattern.CASE_INSENSITIVE)
+        val altDescrPattern = Pattern.compile("<p[^>]*>(.*?)</p>", Pattern.DOTALL or Pattern.CASE_INSENSITIVE)
         val imgPattern = Pattern.compile("<img[^>]+(?:src|data-src)=['\"]?([^'\"\\s>]+)['\"]?", Pattern.CASE_INSENSITIVE)
 
-        for (i in starts.indices) {
-            val startIdx = starts[i].range.last + 1
-            val endIdx = if (i + 1 < starts.size) starts[i + 1].range.first else html.length
-            if (startIdx >= endIdx) continue
-            val cardHtml = html.substring(startIdx, endIdx)
-
-            // 1. Extract JID
+        fun parseCardBlock(cardHtml: String) {
             var jid = ""
             val jidMatcher = jidPattern.matcher(cardHtml)
             if (jidMatcher.find()) {
@@ -625,57 +1152,57 @@ class JabberNetworkSearchManager {
                     jid = altJidMatcher.group(1)?.trim() ?: ""
                 }
             }
+            if (jid.isBlank() || !jid.contains("@")) return
+            val dedupKey = jid.lowercase(Locale.ROOT)
+            if (!seenJids.add(dedupKey)) return
 
-            if (jid.isBlank() || !jid.contains("@")) continue
-
-            // 2. Extract Room Title / Name
             var name = jid.substringBefore("@")
             val titleMatcher = titlePattern.matcher(cardHtml)
             if (titleMatcher.find()) {
-                val rawTitle = titleMatcher.group(1) ?: ""
-                val cleanTitle = cleanHtml(rawTitle)
-                if (cleanTitle.isNotBlank()) {
-                    name = cleanTitle
-                }
+                val cleanTitle = cleanHtml(titleMatcher.group(1) ?: "")
+                if (cleanTitle.isNotBlank()) name = cleanTitle
             }
 
-            // 3. Extract Online Users Count
             var occupantsCount = 0
             val usersMatcher = usersPattern.matcher(cardHtml)
             if (usersMatcher.find()) {
                 occupantsCount = usersMatcher.group(1)?.toIntOrNull() ?: 0
+            } else {
+                val altUsersMatcher = altUsersPattern.matcher(cleanHtml(cardHtml))
+                if (altUsersMatcher.find()) {
+                    occupantsCount = altUsersMatcher.group(1)?.toIntOrNull() ?: 0
+                }
             }
 
-            // 4. Extract Description
             var description = ""
             val descrMatcher = descrPattern.matcher(cardHtml)
             if (descrMatcher.find()) {
-                val rawDesc = descrMatcher.group(1) ?: ""
-                description = cleanHtml(rawDesc)
+                description = cleanHtml(descrMatcher.group(1) ?: "")
+            } else {
+                val altDescrMatcher = altDescrPattern.matcher(cardHtml)
+                if (altDescrMatcher.find()) {
+                    val candidate = cleanHtml(altDescrMatcher.group(1) ?: "")
+                    if (!candidate.equals(jid, ignoreCase = true) && !candidate.equals(name, ignoreCase = true)) {
+                        description = candidate
+                    }
+                }
             }
 
             var avatarUrl: String? = null
             val imgMatcher = imgPattern.matcher(cardHtml)
             while (imgMatcher.find()) {
-                val rawSrc = imgMatcher.group(1)?.trim() ?: ""
-                if (rawSrc.isNotBlank() && !rawSrc.startsWith("data:", ignoreCase = true)) {
-                    avatarUrl = when {
-                        rawSrc.startsWith("http://", ignoreCase = true) || rawSrc.startsWith("https://", ignoreCase = true) -> rawSrc
-                        rawSrc.startsWith("//") -> "https:$rawSrc"
-                        rawSrc.startsWith("/") -> "$BASE_URL$rawSrc"
-                        else -> "$BASE_URL/$rawSrc"
-                    }
+                val normalized = normalizeImageUrl(imgMatcher.group(1)?.trim().orEmpty())
+                if (normalized != null) {
+                    avatarUrl = normalized
                     break
                 }
             }
-
-            val serviceJid = jid.substringAfter("@")
 
             rooms.add(
                 DiscoveredRoom(
                     jid = jid,
                     name = name,
-                    serviceJid = serviceJid,
+                    serviceJid = jid.substringAfter("@"),
                     description = description,
                     occupantsCount = occupantsCount,
                     subject = description.take(60),
@@ -685,6 +1212,31 @@ class JabberNetworkSearchManager {
                     avatarUrl = avatarUrl
                 )
             )
+        }
+
+        if (starts.isNotEmpty()) {
+            for (i in starts.indices) {
+                val startIdx = starts[i].range.last + 1
+                val endIdx = if (i + 1 < starts.size) starts[i + 1].range.first else html.length
+                if (startIdx >= endIdx) continue
+                parseCardBlock(html.substring(startIdx, endIdx))
+            }
+            if (rooms.isNotEmpty()) return rooms
+        }
+
+        // Resilient fallback if HTML template changed from class="roomcard": extract context around xmpp:...?join links
+        val xmppLinkRegex = Regex("href=['\"]xmpp:([^?\"#\\s]+)\\?join['\"]", RegexOption.IGNORE_CASE)
+        val linkMatches = xmppLinkRegex.findAll(html).toList()
+        for (match in linkMatches) {
+            val anchorIdx = match.range.first
+            val liStart = html.lastIndexOf("<li", anchorIdx, ignoreCase = true)
+            val divStart = html.lastIndexOf("<div", anchorIdx, ignoreCase = true)
+            val blockStart = maxOf(0, maxOf(liStart, divStart).takeIf { it >= 0 && anchorIdx - it < 1200 } ?: (anchorIdx - 400))
+            val liEnd = html.indexOf("</li>", anchorIdx, ignoreCase = true)
+            val blockEnd = minOf(html.length, if (liEnd in (anchorIdx + 1)..(anchorIdx + 1500)) liEnd + 5 else (anchorIdx + 900))
+            if (blockStart < blockEnd) {
+                parseCardBlock(html.substring(blockStart, blockEnd))
+            }
         }
 
         return rooms
@@ -705,12 +1257,12 @@ class JabberNetworkSearchManager {
 
     private fun getFallbackRooms(query: String): List<DiscoveredRoom> {
         if (query.isBlank()) return CURATED_PUBLIC_ROOMS
-        val q = query.lowercase()
-        return CURATED_PUBLIC_ROOMS.filter {
-            it.name.lowercase().contains(q) ||
-            it.jid.lowercase().contains(q) ||
-            it.description.lowercase().contains(q) ||
-            it.subject.lowercase().contains(q)
-        }
+        return rankRoomsForQuery(
+            rooms = CURATED_PUBLIC_ROOMS,
+            roomLanguages = emptyMap(),
+            roomTags = emptyMap(),
+            query = query,
+            requireLocalMatch = true
+        )
     }
 }

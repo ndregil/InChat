@@ -176,12 +176,13 @@ data class ContactEntity(
             ver = clientCapsVer.takeIf { it.isNotBlank() },
             node = clientCapsNode.takeIf { it.isNotBlank() }
         )
-        val caps = cached ?: if (clientCapsNode.isNotBlank()) {
+        val caps = cached ?: if (clientCapsNode.isNotBlank() || clientCapsName.isNotBlank()) {
             com.ndregil.inchat.data.model.ClientCaps.resolveFor(
                 name = "",
                 jid = jid,
                 node = clientCapsNode,
-                ver = clientCapsVer
+                ver = clientCapsVer,
+                identityName = clientCapsName
             )
         } else {
             com.ndregil.inchat.data.model.ClientCaps()

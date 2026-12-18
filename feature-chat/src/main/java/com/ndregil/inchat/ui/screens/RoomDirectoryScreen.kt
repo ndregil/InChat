@@ -160,6 +160,7 @@ fun RoomDirectoryScreen(
     isLoading: Boolean,
     isServicesLoading: Boolean,
     serverDomain: String,
+    activeSearchQuery: String = "",
     onRefresh: (String) -> Unit,
     onDiscoverLocal: () -> Unit,
     onJoinRoom: (PublicDirectoryRoom) -> Unit,
@@ -198,6 +199,7 @@ fun RoomDirectoryScreen(
     val coroutineScope = rememberCoroutineScope()
     val directoryListState = rememberLazyListState()
     val searchFocusRequester = remember { FocusRequester() }
+    val discoFocusRequester = remember { FocusRequester() }
 
     val hasMultiAccount = availableAccounts.size > 1
     var fallbackSelectedAccountJid by rememberSaveable {
@@ -230,7 +232,7 @@ fun RoomDirectoryScreen(
     }
 
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf(activeSearchQuery) }
     var discoInput by rememberSaveable(serverDiscoResult.targetJid) {
         mutableStateOf(serverDiscoResult.targetJid)
     }
@@ -245,7 +247,14 @@ fun RoomDirectoryScreen(
     var pendingAccountAction by remember { mutableStateOf<PendingDiscoverAccountAction?>(null) }
 
     var hasRequestedInitialDirectory by rememberSaveable { mutableStateOf(false) }
-    var lastDispatchedSearchQuery by rememberSaveable { mutableStateOf(searchQuery) }
+    var lastDispatchedSearchQuery by rememberSaveable { mutableStateOf(activeSearchQuery) }
+
+    LaunchedEffect(activeSearchQuery) {
+        if (activeSearchQuery.trim() != lastDispatchedSearchQuery.trim()) {
+            searchQuery = activeSearchQuery
+            lastDispatchedSearchQuery = activeSearchQuery
+        }
+    }
 
     BackHandler(enabled = isSearchOpen) {
         isSearchOpen = false
@@ -254,16 +263,18 @@ fun RoomDirectoryScreen(
 
     LaunchedEffect(isSearchOpen) {
         if (isSearchOpen) {
+            delay(50L)
             runCatching { searchFocusRequester.requestFocus() }
         }
     }
 
     fun dispatchDirectorySearch(query: String, page: Int = 1) {
-        lastDispatchedSearchQuery = query
+        val clean = query.trim()
+        lastDispatchedSearchQuery = clean
         if (onLoadPage != null) {
-            onLoadPage(query, page)
+            onLoadPage(clean, page)
         } else {
-            onRefresh(query)
+            onRefresh(clean)
         }
     }
 
@@ -321,7 +332,7 @@ fun RoomDirectoryScreen(
     LaunchedEffect(discoveryMode) {
         if (discoveryMode == 0 && !hasRequestedInitialDirectory) {
             hasRequestedInitialDirectory = true
-            if (directoryRooms.isEmpty() && !isLoading) {
+            if (directoryRooms.isEmpty() && !isLoading && searchQuery.isBlank() && activeSearchQuery.isBlank()) {
                 dispatchDirectorySearch("", page = 1)
             }
         }
@@ -329,10 +340,11 @@ fun RoomDirectoryScreen(
 
     LaunchedEffect(searchQuery, discoveryMode) {
         if (discoveryMode != 0) return@LaunchedEffect
-        if (searchQuery == lastDispatchedSearchQuery) return@LaunchedEffect
+        val clean = searchQuery.trim()
+        if (clean == lastDispatchedSearchQuery.trim()) return@LaunchedEffect
         delay(400L)
-        if (searchQuery != lastDispatchedSearchQuery) {
-            dispatchDirectorySearch(searchQuery, page = 1)
+        if (searchQuery.trim() != lastDispatchedSearchQuery.trim()) {
+            dispatchDirectorySearch(searchQuery.trim(), page = 1)
         }
     }
 
@@ -518,18 +530,8 @@ fun RoomDirectoryScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             if (isSearchOpen) {
-                val activeText = when (discoveryMode) {
-                    0 -> searchQuery
-                    1 -> discoInput
-                    else -> localServiceFilterQuery
-                }
-                val activePlaceholder = when (discoveryMode) {
-                    0 -> strings.searchRoomDirPlaceholder
-                    1 -> strings.discoDomainPlaceholder
-                    else -> strings.filterResultsPlaceholder
-                }
                 CompactTopBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    containerColor = MaterialTheme.colorScheme.surface,
                     navigationIcon = {
                         IconButton(
                             onClick = {
@@ -548,72 +550,70 @@ fun RoomDirectoryScreen(
                         }
                     },
                     title = {
-                        Box(
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 2.dp),
-                            contentAlignment = Alignment.CenterStart
+                                .height(38.dp)
                         ) {
-                            if (activeText.isEmpty()) {
-                                Text(
-                                    text = activePlaceholder,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = strings.searchRoomDirPlaceholder,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontSize = 13.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { newVal ->
+                                        searchQuery = newVal
+                                        if (discoveryMode != 0) {
+                                            discoHistory.clear()
+                                            discoveryMode = 0
+                                        }
+                                    },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            focusManager.clearFocus()
+                                            discoveryMode = 0
+                                            dispatchDirectorySearch(searchQuery, page = 1)
+                                            coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(searchFocusRequester)
+                                        .testTag("search_directory_input")
                                 )
                             }
-                            BasicTextField(
-                                value = activeText,
-                                onValueChange = { newVal ->
-                                    when (discoveryMode) {
-                                        0 -> searchQuery = newVal
-                                        1 -> discoInput = newVal
-                                        else -> localServiceFilterQuery = newVal
-                                    }
-                                },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        focusManager.clearFocus()
-                                        when (discoveryMode) {
-                                            0 -> dispatchDirectorySearch(searchQuery, page = 1)
-                                            1 -> {
-                                                if (discoInput.isNotBlank()) {
-                                                    triggerDisco(discoInput)
-                                                    isSearchOpen = false
-                                                }
-                                            }
-                                            else -> Unit
-                                        }
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(searchFocusRequester)
-                                    .testTag(if (discoveryMode == 1) "disco_server_input" else "search_directory_input")
-                            )
                         }
                     },
                     actions = {
-                        if (activeText.isNotEmpty()) {
+                        if (searchQuery.isNotEmpty()) {
                             IconButton(
                                 onClick = {
-                                    when (discoveryMode) {
-                                        0 -> {
-                                            searchQuery = ""
-                                            dispatchDirectorySearch("", page = 1)
-                                        }
-                                        1 -> discoInput = ""
-                                        else -> localServiceFilterQuery = ""
-                                    }
+                                    searchQuery = ""
+                                    discoveryMode = 0
+                                    dispatchDirectorySearch("", page = 1)
+                                    coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
                                 },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -626,29 +626,24 @@ fun RoomDirectoryScreen(
                                 )
                             }
                         }
-                        if (discoveryMode == 0 || discoveryMode == 1) {
-                            IconButton(
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    if (discoveryMode == 0) {
-                                        dispatchDirectorySearch(searchQuery, page = 1)
-                                    } else if (discoInput.isNotBlank()) {
-                                        triggerDisco(discoInput)
-                                        isSearchOpen = false
-                                    }
-                                },
-                                enabled = discoveryMode == 0 || (discoInput.isNotBlank() && !isDiscoServerLoading),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag(if (discoveryMode == 1) "btn_disco_server" else "btn_submit_discover_search")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = if (discoveryMode == 1) strings.discoBtn else strings.searchHint,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                        IconButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                discoveryMode = 0
+                                dispatchDirectorySearch(searchQuery, page = 1)
+                                coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
+                            },
+                            enabled = true,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_submit_discover_search")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = strings.searchHint,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 )
@@ -712,7 +707,13 @@ fun RoomDirectoryScreen(
                     },
                     actions = {
                         IconButton(
-                            onClick = { isSearchOpen = true },
+                            onClick = {
+                                if (discoveryMode != 0) {
+                                    discoHistory.clear()
+                                    discoveryMode = 0
+                                }
+                                isSearchOpen = true
+                            },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("btn_toggle_discover_search")
@@ -863,6 +864,67 @@ fun RoomDirectoryScreen(
             }
 
             if (discoveryMode == 0) {
+                if (!isSearchOpen) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { isSearchOpen = true }
+                            .testTag("global_search_inline_trigger"),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (searchQuery.isNotBlank()) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = strings.searchBtnLabel,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = searchQuery.ifBlank { strings.searchRoomDirPlaceholder },
+                                    fontSize = 12.5.sp,
+                                    color = if (searchQuery.isNotBlank()) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (searchQuery.isNotBlank()) {
+                                    Text(
+                                        text = strings.searchBtnLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 // Compact topic filter pills
                 LazyRow(
                     modifier = Modifier
@@ -947,6 +1009,102 @@ fun RoomDirectoryScreen(
                     }
                 }
             } else if (discoveryMode == 1) {
+                // Dedicated Disco Server domain input bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Router,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (discoInput.isEmpty()) {
+                                    Text(
+                                        text = strings.discoDomainPlaceholder,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = discoInput,
+                                    onValueChange = { discoInput = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            focusManager.clearFocus()
+                                            triggerDisco(discoInput)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(discoFocusRequester)
+                                        .testTag("disco_server_input")
+                                )
+                            }
+                            if (discoInput.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(CircleShape)
+                                        .clickable { discoInput = "" },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = strings.clearSearch,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            focusManager.clearFocus()
+                            triggerDisco(discoInput)
+                        },
+                        enabled = discoInput.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_execute_disco_server")
+                    ) {
+                        Text(strings.discoBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 if (discoHistory.isNotEmpty()) {
                     val parentTarget = discoHistory.last()
                     Row(
@@ -1257,6 +1415,7 @@ fun RoomDirectoryScreen(
                         }
                     }
                     base.distinctBy { it.jid }
+                        .sortedByDescending { it.occupantsCount }
                 }
 
                 when {
@@ -1334,7 +1493,13 @@ fun RoomDirectoryScreen(
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Button(
-                                    onClick = { isSearchOpen = true },
+                                    onClick = {
+                                        if (discoInput.isNotBlank()) {
+                                            triggerDisco(discoInput)
+                                        } else {
+                                            runCatching { discoFocusRequester.requestFocus() }
+                                        }
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)

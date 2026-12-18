@@ -83,6 +83,19 @@ fun getClientPlatformColor(platform: ClientPlatform): Color {
     }
 }
 
+private val drawableValidationCache = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
+
+private fun isValidDrawableResource(context: android.content.Context, resId: Int?): Boolean {
+    if (resId == null || resId == 0) return false
+    return drawableValidationCache.getOrPut(resId) {
+        try {
+            context.resources.getResourceTypeName(resId) == "drawable"
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
 @Composable
 fun ClientCapsIcon(
     platform: ClientPlatform = ClientPlatform.UNKNOWN,
@@ -95,22 +108,14 @@ fun ClientCapsIcon(
     val effectivePlatform = if (platform != ClientPlatform.UNKNOWN) platform else (clientCaps?.platform ?: ClientPlatform.UNKNOWN)
     val context = LocalContext.current
 
-    val resolvedDrawableRes = remember(iconRes, clientCaps?.clientName) {
-        fun isDrawableRes(resId: Int?): Boolean {
-            if (resId == null || resId == 0) return false
-            return try {
-                context.resources.getResourceTypeName(resId) == "drawable"
-            } catch (_: Exception) {
-                false
-            }
-        }
+    val bridge = com.ndregil.inchat.core.ClientRegistryBridge.get()
+    val resolvedDrawableRes = remember(iconRes, clientCaps?.clientName, bridge != null) {
         val capsName = clientCaps?.clientName
         when {
-            isDrawableRes(iconRes) -> iconRes
+            isValidDrawableResource(context, iconRes) -> iconRes
             !capsName.isNullOrBlank() -> {
-                val fallback = com.ndregil.inchat.core.ClientRegistryBridge.get()
-                    ?.resolveExactIconRes(capsName)
-                if (isDrawableRes(fallback)) fallback else null
+                val fallback = bridge?.resolveExactIconRes(capsName)
+                if (isValidDrawableResource(context, fallback)) fallback else null
             }
             else -> null
         }
@@ -119,7 +124,7 @@ fun ClientCapsIcon(
     if (resolvedDrawableRes != null) {
         Image(
             painter = painterResource(id = resolvedDrawableRes),
-            contentDescription = contentDescription ?: clientCaps?.clientName,
+            contentDescription = contentDescription ?: clientCaps?.clientName?.takeIf { it.isNotBlank() } ?: "Client Caps Icon",
             modifier = modifier
         )
     } else if (effectivePlatform != ClientPlatform.UNKNOWN || (clientCaps != null && clientCaps.clientName.isNotBlank())) {
@@ -127,7 +132,7 @@ fun ClientCapsIcon(
         val color = tint ?: getClientPlatformColor(effectivePlatform)
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription ?: "Client Caps Icon",
+            contentDescription = contentDescription ?: clientCaps?.clientName?.takeIf { it.isNotBlank() } ?: "Client Caps Icon",
             tint = color,
             modifier = modifier
         )
@@ -326,7 +331,7 @@ fun ClientCapsDialog(
                     }
                 }
 
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = onDismiss) {
                     Icon(imageVector = Icons.Default.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))
                 }
             }

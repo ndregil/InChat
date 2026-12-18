@@ -30,6 +30,7 @@ import com.ndregil.inchat.data.network.fcm.FcmPushManager
 import com.ndregil.inchat.data.repository.SendMessageOutcome
 import com.ndregil.inchat.data.repository.XmppRepository
 import org.jivesoftware.smackx.omemo.trust.TrustState
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -1033,6 +1034,12 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _directoryHasNextPage = MutableStateFlow(false)
     val directoryHasNextPage: StateFlow<Boolean> = _directoryHasNextPage.asStateFlow()
+
+    private val _directoryQuery = MutableStateFlow("")
+    val directoryQuery: StateFlow<String> = _directoryQuery.asStateFlow()
+
+    private val _hasLoadedDirectoryOnce = MutableStateFlow(false)
+    val hasLoadedDirectoryOnce: StateFlow<Boolean> = _hasLoadedDirectoryOnce.asStateFlow()
 
     private val directoryNextPageUrlCache = mutableMapOf<Pair<String, Int>, String>()
     private var directoryLoadJob: Job? = null
@@ -2353,8 +2360,13 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val safePage = page.coerceAtLeast(1)
         val cleanQuery = query.trim()
+        _directoryQuery.value = cleanQuery
+        if (safePage == 1) {
+            _directoryCurrentPage.value = 1
+        }
         directoryLoadJob?.cancel()
-        val launchedJob = viewModelScope.launch {
+        lateinit var launchedJob: Job
+        launchedJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             _isDirectoryLoading.value = true
             try {
                 val cachedPageUrl = if (safePage > 1 && !forceRefresh) {
@@ -2387,17 +2399,19 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                         directoryNextPageUrlCache[cleanQuery to (paged.currentPage + 1)] = nextUrl
                     }
                 }
+                _hasLoadedDirectoryOnce.value = true
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Superseded by a newer directory request
             } catch (e: Exception) {
-                // Handle error
+                Log.w("XmppViewModel", "loadDirectory failed: ${e.message}")
             } finally {
-                if (directoryLoadJob === coroutineContext[Job]) {
+                if (directoryLoadJob === launchedJob) {
                     _isDirectoryLoading.value = false
                 }
             }
         }
         directoryLoadJob = launchedJob
+        launchedJob.start()
     }
 
     /**

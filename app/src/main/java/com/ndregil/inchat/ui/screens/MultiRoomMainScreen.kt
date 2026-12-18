@@ -314,6 +314,8 @@ fun MultiRoomMainScreen(
     val directoryRooms by viewModel.directoryRooms.collectAsStateWithLifecycle()
     val directoryCurrentPage by viewModel.directoryCurrentPage.collectAsStateWithLifecycle()
     val directoryHasNextPage by viewModel.directoryHasNextPage.collectAsStateWithLifecycle()
+    val directoryQuery by viewModel.directoryQuery.collectAsStateWithLifecycle()
+    val hasLoadedDirectoryOnce by viewModel.hasLoadedDirectoryOnce.collectAsStateWithLifecycle()
     val isDirectoryLoading by viewModel.isDirectoryLoading.collectAsStateWithLifecycle()
     val whisperTarget by viewModel.whisperTargetOccupant.collectAsStateWithLifecycle()
     val replyingToMessage by viewModel.replyingToMessage.collectAsStateWithLifecycle()
@@ -883,7 +885,7 @@ fun MultiRoomMainScreen(
                             activeNavIndex = 3
                             showBookmarksScreen = false
                             showCustomThemeScreen = false
-                            if (directoryRooms.isEmpty()) {
+                            if (directoryRooms.isEmpty() && !isDirectoryLoading && directoryQuery.isBlank() && !hasLoadedDirectoryOnce) {
                                 viewModel.loadDirectory()
                             }
                             coroutineScope.launch { drawerState.close() }
@@ -2967,7 +2969,7 @@ fun MultiRoomMainScreen(
                     }
 
                     LaunchedEffect(activeDiscoverAccount.jid, activeDiscoverConnStatus) {
-                        if (directoryRooms.isEmpty()) {
+                        if (directoryRooms.isEmpty() && !isDirectoryLoading && directoryQuery.isBlank() && !hasLoadedDirectoryOnce) {
                             viewModel.loadDirectory(accountJid = activeDiscoverAccount.jid.ifBlank { null })
                         }
                         if (activeDiscoverConnStatus == ConnectionStatus.CONNECTED && discoveredServices.isEmpty()) {
@@ -2981,6 +2983,7 @@ fun MultiRoomMainScreen(
                         joinedRooms = mergedJoinedAndSavedRooms,
                         isLoading = isDirectoryLoading,
                         isServicesLoading = isServicesLoading,
+                        activeSearchQuery = directoryQuery,
                         serverDomain = activeDiscoverAccount.domain.ifBlank { currentAccount.domain },
                         onRefresh = { query ->
                             viewModel.loadDirectory(query, accountJid = activeDiscoverAccount.jid.ifBlank { null })

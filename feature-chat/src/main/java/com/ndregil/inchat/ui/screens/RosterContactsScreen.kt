@@ -1316,6 +1316,7 @@ fun RosterContactListItem(
                                 leadingIcon = {
                                     ClientCapsIcon(
                                         platform = contact.clientCaps.platform,
+                                        clientCaps = contact.clientCaps,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 },
