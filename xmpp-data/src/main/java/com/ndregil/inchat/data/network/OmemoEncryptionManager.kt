@@ -182,6 +182,21 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
         return accountStates.getOrPut(key) { AccountOmemoState(key) }
     }
 
+    private fun getOrInitManager(accountJid: String): Pair<OmemoManager?, XMPPConnection?> {
+        val acct = resolveAccountKey(accountJid)
+        val state = getOrCreateState(acct)
+        var mgr = state.omemoManager
+        var conn = state.activeConnection
+        if (mgr == null && conn != null && conn.isConnected && conn.isAuthenticated) {
+            try {
+                mgr = OmemoManager.getInstanceFor(conn)
+                ensureTrustCallback(mgr, state)
+                state.omemoManager = mgr
+            } catch (_: Exception) {}
+        }
+        return Pair(mgr, conn)
+    }
+
     fun setActiveAccount(accountJid: String) {
         currentAccountJid = toBareJid(accountJid)
         refreshFocusedFlows()
@@ -214,11 +229,40 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
     private fun roomOmemoPrefsFor(accountJid: String = currentAccountJid): SharedPreferences =
         appContext.getSharedPreferences(getAccountPrefsName(PREFS_ENABLED_JIDS, accountJid), Context.MODE_PRIVATE)
 
+    private fun loadAllPersistedCompositeKeys(): Set<String> {
+        val allKeys = mutableSetOf<String>()
+        try {
+            val prefsDir = File(appContext.applicationInfo.dataDir, "shared_prefs")
+            if (prefsDir.exists() && prefsDir.isDirectory) {
+                prefsDir.listFiles()?.forEach { file ->
+                    val name = file.name
+                    if (name.startsWith(PREFS_ENABLED_JIDS) && name.endsWith(".xml")) {
+                        val baseName = name.removeSuffix(".xml")
+                        val acct = if (baseName == PREFS_ENABLED_JIDS) "" else baseName.removePrefix("${PREFS_ENABLED_JIDS}_")
+                        val sp = appContext.getSharedPreferences(baseName, Context.MODE_PRIVATE)
+                        sp.all.forEach { (key, value) ->
+                            if (value == true) {
+                                val cleanBare = toBareJid(key)
+                                if (cleanBare.isNotBlank()) {
+                                    if (acct.isNotBlank()) {
+                                        allKeys.add("$acct|$cleanBare")
+                                    }
+                                    allKeys.add(cleanBare)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return allKeys
+    }
+
     private val _omemoEnabledJids = MutableStateFlow(loadPersistedEnabledJids(currentAccountJid))
     val omemoEnabledJids: StateFlow<Set<String>> = _omemoEnabledJids.asStateFlow()
 
     /** Key format: "$accountBareJid|$contactBareJid" */
-    private val _omemoEnabledCompositeKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val _omemoEnabledCompositeKeys = MutableStateFlow(loadAllPersistedCompositeKeys())
     val omemoEnabledCompositeKeys: StateFlow<Set<String>> = _omemoEnabledCompositeKeys.asStateFlow()
 
     // Bare JID -> Boolean? (focused account compatibility)
@@ -277,15 +321,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
     }
 
     private fun refreshCompositeEnabledFlow() {
-        val allKeys = mutableSetOf<String>()
-        val accounts = accountStates.keys.toSet() + currentAccountJid
-        for (acct in accounts) {
-            if (acct.isBlank()) continue
-            loadPersistedEnabledJids(acct).forEach { contact ->
-                allKeys.add("$acct|$contact")
-            }
-        }
-        _omemoEnabledCompositeKeys.value = allKeys
+        _omemoEnabledCompositeKeys.value = loadAllPersistedCompositeKeys()
     }
 
     private fun refreshCompositeSupportFlow() {
@@ -406,7 +442,13 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
         val cleanBare = toBareJid(roomOrContactJid)
         if (cleanBare.isBlank()) return false
         val acct = resolveAccountKey(accountJid)
-        return roomOmemoPrefsFor(acct).getBoolean(cleanBare, false)
+        val compKey = "$acct|$cleanBare"
+        val fromState = _omemoEnabledCompositeKeys.value.contains(compKey)
+        val fromPrefs = roomOmemoPrefsFor(acct).getBoolean(cleanBare, false)
+        if (fromPrefs && !fromState) {
+            _omemoEnabledCompositeKeys.update { it + compKey }
+        }
+        return fromState || fromPrefs
     }
 
     fun setOmemoEnabledFor(roomOrContactJid: String, enabled: Boolean, accountJid: String = currentAccountJid) {
@@ -418,10 +460,8 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
         _omemoEnabledCompositeKeys.update { current ->
             if (enabled) current + compKey else current - compKey
         }
-        if (acct == currentAccountJid) {
-            _omemoEnabledJids.update { current ->
-                if (enabled) current + cleanBare else current - cleanBare
-            }
+        _omemoEnabledJids.update { current ->
+            if (enabled) current + cleanBare else current - cleanBare
         }
     }
 
@@ -684,9 +724,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
             }
         }
 
-        val state = accountStates[acct]
-        val mgr = state?.omemoManager
-        val conn = state?.activeConnection
+        val (mgr, conn) = getOrInitManager(acct)
         if (mgr == null || conn == null || !conn.isConnected || !conn.isAuthenticated) {
             return@withContext OmemoSupportResult.Error(OmemoErrorCode.SESSION_NOT_READY)
         }
@@ -747,12 +785,13 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
         val acct = resolveAccountKey(accountJid)
         val map = mutableMapOf<OmemoDevice, String>()
         try {
-            val mgr = accountStates[acct]?.omemoManager ?: return@withContext emptyMap()
+            val (mgr, _) = getOrInitManager(acct)
+            val effectiveMgr = mgr ?: return@withContext emptyMap()
             val bareJid = JidCreate.entityBareFrom(cleanBare)
             try {
                 withTimeout(DEVICE_LIST_TIMEOUT_MS) {
                     runInterruptible(Dispatchers.IO) {
-                        mgr.requestDeviceListUpdateFor(bareJid)
+                        effectiveMgr.requestDeviceListUpdateFor(bareJid)
                     }
                 }
             } catch (cancelEx: CancellationException) {
@@ -760,7 +799,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
             } catch (_: Exception) {
             }
             val active = runInterruptible(Dispatchers.IO) {
-                mgr.getActiveFingerprints(bareJid)
+                effectiveMgr.getActiveFingerprints(bareJid)
             }
             for ((device, fp) in active) {
                 map[device] = fp.toString()
@@ -872,9 +911,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
             return@withContext Result.failure(OmemoEncryptionException(OmemoErrorCode.INVALID_CONTACT_JID))
         }
         val acct = resolveAccountKey(accountJid)
-        val state = accountStates[acct]
-        val mgr = state?.omemoManager
-        val conn = state?.activeConnection
+        val (mgr, conn) = getOrInitManager(acct)
         if (mgr == null || conn == null || !conn.isConnected || !conn.isAuthenticated) {
             return@withContext Result.failure(OmemoEncryptionException(OmemoErrorCode.SESSION_NOT_READY))
         }
@@ -974,8 +1011,8 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
                 }
             }
 
-            val mgr = accountStates[acct]?.omemoManager
-                ?: return@withContext Result.failure(OmemoEncryptionException(OmemoErrorCode.SESSION_NOT_READY))
+            val (mgr, _) = getOrInitManager(acct)
+            val effectiveMgr = mgr ?: return@withContext Result.failure(OmemoEncryptionException(OmemoErrorCode.SESSION_NOT_READY))
             val omemoElement = stanza.getExtension(
                 "encrypted",
                 OMEMO_NAMESPACE

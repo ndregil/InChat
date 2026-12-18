@@ -346,12 +346,32 @@ fun MultiRoomMainScreen(
     var isWhisperBubbleExpanded by remember { mutableStateOf(false) }
     var showOmemoSecurityDialog by remember { mutableStateOf(false) }
     var omemoSecurityTargetJid by remember { mutableStateOf<String?>(null) }
+    var omemoSecurityTargetAccountJid by remember { mutableStateOf<String?>(null) }
     val omemoEnabledJids by viewModel.omemoEnabledJids.collectAsStateWithLifecycle()
+    val omemoEnabledCompositeKeys by viewModel.omemoEnabledCompositeKeys.collectAsStateWithLifecycle()
     val contactOmemoSupport by viewModel.contactOmemoSupport.collectAsStateWithLifecycle()
+    val contactOmemoSupportComposite by viewModel.contactOmemoSupportComposite.collectAsStateWithLifecycle()
     val pendingOmemoBypass by viewModel.pendingOmemoBypass.collectAsStateWithLifecycle()
     val pendingOmemoTrust by viewModel.pendingOmemoTrust.collectAsStateWithLifecycle()
     val blockedJids by viewModel.blockedJids.collectAsStateWithLifecycle()
     val rosterContactsList by viewModel.rosterContacts.collectAsStateWithLifecycle()
+
+    val isOmemoActiveFor: (String, String?) -> Boolean = remember(omemoEnabledCompositeKeys, omemoEnabledJids, currentAccount.jid, activeRoom?.accountJid) {
+        { targetJid, accountJid ->
+            val cleanBare = targetJid.trim().substringBefore("/").lowercase()
+            if (cleanBare.isBlank()) false
+            else {
+                val resolvedAcct = accountJid?.trim()?.substringBefore("/")?.lowercase()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: activeRoom?.accountJid?.trim()?.substringBefore("/")?.lowercase()
+                    ?: currentAccount.jid.trim().substringBefore("/").lowercase()
+                val compKey = "$resolvedAcct|$cleanBare"
+                omemoEnabledCompositeKeys.contains(compKey) ||
+                    (resolvedAcct == currentAccount.jid.trim().substringBefore("/").lowercase() && omemoEnabledJids.contains(cleanBare)) ||
+                    viewModel.isOmemoEnabledFor(cleanBare, resolvedAcct)
+            }
+        }
+    }
 
     val groupRoomsList by viewModel.groupRooms.collectAsStateWithLifecycle()
     val activeGroupRooms = remember(groupRoomsList) { groupRoomsList.filter { it.isJoined } }
@@ -1968,16 +1988,17 @@ fun MultiRoomMainScreen(
                                             translationPreferences = translationPrefs,
                                             onUpdateTranslationPreferences = { viewModel.updateTranslationPreferences(it) },
                                             isUploadingFile = isUploadingFile,
-                                            isOmemoEnabled = if (allowOmemoForRoom) omemoEnabledJids.contains(room.jid.lowercase()) else false,
+                                            isOmemoEnabled = if (allowOmemoForRoom) isOmemoActiveFor(room.jid, room.accountJid) else false,
                                             onToggleOmemo = if (allowOmemoForRoom) {
                                                 {
-                                                    val on = omemoEnabledJids.contains(room.jid.lowercase())
-                                                    viewModel.setOmemoEnabledFor(room.jid, !on)
+                                                    val on = isOmemoActiveFor(room.jid, room.accountJid)
+                                                    viewModel.setOmemoEnabledFor(room.jid, !on, room.accountJid)
                                                 }
                                             } else null,
                                             onOpenOmemoDetails = if (allowOmemoForRoom) {
                                                 {
                                                     omemoSecurityTargetJid = room.jid
+                                                    omemoSecurityTargetAccountJid = room.accountJid
                                                     showOmemoSecurityDialog = true
                                                 }
                                             } else null
@@ -2486,19 +2507,23 @@ fun MultiRoomMainScreen(
 
                                         val directTargetJid = activeRoom?.jid ?: ""
                                         val bareDirectJid = directTargetJid.trim().substringBefore("/").lowercase()
-                                        LaunchedEffect(bareDirectJid) {
+                                        val directAccountJid = activeRoom?.accountJid?.trim()?.substringBefore("/")?.lowercase()
+                                        LaunchedEffect(bareDirectJid, directAccountJid) {
                                             if (bareDirectJid.isNotBlank()) {
-                                                viewModel.refreshOmemoSupportFor(bareDirectJid)
+                                                viewModel.refreshOmemoSupportFor(bareDirectJid, directAccountJid)
                                             }
                                         }
-                                        val isDirectOmemo = bareDirectJid.isNotBlank() && omemoEnabledJids.contains(bareDirectJid)
-                                        val directOmemoSupport = if (bareDirectJid.isNotBlank()) contactOmemoSupport[bareDirectJid] else null
+                                        val isDirectOmemo = bareDirectJid.isNotBlank() && isOmemoActiveFor(bareDirectJid, directAccountJid)
+                                        val directOmemoSupport = if (bareDirectJid.isNotBlank()) {
+                                            contactOmemoSupportComposite["$directAccountJid|$bareDirectJid"] ?: contactOmemoSupport[bareDirectJid]
+                                        } else null
                                         val isDirectOmemoSupported = directOmemoSupport == true
                                         val isDirectOmemoUnsupported = isDirectOmemo && directOmemoSupport == false
                                         val warningLockColor = Color(0xFFF59E0B)
                                         IconButton(
                                             onClick = {
                                                 omemoSecurityTargetJid = bareDirectJid.ifBlank { directTargetJid }
+                                                omemoSecurityTargetAccountJid = directAccountJid
                                                 showOmemoSecurityDialog = true
                                             },
                                             modifier = Modifier
@@ -2566,6 +2591,7 @@ fun MultiRoomMainScreen(
                                                     onClick = {
                                                         showDirectMenu = false
                                                         omemoSecurityTargetJid = bareDirectJid.ifBlank { directTargetJid }
+                                                        omemoSecurityTargetAccountJid = directAccountJid
                                                         showOmemoSecurityDialog = true
                                                     }
                                                 )
@@ -2904,17 +2930,23 @@ fun MultiRoomMainScreen(
                                     translationPreferences = translationPrefs,
                                     onUpdateTranslationPreferences = { viewModel.updateTranslationPreferences(it) },
                                     isUploadingFile = isUploadingFile,
-                                    isOmemoEnabled = activeRoom?.let { omemoEnabledJids.contains(it.jid.trim().substringBefore("/").lowercase()) } == true,
-                                    isOmemoSupportedByContact = activeRoom?.jid?.trim()?.substringBefore("/")?.lowercase()?.let { contactOmemoSupport[it] },
+                                    isOmemoEnabled = activeRoom?.let { room -> isOmemoActiveFor(room.jid, room.accountJid) } == true,
+                                    isOmemoSupportedByContact = activeRoom?.let { room ->
+                                        val bare = room.jid.trim().substringBefore("/").lowercase()
+                                        val acct = room.accountJid.trim().substringBefore("/").lowercase()
+                                        contactOmemoSupportComposite["$acct|$bare"] ?: contactOmemoSupport[bare]
+                                    },
                                     onToggleOmemo = {
                                         activeRoom?.let { room ->
                                             val bare = room.jid.trim().substringBefore("/").lowercase()
-                                            val on = omemoEnabledJids.contains(bare)
-                                            viewModel.setOmemoEnabledFor(bare, !on)
+                                            val acct = room.accountJid.trim().substringBefore("/").lowercase()
+                                            val on = isOmemoActiveFor(bare, acct)
+                                            viewModel.setOmemoEnabledFor(bare, !on, acct)
                                         }
                                     },
                                     onOpenOmemoDetails = {
                                         omemoSecurityTargetJid = activeRoom?.jid?.trim()?.substringBefore("/")?.lowercase()
+                                        omemoSecurityTargetAccountJid = activeRoom?.accountJid
                                         showOmemoSecurityDialog = true
                                     }
                                 )
@@ -4237,7 +4269,10 @@ fun MultiRoomMainScreen(
         val roomMatch = allRooms.find { it.jid.substringBefore("/").equals(targetJid, ignoreCase = true) }
         val targetName = roomMatch?.name ?: targetJid.substringBefore("@")
         val isGroup = roomMatch?.isGroupChat ?: isMucJid(targetJid)
-        val isEnabled = if (targetJid.isNotBlank()) omemoEnabledJids.contains(targetJid.lowercase()) else false
+        val targetAccountJid = omemoSecurityTargetAccountJid?.ifBlank { null }
+            ?: activeRoom?.accountJid?.ifBlank { null }
+            ?: roomMatch?.accountJid?.ifBlank { null }
+        val isEnabled = if (targetJid.isNotBlank()) isOmemoActiveFor(targetJid, targetAccountJid) else false
         val autoTrust by viewModel.autoTrustOmemo.collectAsStateWithLifecycle()
 
         OmemoSecurityDialog(
@@ -4247,15 +4282,18 @@ fun MultiRoomMainScreen(
             isOmemoEnabled = isEnabled,
             onToggleOmemo = { enabled ->
                 if (targetJid.isNotBlank()) {
-                    viewModel.setOmemoEnabledFor(targetJid, enabled)
+                    viewModel.setOmemoEnabledFor(targetJid, enabled, targetAccountJid)
                 }
             },
-            ownDeviceId = viewModel.getOwnOmemoDeviceId(),
-            ownFingerprint = viewModel.getOwnOmemoFingerprint(),
+            ownDeviceId = viewModel.getOwnOmemoDeviceId(targetAccountJid),
+            ownFingerprint = viewModel.getOwnOmemoFingerprint(targetAccountJid),
             autoTrust = autoTrust,
-            onToggleAutoTrust = { viewModel.setAutoTrustOmemo(it) },
-            onGetFingerprints = { jid -> viewModel.getActiveFingerprints(jid) },
-            onDismiss = { showOmemoSecurityDialog = false }
+            onToggleAutoTrust = { viewModel.setAutoTrustOmemo(it, targetAccountJid) },
+            onGetFingerprints = { jid -> viewModel.getActiveFingerprints(jid, targetAccountJid) },
+            onDismiss = {
+                showOmemoSecurityDialog = false
+                omemoSecurityTargetAccountJid = null
+            }
         )
     }
 
@@ -4444,6 +4482,7 @@ fun OmemoSecurityDialog(
     val context = LocalContext.current
     var deviceFingerprints by remember { mutableStateOf<Map<org.jivesoftware.smackx.omemo.internal.OmemoDevice, String>?>(null) }
     var isLoadingDevices by remember { mutableStateOf(false) }
+    var localOmemoEnabled by remember(isOmemoEnabled) { mutableStateOf(isOmemoEnabled) }
 
     LaunchedEffect(targetJid) {
         if (targetJid.isNotBlank()) {
@@ -4465,7 +4504,7 @@ fun OmemoSecurityDialog(
                 Icon(
                     imageVector = Icons.Default.Lock,
                     contentDescription = null,
-                    tint = if (isOmemoEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (localOmemoEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(24.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -4497,7 +4536,7 @@ fun OmemoSecurityDialog(
                 // Switch Status Card
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isOmemoEnabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        containerColor = if (localOmemoEnabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                     ),
                     shape = RoundedCornerShape(12.dp)
@@ -4510,18 +4549,18 @@ fun OmemoSecurityDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isOmemoEnabled) {
+                                text = if (localOmemoEnabled) {
                                     stringResource(R.string.omemo_switch_active)
                                 } else {
                                     stringResource(R.string.omemo_switch_inactive)
                                 },
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (isOmemoEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                color = if (localOmemoEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (isOmemoEnabled) {
+                                text = if (localOmemoEnabled) {
                                     stringResource(R.string.omemo_switch_active_desc)
                                 } else {
                                     stringResource(R.string.omemo_switch_inactive_desc)
@@ -4532,8 +4571,12 @@ fun OmemoSecurityDialog(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Switch(
-                            checked = isOmemoEnabled,
-                            onCheckedChange = { onToggleOmemo(it) }
+                            checked = localOmemoEnabled,
+                            onCheckedChange = { newState ->
+                                localOmemoEnabled = newState
+                                onToggleOmemo(newState)
+                            },
+                            modifier = Modifier.testTag("switch_omemo_encryption")
                         )
                     }
                 }
@@ -4622,13 +4665,13 @@ fun OmemoSecurityDialog(
                             val devices = deviceFingerprints ?: emptyMap()
                             if (devices.isEmpty()) {
                                 Text(
-                                    text = if (isOmemoEnabled) {
+                                    text = if (localOmemoEnabled) {
                                         stringResource(R.string.omemo_peer_empty_enabled)
                                     } else {
                                         stringResource(R.string.omemo_peer_empty_disabled)
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (isOmemoEnabled) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (localOmemoEnabled) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1756,10 +1756,36 @@ object ClientRegistryManager {
             resolveByName(cleanVersionName)?.let { return it }
         }
 
-        // (4) Exact 1-on-1 JID resource (NEVER for MUC where resource == nickname)
-        if (!mucJid) {
-            if (resource.isNotBlank()) {
-                resolveByName(resource)?.let { return it }
+        // (4) JID resource matching (for 1-on-1 or MUC occupant resource)
+        if (resource.isNotBlank()) {
+            resolveByName(resource)?.let { return it }
+            val lowerRes = resource.lowercase()
+            when {
+                lowerRes.contains("cheogram") -> {
+                    findDefByName("Cheogram") ?: staticRegistry.find { it.clientName.equals("Cheogram", ignoreCase = true) }?.let { return it }
+                }
+                lowerRes.contains("android") || lowerRes.contains("phone") || lowerRes.contains("mobile") -> {
+                    return ClientDefinition(
+                        patterns = listOf("android"),
+                        clientName = "Android",
+                        canonicalNodeUri = "http://android",
+                        platform = ClientPlatform.ANDROID,
+                        iconResId = R.drawable.ic_client_inchat,
+                        defaultVersion = "1.0",
+                        defaultOs = "Android"
+                    )
+                }
+                lowerRes.contains("desktop") || lowerRes.contains("pc") || lowerRes.contains("computer") || lowerRes.contains("linux") || lowerRes.contains("windows") || lowerRes.contains("mac") -> {
+                    return ClientDefinition(
+                        patterns = listOf("desktop"),
+                        clientName = "Desktop",
+                        canonicalNodeUri = "http://desktop",
+                        platform = ClientPlatform.DESKTOP,
+                        iconResId = R.drawable.ic_client_gajim,
+                        defaultVersion = "1.0",
+                        defaultOs = "Desktop"
+                    )
+                }
             }
         }
 
