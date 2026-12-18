@@ -200,10 +200,29 @@ class RosterManager(
                 val pending = batch[normalizeBareJidKey(contact.jid)]
                 if (pending != null) {
                     anyChanged = true
+                    val nextCaps = when {
+                        pending.clientCaps != null && pending.clientCaps.hasClientInfo() -> pending.clientCaps
+                        else -> {
+                            val cached = ClientRegistryManager.getCachedCaps(
+                                jid = contact.jid,
+                                ver = pending.clientCaps?.ver?.takeIf { it.isNotBlank() },
+                                node = pending.clientCaps?.rawNode?.takeIf { it.isNotBlank() },
+                                hash = pending.clientCaps?.hash?.takeIf { it.isNotBlank() }
+                            )?.takeIf { it.hasClientInfo() }
+                            cached ?: if (pending.clientCaps != null &&
+                                pending.clientCaps.rawNode.isNotBlank() &&
+                                !pending.clientCaps.rawNode.equals(contact.clientCaps.rawNode, ignoreCase = true)
+                            ) {
+                                pending.clientCaps
+                            } else {
+                                contact.clientCaps
+                            }
+                        }
+                    }
                     contact.copy(
                         presence = pending.presence,
                         statusMessage = if (pending.statusMessage.isNotBlank()) pending.statusMessage else contact.statusMessage,
-                        clientCaps = pending.clientCaps ?: contact.clientCaps,
+                        clientCaps = nextCaps,
                         nickname = pending.nickname ?: contact.nickname
                     )
                 } else {
@@ -310,22 +329,50 @@ class RosterManager(
                     }
                 } catch (_: Exception) {}
             }
-            if (!contactCaps.hasClientInfo() && extractedCaps != null && nodeStr.isNotBlank()) {
+            if (!contactCaps.hasClientInfo()) {
+                val cached = ClientRegistryManager.getCachedCaps(
+                    jid = capsFullJid,
+                    ver = effectiveVer.takeIf { it.isNotBlank() },
+                    node = effectiveNode.takeIf { it.isNotBlank() },
+                    hash = effectiveHash
+                ) ?: ClientRegistryManager.getCachedCaps(
+                    jid = fromJid,
+                    ver = effectiveVer.takeIf { it.isNotBlank() },
+                    node = effectiveNode.takeIf { it.isNotBlank() },
+                    hash = effectiveHash
+                )
+                if (cached != null && cached.hasClientInfo()) {
+                    contactCaps = cached
+                }
+            }
+            val needsAutoDiscovery = userPresence != UserPresence.OFFLINE &&
+                !contactCaps.isIdentified() &&
+                contactCaps.platform == com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN &&
+                (capsFullJid.contains("/") || fullJid.contains("/"))
+            if (needsAutoDiscovery) {
+                val primaryTarget = if (capsFullJid.contains("/")) capsFullJid else fullJid
+                val fallbackTarget = fullJid.takeIf { it.contains("/") && !it.equals(primaryTarget, ignoreCase = true) }
+                val existingHint = contactCaps.takeIf { it.hasClientInfo() }
                 coroutineScope.launch {
-                    val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
+                    val resolved = ClientRegistryManager.resolveUnknownPeerCapabilities(
                         connection = connectionManager.getRawConnection(),
-                        targetFullJid = capsFullJid,
+                        primaryFullJid = primaryTarget,
+                        fallbackFullJid = fallbackTarget,
                         node = nodeStr,
                         ver = verStr,
-                        hash = hashStr
+                        hash = hashStr,
+                        existingCaps = existingHint
                     )
-                    if (discoResolved != null && discoResolved.hasClientInfo()) {
-                        ClientRegistryManager.putCachedCaps(capsFullJid, discoResolved)
-                        ClientRegistryManager.putCachedCaps(fromJid, discoResolved)
+                    if (resolved != null && resolved.hasClientInfo()) {
+                        ClientRegistryManager.putCachedCaps(primaryTarget, resolved)
+                        ClientRegistryManager.putCachedCaps(fromJid, resolved)
+                        pendingPresences[bareKey]?.let { curPending ->
+                            pendingPresences[bareKey] = curPending.copy(clientCaps = resolved)
+                        }
                         _contacts.update { list ->
                             list.map { contact ->
                                 if (contact.jid.equals(fromJid, ignoreCase = true)) {
-                                    contact.copy(clientCaps = discoResolved)
+                                    contact.copy(clientCaps = resolved)
                                 } else contact
                             }
                         }
@@ -1075,22 +1122,45 @@ class RosterManager(
                     }
                 } catch (_: Exception) {}
             }
-            if (!contactCaps.hasClientInfo() && extractedCaps != null && nodeStr.isNotBlank()) {
+            if (!contactCaps.hasClientInfo()) {
+                val cached = ClientRegistryManager.getCachedCaps(
+                    jid = fullFrom,
+                    ver = effectiveVer.takeIf { it.isNotBlank() },
+                    node = effectiveNode.takeIf { it.isNotBlank() },
+                    hash = effectiveHash
+                ) ?: ClientRegistryManager.getCachedCaps(
+                    jid = jidString,
+                    ver = effectiveVer.takeIf { it.isNotBlank() },
+                    node = effectiveNode.takeIf { it.isNotBlank() },
+                    hash = effectiveHash
+                )
+                if (cached != null && cached.hasClientInfo()) {
+                    contactCaps = cached
+                }
+            }
+            if (userPresence != UserPresence.OFFLINE &&
+                !contactCaps.isIdentified() &&
+                contactCaps.platform == com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN &&
+                fullFrom.contains("/")
+            ) {
+                val existingHint = contactCaps.takeIf { it.hasClientInfo() }
                 coroutineScope.launch {
-                    val discoResolved = ClientRegistryManager.resolveUnknownNodeViaDisco(
+                    val resolved = ClientRegistryManager.resolveUnknownPeerCapabilities(
                         connection = connectionManager.getRawConnection(),
-                        targetFullJid = fullFrom,
+                        primaryFullJid = fullFrom,
+                        fallbackFullJid = null,
                         node = nodeStr,
                         ver = verStr,
-                        hash = hashStr
+                        hash = hashStr,
+                        existingCaps = existingHint
                     )
-                    if (discoResolved != null && discoResolved.hasClientInfo()) {
-                        ClientRegistryManager.putCachedCaps(fullFrom, discoResolved)
-                        ClientRegistryManager.putCachedCaps(jidString, discoResolved)
+                    if (resolved != null && resolved.hasClientInfo()) {
+                        ClientRegistryManager.putCachedCaps(fullFrom, resolved)
+                        ClientRegistryManager.putCachedCaps(jidString, resolved)
                         _contacts.update { list ->
                             list.map { contact ->
                                 if (contact.jid.equals(jidString, ignoreCase = true)) {
-                                    contact.copy(clientCaps = discoResolved)
+                                    contact.copy(clientCaps = resolved)
                                 } else contact
                             }
                         }
@@ -1162,18 +1232,28 @@ class RosterManager(
 
     fun refreshClientCapsFromCache(): Boolean {
         var anyChanged = false
+        val rosterSnapshot = activeRoster
         _contacts.update { list ->
             list.map { contact ->
                 val current = contact.clientCaps
-                val cached = ClientRegistryManager.getCachedCaps(
-                    jid = contact.jid,
-                    ver = current.ver.takeIf { it.isNotBlank() },
-                    node = current.rawNode.takeIf { it.isNotBlank() },
-                    hash = current.hash.takeIf { it.isNotBlank() }
-                )
+                val activeFullJid = try {
+                    val bare = JidCreate.bareFrom(contact.jid.trim())
+                    rosterSnapshot?.getPresence(bare)?.from?.toString()?.takeIf { it.contains("/") }
+                } catch (_: Exception) {
+                    null
+                }
+                val verArg = current.ver.takeIf { it.isNotBlank() }
+                val nodeArg = current.rawNode.takeIf { it.isNotBlank() }
+                val hashArg = current.hash.takeIf { it.isNotBlank() }
+                val cached = (if (activeFullJid != null) {
+                    ClientRegistryManager.getCachedCaps(activeFullJid, verArg, nodeArg, hashArg)
+                } else null) ?: ClientRegistryManager.getCachedCaps(contact.jid, verArg, nodeArg, hashArg)
+
                 if (cached != null && cached.hasClientInfo() &&
                     (!current.hasClientInfo() ||
                         (cached.iconResId != null && current.iconResId == null) ||
+                        (cached.platform != com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN &&
+                            current.platform == com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN) ||
                         (cached.source == com.ndregil.inchat.data.model.ClientCapsSource.VERSION &&
                             current.source != com.ndregil.inchat.data.model.ClientCapsSource.VERSION) ||
                         (cached.features.size > current.features.size))

@@ -28,6 +28,7 @@ import org.jivesoftware.smackx.caps.EntityCapsManager
 import org.jivesoftware.smackx.caps.packet.CapsExtension
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo
+import org.jivesoftware.smackx.iqversion.packet.Version
 import org.jxmpp.jid.impl.JidCreate
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -189,10 +190,12 @@ object ClientRegistryManager {
     // node#ver#hash -> ClientCaps (XEP-0115 verified caps key)
     private val verCapsCache = ConcurrentHashMap<String, ClientCaps>()
 
-    // One-time / coalesced disco#info query tracking keyed by node#ver
+    // One-time / coalesced disco#info & peer capability query tracking
     private val queriedVersions = ConcurrentHashMap.newKeySet<String>()
     private val inFlightDiscoQueries = ConcurrentHashMap<String, CompletableDeferred<ClientCaps?>>()
+    private val inFlightPeerQueries = ConcurrentHashMap<String, CompletableDeferred<ClientCaps?>>()
     private val failedDiscoCooldown = ConcurrentHashMap<String, Long>()
+    private val failedAutoProbeCooldown = ConcurrentHashMap<String, Long>()
 
     // O(1) node resolution memoization cache & dynamic icon resource cache
     private val nodeLookupMemo = ConcurrentHashMap<String, MemoizedDef>()
@@ -778,7 +781,9 @@ object ClientRegistryManager {
         verCapsCache.clear()
         queriedVersions.clear()
         inFlightDiscoQueries.clear()
+        inFlightPeerQueries.clear()
         failedDiscoCooldown.clear()
+        failedAutoProbeCooldown.clear()
         nodeLookupMemo.clear()
         if (clearDatabase) {
             val dao = capabilityDao
@@ -1069,7 +1074,7 @@ object ClientRegistryManager {
             defaultOs = "Android"
         ),
         ClientDefinition(
-            patterns = listOf("https://cheogram.com/caps", "https://cheogram.com", "cheogram.com", "com.cheogram.android", "cheogram"),
+            patterns = listOf("https://cheogram.com/caps", "http://cheogram.com/caps", "https://cheogram.com", "http://cheogram.com", "cheogram.com", "com.cheogram.android", "cheogram-android", "cheogram android", "cheogram"),
             clientName = "Cheogram",
             canonicalNodeUri = "https://cheogram.com/caps",
             platform = ClientPlatform.ANDROID,
@@ -1242,37 +1247,61 @@ object ClientRegistryManager {
         category: String = "",
         type: String = "",
         softwareName: String = ""
+    ): ClientPlatform = inferPlatformFromIdentity(category, type, softwareName, os = "")
+
+    fun inferPlatformFromIdentity(
+        category: String = "",
+        type: String = "",
+        softwareName: String = "",
+        os: String = ""
     ): ClientPlatform {
         val cat = category.trim().lowercase()
         val t = type.trim().lowercase()
         val name = softwareName.trim().lowercase()
+        val cleanOs = os.trim().lowercase()
+        val combinedSignal = "$name $cleanOs".trim()
 
         return when {
             t == "bot" || cat == "bot" || cat == "automation" -> ClientPlatform.BOT
             t == "web" -> ClientPlatform.WEB
             t == "phone" || t == "handheld" || t == "mobile" || t == "tablet" -> {
-                if (name.contains("ios") || name.contains("iphone") || name.contains("ipad") || name.contains("monal") || name.contains("siskin")) {
+                if (hasIosToken(combinedSignal) || combinedSignal.contains("iphone") || combinedSignal.contains("ipad") || combinedSignal.contains("monal") || combinedSignal.contains("siskin")) {
                     ClientPlatform.IOS
                 } else {
                     ClientPlatform.ANDROID
                 }
             }
             t == "pc" || t == "console" || t == "desktop" -> ClientPlatform.DESKTOP
-            name.isNotBlank() -> {
+            combinedSignal.isNotBlank() -> {
                 if (hasStandaloneBotToken(name)) ClientPlatform.BOT
-                else determinePlatformOrUnknown(name)
+                else determinePlatformOrUnknown(combinedSignal)
             }
             else -> ClientPlatform.UNKNOWN
         }
     }
 
-    private fun determinePlatformOrUnknown(name: String): ClientPlatform {
-        val n = name.lowercase().trim()
+    private fun hasIosToken(signal: String): Boolean {
+        if (signal.isBlank()) return false
+        return Regex("(?<![a-z0-9])(ios|iphone|ipad|ipados)(?![a-z0-9])").containsMatchIn(signal)
+    }
+
+    private fun determinePlatformOrUnknown(signal: String): ClientPlatform {
+        val n = signal.lowercase().trim()
+        if (n.isBlank()) return ClientPlatform.UNKNOWN
         return when {
-            n.contains("ios") || n.contains("iphone") || n.contains("ipad") || n.contains("monal") || n.contains("siskin") -> ClientPlatform.IOS
-            n.contains("android") || n == "conversations" || n == "inchat" || n == "another im" -> ClientPlatform.ANDROID
-            n.contains("web") || n == "movim" || n == "converse" || n == "converse.js" -> ClientPlatform.WEB
-            n.contains("desktop") || n.contains("linux") || n.contains("windows") || n.contains("macos") -> ClientPlatform.DESKTOP
+            n.contains("android") || n.contains("lineage") || n.contains("graphene") || n.contains("calyx") ||
+                n.contains("cheogram") || n.contains("conversations") || n.contains("inchat") || n.contains("another im") ||
+                n.contains("blabber") || n.contains("monocles") || n.contains("yaxim") || n.contains("snikket") ||
+                n.contains("xabber") || n.contains("moxxy") -> ClientPlatform.ANDROID
+            n.contains("macos") || n.contains("mac os") || n.contains("os x") || n.contains("darwin") ||
+                n.contains("windows") || n.contains("win32") || n.contains("win64") ||
+                n.contains("linux") || n.contains("ubuntu") || n.contains("debian") || n.contains("fedora") ||
+                n.contains("freebsd") || n.contains("openbsd") || n.contains("netbsd") ||
+                n.contains("desktop") || n.contains("gnome") || n.contains("kde") ||
+                Regex("(?<![a-z0-9])(pc|x11|wayland|console|mac)(?![a-z0-9])").containsMatchIn(n) -> ClientPlatform.DESKTOP
+            hasIosToken(n) || n.contains("monal") || n.contains("siskin") || n.contains("chatsecure") -> ClientPlatform.IOS
+            n.contains("movim") || n.contains("converse") || n.contains("jsxc") || n.contains("kaiwa") ||
+                Regex("(?<![a-z0-9])(web|browser)(?![a-z0-9])").containsMatchIn(n) -> ClientPlatform.WEB
             else -> ClientPlatform.UNKNOWN
         }
     }
@@ -1763,15 +1792,22 @@ object ClientRegistryManager {
     ): ClientCaps? {
         if (discoInfo == null) return null
 
-        val primaryIdentity = discoInfo.identities
-            .firstOrNull { it.category.equals("client", ignoreCase = true) && !it.name.isNullOrBlank() }
+        val clientIdentities = discoInfo.identities.filter { it.category.equals("client", ignoreCase = true) }
+        val primaryIdentity = clientIdentities
+            .firstOrNull { !it.name.isNullOrBlank() && resolveByName(it.name) != null }
+            ?: discoInfo.identities.firstOrNull { !it.name.isNullOrBlank() && resolveByName(it.name) != null }
+            ?: clientIdentities.firstOrNull { !it.name.isNullOrBlank() }
             ?: discoInfo.identities.firstOrNull { !it.name.isNullOrBlank() }
-            ?: discoInfo.identities.firstOrNull { it.category.equals("client", ignoreCase = true) }
+            ?: clientIdentities.firstOrNull { !it.type.isNullOrBlank() }
+            ?: clientIdentities.firstOrNull()
             ?: discoInfo.identities.firstOrNull()
 
         val identityName = sanitizeClientField(primaryIdentity?.name, 512)
         val identityCategory = primaryIdentity?.category?.trim()?.lowercase() ?: ""
-        val identityType = primaryIdentity?.type?.trim()?.lowercase() ?: ""
+        val identityType = primaryIdentity?.type?.trim()?.lowercase()
+            ?.takeIf { it.isNotBlank() }
+            ?: clientIdentities.firstOrNull { !it.type.isNullOrBlank() }?.type?.trim()?.lowercase()
+            ?: ""
         val features = try {
             discoInfo.features.mapNotNull { it.`var` }.filter { it.isNotBlank() }
         } catch (_: Exception) {
@@ -1782,10 +1818,11 @@ object ClientRegistryManager {
             return null
         }
 
+        val effectiveRawNode = node.ifBlank { discoInfo.node.orEmpty() }
         val definition = resolve(
             name = "",
             jid = jid,
-            node = node,
+            node = effectiveRawNode,
             identityName = identityName,
             versionName = ""
         )
@@ -1796,7 +1833,7 @@ object ClientRegistryManager {
         val effectiveIcon = definition?.iconResId
             ?: if (effectiveName.isNotBlank()) resolveExactIconRes(effectiveName) else null
 
-        val cleanNode = node.substringBefore("#").trim()
+        val cleanNode = effectiveRawNode.substringBefore("#").trim()
         val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http") || resolveByName(cleanNode) != null
         val resolvedNodeUri = if (isLikelyNode) cleanNode else (definition?.canonicalNodeUri ?: "")
 
@@ -1816,39 +1853,116 @@ object ClientRegistryManager {
         return caps.takeIf { it.hasClientInfo() }
     }
 
+    private fun hasUsableIconOrPlatform(caps: ClientCaps?): Boolean {
+        return caps != null && (caps.isIdentified() || caps.platform != ClientPlatform.UNKNOWN)
+    }
+
+    private fun buildCandidateJids(primaryFullJid: String, fallbackFullJid: String?): List<String> {
+        val result = ArrayList<String>(2)
+        val primary = primaryFullJid.trim()
+        val fallback = fallbackFullJid?.trim().orEmpty()
+        if (primary.isNotBlank()) result.add(primary)
+        if (fallback.isNotBlank() && fallback.contains("/") && !fallback.equals(primary, ignoreCase = true)) {
+            result.add(fallback)
+        }
+        return result
+    }
+
+    private fun lookupLocalEntityCaps(
+        candidates: List<String>,
+        cleanNode: String,
+        cleanVer: String,
+        hash: String,
+        targetForResult: String
+    ): ClientCaps? {
+        for (candidate in candidates) {
+            try {
+                val jidObj = JidCreate.from(candidate)
+                val localByUser = EntityCapsManager.getDiscoverInfoByUser(jidObj)
+                if (localByUser != null) {
+                    fromDiscoverInfo(localByUser, cleanNode, cleanVer, hash, candidate)?.let { return it }
+                }
+            } catch (_: Exception) {}
+        }
+        if (cleanNode.isNotBlank() && isValidCapsVer(cleanVer)) {
+            try {
+                val byNodeVer = EntityCapsManager.getDiscoveryInfoByNodeVer("$cleanNode#$cleanVer")
+                if (byNodeVer != null) {
+                    fromDiscoverInfo(byNodeVer, cleanNode, cleanVer, hash, targetForResult)?.let { return it }
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private suspend fun discoverCapsAcrossCandidates(
+        connection: XMPPConnection,
+        candidates: List<String>,
+        cleanNode: String,
+        cleanVer: String,
+        hash: String
+    ): ClientCaps? {
+        val sdm = ServiceDiscoveryManager.getInstanceFor(connection)
+        val queryNode = if (cleanNode.isNotBlank() && isValidCapsVer(cleanVer)) "$cleanNode#$cleanVer" else cleanNode.takeIf { it.isNotBlank() }
+        var partialCaps: ClientCaps? = null
+
+        for (candidate in candidates) {
+            val jidObj = try { JidCreate.from(candidate) } catch (_: Exception) { continue }
+            val infoFromNode = if (queryNode != null) {
+                withTimeoutOrNull(4_000L) {
+                    try { sdm.discoverInfo(jidObj, queryNode) } catch (_: Exception) { null }
+                }
+            } else null
+
+            val capsFromNode = fromDiscoverInfo(infoFromNode, cleanNode, cleanVer, hash, candidate)
+            if (hasUsableIconOrPlatform(capsFromNode)) return capsFromNode
+            if (partialCaps == null && capsFromNode != null && capsFromNode.hasClientInfo()) {
+                partialCaps = capsFromNode
+            }
+
+            if (jidObj.hasResource()) {
+                val bareInfo = withTimeoutOrNull(4_000L) {
+                    try { sdm.discoverInfo(jidObj) } catch (_: Exception) { null }
+                }
+                val capsFromBare = fromDiscoverInfo(bareInfo, cleanNode, cleanVer, hash, candidate)
+                if (hasUsableIconOrPlatform(capsFromBare)) return capsFromBare
+                if (partialCaps == null && capsFromBare != null && capsFromBare.hasClientInfo()) {
+                    partialCaps = capsFromBare
+                }
+            }
+        }
+        return partialCaps
+    }
+
     /**
      * Single-flight cached XEP-0030 disco#info fallback for unknown node#ver values.
-     * Checks local EntityCapsManager cache first, then coalesces concurrent queries per node#ver
-     * and applies a bounded cooldown on transient failures so icons recover reliably.
+     * Checks local EntityCapsManager cache first, coalesces concurrent queries per node#ver,
+     * tries both primary (e.g. MUC occupant JID) and optional fallback (e.g. real full JID),
+     * and applies a bounded cooldown on transient failures.
      */
     suspend fun resolveUnknownNodeViaDisco(
         connection: XMPPConnection?,
         targetFullJid: String,
         node: String,
         ver: String,
-        hash: String = "sha-1"
+        hash: String = "sha-1",
+        fallbackFullJid: String? = null
     ): ClientCaps? = withContext(Dispatchers.IO) {
         val cleanNode = node.substringBefore("#").trim()
         val cleanVer = ver.trim()
         if (cleanNode.isBlank() || targetFullJid.isBlank()) return@withContext null
 
-        // Check verCapsCache / globalCapsCache first
-        getCachedCaps(targetFullJid, cleanVer, cleanNode, hash)?.let { cached ->
-            if (cached.hasClientInfo()) return@withContext cached
+        val candidates = buildCandidateJids(targetFullJid, fallbackFullJid)
+        for (candidate in candidates) {
+            getCachedCaps(candidate, cleanVer, cleanNode, hash)?.let { cached ->
+                if (cached.hasClientInfo()) return@withContext cached
+            }
         }
 
-        // Check Smack local EntityCapsManager cache without network round-trip
-        try {
-            val jidObj = JidCreate.from(targetFullJid.trim())
-            val localByUser = EntityCapsManager.getDiscoverInfoByUser(jidObj)
-            val localByNodeVer = if (localByUser == null && isValidCapsVer(cleanVer)) {
-                EntityCapsManager.getDiscoveryInfoByNodeVer("$cleanNode#$cleanVer")
-            } else null
-            fromDiscoverInfo(localByUser ?: localByNodeVer, cleanNode, cleanVer, hash, targetFullJid)?.let { caps ->
-                putCachedCaps(targetFullJid, caps)
-                return@withContext caps
-            }
-        } catch (_: Exception) {}
+        lookupLocalEntityCaps(candidates, cleanNode, cleanVer, hash, targetFullJid)?.let { caps ->
+            candidates.forEach { putCachedCaps(it, caps) }
+            return@withContext caps
+        }
 
         if (connection == null || !connection.isAuthenticated) return@withContext null
 
@@ -1873,20 +1987,8 @@ object ClientRegistryManager {
         try {
             val resolved = discoFallbackSemaphore.withPermit {
                 try {
-                    val jidObj = JidCreate.from(targetFullJid.trim())
-                    val sdm = ServiceDiscoveryManager.getInstanceFor(connection)
-                    val queryNode = if (isValidCapsVer(cleanVer)) "$cleanNode#$cleanVer" else cleanNode
-                    val info = withTimeoutOrNull(4_500L) {
-                        try {
-                            sdm.discoverInfo(jidObj, queryNode)
-                        } catch (_: Exception) {
-                            if (jidObj.hasResource()) {
-                                try { sdm.discoverInfo(jidObj) } catch (_: Exception) { null }
-                            } else null
-                        }
-                    }
-                    fromDiscoverInfo(info, cleanNode, cleanVer, hash, targetFullJid)?.also { caps ->
-                        putCachedCaps(targetFullJid, caps)
+                    discoverCapsAcrossCandidates(connection, candidates, cleanNode, cleanVer, hash)?.also { caps ->
+                        candidates.forEach { putCachedCaps(it, caps) }
                     }
                 } catch (e: Exception) {
                     Log.d(TAG, "Disco#info fallback untuk node tidak dikenal $cleanNode ($targetFullJid) gagal: ${e.message}")
@@ -1901,12 +2003,157 @@ object ClientRegistryManager {
             }
             deferred.complete(resolved)
             resolved
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             failedDiscoCooldown[queryKey] = System.currentTimeMillis()
             deferred.complete(null)
             null
         } finally {
             inFlightDiscoQueries.remove(queryKey, deferred)
+        }
+    }
+
+    /**
+     * Automatic, rate-limited background capability resolution for online peers whose client icon
+     * or platform is still missing after presence parsing:
+     * 1) Local caches & EntityCapsManager (even when <c> is absent from presence),
+     * 2) XEP-0030 disco#info across candidate full JIDs (MUC occupant proxy JID first, then real JID),
+     * 3) Lightweight XEP-0092 jabber:iq:version fallback when disco#info yields no icon/platform.
+     */
+    suspend fun resolveUnknownPeerCapabilities(
+        connection: XMPPConnection?,
+        primaryFullJid: String,
+        fallbackFullJid: String? = null,
+        node: String = "",
+        ver: String = "",
+        hash: String = "sha-1",
+        existingCaps: ClientCaps? = null
+    ): ClientCaps? = withContext(Dispatchers.IO) {
+        val cleanNode = node.substringBefore("#").trim()
+        val cleanVer = ver.trim()
+        val candidates = buildCandidateJids(primaryFullJid, fallbackFullJid)
+        if (candidates.isEmpty()) return@withContext null
+
+        if (hasUsableIconOrPlatform(existingCaps)) return@withContext existingCaps
+
+        for (candidate in candidates) {
+            getCachedCaps(candidate, cleanVer.takeIf { it.isNotBlank() }, cleanNode.takeIf { it.isNotBlank() }, hash)?.let { cached ->
+                if (hasUsableIconOrPlatform(cached)) return@withContext cached
+            }
+        }
+
+        lookupLocalEntityCaps(candidates, cleanNode, cleanVer, hash, candidates.first())?.let { localCaps ->
+            candidates.forEach { putCachedCaps(it, localCaps) }
+            if (hasUsableIconOrPlatform(localCaps)) return@withContext localCaps
+        }
+
+        if (connection == null || !connection.isAuthenticated) return@withContext null
+
+        val peerKey = buildNodeVerKey(cleanNode, cleanVer, hash)
+            ?: "peer:${candidates.first().lowercase()}"
+        val now = System.currentTimeMillis()
+        val lastFailedAt = failedAutoProbeCooldown[peerKey]
+        if (lastFailedAt != null && (now - lastFailedAt) < DISCO_FAILURE_COOLDOWN_MS) {
+            return@withContext null
+        }
+
+        inFlightPeerQueries[peerKey]?.let { existingDeferred ->
+            return@withContext runCatching { existingDeferred.await() }.getOrNull()
+        }
+
+        val deferred = CompletableDeferred<ClientCaps?>()
+        val racer = inFlightPeerQueries.putIfAbsent(peerKey, deferred)
+        if (racer != null) {
+            return@withContext runCatching { racer.await() }.getOrNull()
+        }
+
+        try {
+            val resolved = discoFallbackSemaphore.withPermit {
+                var discoCaps = existingCaps?.takeIf { it.hasClientInfo() }
+                if (!hasUsableIconOrPlatform(discoCaps)) {
+                    val discovered = discoverCapsAcrossCandidates(connection, candidates, cleanNode, cleanVer, hash)
+                    if (discovered != null && discovered.hasClientInfo()) {
+                        discoCaps = discovered
+                        if (hasUsableIconOrPlatform(discovered)) {
+                            candidates.forEach { putCachedCaps(it, discovered) }
+                            return@withPermit discovered
+                        }
+                    }
+                }
+
+                // Fallback to lightweight XEP-0092 jabber:iq:version when disco#info lacked icon & platform
+                val verifiedNodeDef = if (cleanNode.isNotBlank()) resolveByNode(cleanNode) else null
+                var versionResolved: ClientCaps? = null
+                for (candidate in candidates) {
+                    val iqJid = try { JidCreate.from(candidate) } catch (_: Exception) { null } ?: continue
+                    if (!iqJid.hasResource()) continue
+                    if (!connection.isConnected || !connection.isAuthenticated) break
+                    val resp = withTimeoutOrNull(4_000L) {
+                        var collector: org.jivesoftware.smack.StanzaCollector? = null
+                        try {
+                            val versionIq = Version(iqJid)
+                            collector = connection.createStanzaCollectorAndSend(versionIq)
+                            collector.nextResultOrThrow<Version>(3_500L)
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            try { collector?.cancel() } catch (_: Exception) {}
+                        }
+                    }
+                    if (resp != null) {
+                        val rawSoftwareName = sanitizeClientField(resp.name, 512)
+                        val rawVersion = sanitizeClientField(resp.version, 512)
+                        val rawOs = sanitizeClientField(resp.os, 512)
+                        val versionDef = if (rawSoftwareName.isNotBlank()) resolveByName(rawSoftwareName) else null
+                        val capDef = verifiedNodeDef ?: versionDef
+                        val capName = capDef?.clientName
+                            ?: discoCaps?.clientName?.takeIf { it.isNotBlank() }
+                            ?: rawSoftwareName.ifBlank { "Unknown" }
+                        val resolvedPlatform = capDef?.platform
+                            ?: discoCaps?.platform?.takeIf { it != ClientPlatform.UNKNOWN }
+                            ?: inferPlatformFromIdentity(softwareName = rawSoftwareName, os = rawOs)
+                        val resolvedIcon = capDef?.iconResId
+                            ?: resolveExactIconRes(capName)
+                            ?: discoCaps?.iconResId
+                        val finalCaps = ClientCaps(
+                            clientName = capName,
+                            softwareName = rawSoftwareName,
+                            version = rawVersion,
+                            os = rawOs,
+                            platform = resolvedPlatform,
+                            nodeUri = cleanNode.ifBlank { capDef?.canonicalNodeUri ?: discoCaps?.nodeUri.orEmpty() },
+                            hash = hash.ifBlank { "sha-1" },
+                            ver = cleanVer.ifBlank { discoCaps?.ver.orEmpty().ifBlank { PLACEHOLDER_VER } },
+                            iconResId = resolvedIcon,
+                            rawNode = cleanNode,
+                            features = discoCaps?.features.orEmpty(),
+                            source = ClientCapsSource.VERSION
+                        )
+                        if (finalCaps.hasClientInfo()) {
+                            candidates.forEach { putCachedCaps(it, finalCaps) }
+                            versionResolved = finalCaps
+                            break
+                        }
+                    }
+                }
+                versionResolved ?: discoCaps?.also { partial ->
+                    candidates.forEach { putCachedCaps(it, partial) }
+                }
+            }
+
+            if (resolved == null || !hasUsableIconOrPlatform(resolved)) {
+                failedAutoProbeCooldown[peerKey] = System.currentTimeMillis()
+            } else {
+                failedAutoProbeCooldown.remove(peerKey)
+                queriedVersions.add(peerKey)
+            }
+            deferred.complete(resolved)
+            resolved
+        } catch (_: Throwable) {
+            failedAutoProbeCooldown[peerKey] = System.currentTimeMillis()
+            deferred.complete(null)
+            null
+        } finally {
+            inFlightPeerQueries.remove(peerKey, deferred)
         }
     }
 

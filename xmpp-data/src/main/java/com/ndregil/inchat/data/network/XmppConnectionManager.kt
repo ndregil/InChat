@@ -818,7 +818,7 @@ class XmppConnectionManager(
                     os = rawOs,
                     platform = capDef?.platform
                         ?: existingPresenceCaps?.platform?.takeIf { it != ClientPlatform.UNKNOWN }
-                        ?: ClientRegistryManager.inferPlatformFromIdentity(softwareName = rawSoftwareName),
+                        ?: ClientRegistryManager.inferPlatformFromIdentity(softwareName = rawSoftwareName, os = rawOs),
                     nodeUri = existingNode.ifBlank { capDef?.canonicalNodeUri ?: existingPresenceCaps?.nodeUri.orEmpty() },
                     hash = existingHash,
                     ver = existingVer,

@@ -1154,6 +1154,82 @@ class ClientCapsTest {
         assertTrue(mgr.isKnownNodeOrName("de.monocles.chat"))
         assertTrue(!mgr.isKnownNodeOrName("completely.unknown.custom.node/xyz"))
     }
+
+    @Test
+    fun testInferPlatformFromOsAndIdentityTypes() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+        assertEquals(ClientPlatform.DESKTOP, mgr.inferPlatformFromIdentity(softwareName = "CustomClient", os = "Windows 11"))
+        assertEquals(ClientPlatform.DESKTOP, mgr.inferPlatformFromIdentity(softwareName = "CustomClient", os = "Linux x86_64"))
+        assertEquals(ClientPlatform.DESKTOP, mgr.inferPlatformFromIdentity(softwareName = "CustomClient", os = "macOS 15.1"))
+        assertEquals(ClientPlatform.ANDROID, mgr.inferPlatformFromIdentity(softwareName = "CustomClient", os = "Android 14"))
+        assertEquals(ClientPlatform.IOS, mgr.inferPlatformFromIdentity(softwareName = "CustomClient", os = "iOS 17.4"))
+    }
+
+    @Test
+    fun testFromDiscoverInfoPlatformAndMultiIdentityResolution() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+
+        // 1. Unknown client with category="client", type="pc" -> DESKTOP even without recognizable client name
+        val pcInfo = org.jivesoftware.smackx.disco.packet.DiscoverInfo().apply {
+            addIdentity(org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("client", "MyCustomPcFork", "pc"))
+            addFeature("http://jabber.org/protocol/disco#info")
+        }
+        val pcCaps = mgr.fromDiscoverInfo(pcInfo, jid = "user@xmpp.today/desktop")
+        assertNotNull(pcCaps)
+        assertEquals(ClientPlatform.DESKTOP, pcCaps?.platform)
+        assertEquals("MyCustomPcFork", pcCaps?.clientName)
+
+        // 2. Unknown client with category="client", type="phone" and blank identity name -> ANDROID platform still resolved
+        val phoneInfo = org.jivesoftware.smackx.disco.packet.DiscoverInfo().apply {
+            addIdentity(org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("client", "", "phone"))
+            addFeature("http://jabber.org/protocol/disco#info")
+        }
+        val phoneCaps = mgr.fromDiscoverInfo(phoneInfo, jid = "user@xmpp.today/phone")
+        assertNotNull(phoneCaps)
+        assertEquals(ClientPlatform.ANDROID, phoneCaps?.platform)
+
+        // 3. Multi-identity response where first identity is generic pubsub/account and second is "Cheogram Android"
+        val cheogramMultiInfo = org.jivesoftware.smackx.disco.packet.DiscoverInfo().apply {
+            addIdentity(org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("account", "Registered User", "registered"))
+            addIdentity(org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("client", "Cheogram Android", "phone"))
+        }
+        val cheogramCaps = mgr.fromDiscoverInfo(cheogramMultiInfo, jid = "room@conference.xmpp.today/User")
+        assertNotNull(cheogramCaps)
+        assertEquals("Cheogram", cheogramCaps?.clientName)
+        assertEquals(ClientPlatform.ANDROID, cheogramCaps?.platform)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, cheogramCaps?.iconResId)
+    }
+
+    @Test
+    fun testContactEntityRestoresCheogramFromClientCapsNameWithoutNode() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+        mgr.clearAll(clearDatabase = false)
+
+        val entity = com.ndregil.inchat.data.local.entity.ContactEntity(
+            jid = "cheouser@xmpp.today",
+            name = "Cheo User",
+            clientCapsNode = "",
+            clientCapsVer = "",
+            clientCapsName = "Cheogram"
+        )
+        val restored = entity.toModel()
+        assertEquals("Cheogram", restored.clientCaps.clientName)
+        assertEquals(ClientPlatform.ANDROID, restored.clientCaps.platform)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, restored.clientCaps.iconResId)
+    }
+
+    @Test
+    fun testAdditionalCheogramNodeVariants() {
+        val mucJid = "room@conference.xmpp.today/Cheo"
+
+        val httpCaps = ClientCaps.resolveFor(name = "", jid = mucJid, node = "http://cheogram.com/caps")
+        assertEquals("Cheogram", httpCaps.clientName)
+        assertEquals(ClientPlatform.ANDROID, httpCaps.platform)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, httpCaps.iconResId)
+
+        val cheogramAndroidNode = ClientCaps.resolveFor(name = "", jid = mucJid, node = "cheogram-android")
+        assertEquals("Cheogram", cheogramAndroidNode.clientName)
+        assertEquals(ClientPlatform.ANDROID, cheogramAndroidNode.platform)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, cheogramAndroidNode.iconResId)
+    }
 }
-
-
