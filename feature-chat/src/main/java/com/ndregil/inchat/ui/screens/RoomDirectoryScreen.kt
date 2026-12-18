@@ -860,7 +860,7 @@ fun RoomDirectoryScreen(
             val quickKeywords = remember(strings) { listOf(strings.allRooms) + strings.discoverQuickKeywords }
 
             val uniqueDirectoryRooms = remember(directoryRooms) {
-                directoryRooms.distinctBy { it.jid }
+                directoryRooms.distinctBy { it.jid }.sortedByDescending { it.occupantsCount }
             }
 
             if (discoveryMode == 0) {
