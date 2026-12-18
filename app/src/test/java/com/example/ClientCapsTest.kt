@@ -992,6 +992,168 @@ class ClientCapsTest {
         assertEquals("Blabber", capsBlabber.clientName)
         assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, capsBlabber.iconResId)
     }
+
+    @Test
+    fun testCheogramAndBlabberNodeResolution() {
+        val mucJid = "inchat@conference.siacs.eu/Alice"
+
+        // Cheogram presence node variations
+        val cheo1 = ClientCaps.resolveFor(name = "", jid = mucJid, node = "https://cheogram.com/caps")
+        assertEquals("Cheogram", cheo1.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, cheo1.iconResId)
+
+        val cheo2 = ClientCaps.resolveFor(name = "", jid = mucJid, node = "http://cheogram.com")
+        assertEquals("Cheogram", cheo2.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, cheo2.iconResId)
+
+        val cheo3 = ClientCaps.resolveFor(name = "", jid = mucJid, node = "com.cheogram.android")
+        assertEquals("Cheogram", cheo3.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, cheo3.iconResId)
+
+        // Blabber presence node variations
+        val blab1 = ClientCaps.resolveFor(name = "", jid = mucJid, node = "http://blabber.im")
+        assertEquals("Blabber", blab1.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, blab1.iconResId)
+
+        val blab2 = ClientCaps.resolveFor(name = "", jid = mucJid, node = "https://blabber.im/caps")
+        assertEquals("Blabber", blab2.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, blab2.iconResId)
+
+        val blab3 = ClientCaps.resolveFor(name = "", jid = mucJid, node = "im.blabber.blabber")
+        assertEquals("Blabber", blab3.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, blab3.iconResId)
+    }
+
+    @Test
+    fun testExactIconResTokenFallback() {
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("blabber.im"))
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("blabber.im 1.0"))
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("Cheogram Android"))
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("cheogram.com"))
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_conversations, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("Conversations 2.12.0"))
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_gajim, com.ndregil.inchat.data.network.ClientRegistryManager.resolveExactIconRes("Gajim Nightly"))
+    }
+
+    @Test
+    fun testEnrichedPackageAndDomainNodePatterns() {
+        val mucJid = "room@conference.example.org/user"
+
+        val blabber = ClientCaps.resolveFor(name = "", jid = mucJid, node = "de.pixart.messenger")
+        assertEquals("Blabber", blabber.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_blabber, blabber.iconResId)
+
+        val monocles = ClientCaps.resolveFor(name = "", jid = mucJid, node = "de.monocles.chat")
+        assertEquals("Monocles", monocles.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_monocles, monocles.iconResId)
+
+        val conversations = ClientCaps.resolveFor(name = "", jid = mucJid, node = "eu.siacs.conversations")
+        assertEquals("Conversations", conversations.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_conversations, conversations.iconResId)
+
+        val gajim = ClientCaps.resolveFor(name = "", jid = mucJid, node = "org.gajim.Gajim")
+        assertEquals("Gajim", gajim.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_gajim, gajim.iconResId)
+
+        val cheogram = ClientCaps.resolveFor(name = "", jid = mucJid, node = "https://cheogram.com")
+        assertEquals("Cheogram", cheogram.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, cheogram.iconResId)
+    }
+
+    @Test
+    fun testCapsRevisionDeduplication() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+        mgr.clearAll(clearDatabase = false)
+        val testJid = "dedup@xmpp.today/phone"
+        val caps = ClientCaps(
+            clientName = "Monocles",
+            platform = ClientPlatform.ANDROID,
+            rawNode = "https://monocles.chat",
+            ver = "MonoclesVer1=",
+            iconResId = com.ndregil.inchat.xmppdata.R.drawable.ic_client_monocles
+        )
+
+        val revBefore = mgr.capsRevision.value
+        mgr.putCachedCaps(testJid, caps)
+        val revAfterFirst = mgr.capsRevision.value
+        assertTrue(revAfterFirst > revBefore)
+
+        // Writing the exact same caps again must not bump capsRevision
+        mgr.putCachedCaps(testJid, caps)
+        val revAfterDuplicate = mgr.capsRevision.value
+        assertEquals(revAfterFirst, revAfterDuplicate)
+    }
+
+    @Test
+    fun testCanonicalVerCacheSharingFromVersionResolution() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+        mgr.clearAll(clearDatabase = false)
+        val node = "https://cheogram.com/caps"
+        val ver = "SharedCheogramVer=="
+
+        mgr.putCachedCaps(
+            "alice@xmpp.today/cheo",
+            ClientCaps(
+                clientName = "Cheogram",
+                softwareName = "Cheogram Android Fork",
+                version = "2.15.0",
+                os = "Android 15",
+                platform = ClientPlatform.ANDROID,
+                rawNode = node,
+                ver = ver,
+                hash = "sha-1",
+                features = listOf("jabber:iq:version"),
+                source = com.ndregil.inchat.data.model.ClientCapsSource.VERSION
+            )
+        )
+
+        val peerShared = mgr.getCachedCaps(jid = "bob@xmpp.today/other", ver = ver, node = node, hash = "sha-1")
+        assertNotNull(peerShared)
+        assertEquals("Cheogram", peerShared?.clientName)
+        assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, peerShared?.iconResId)
+        assertEquals("", peerShared?.version)
+        assertEquals("", peerShared?.os)
+        assertEquals("", peerShared?.softwareName)
+    }
+
+    @Test
+    fun testResolveForPreservesCachedMetadataWhenDefinitionMatched() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+        mgr.clearAll(clearDatabase = false)
+        val jid = "cachedmeta@xmpp.today/mobile"
+        val node = "https://conversations.im"
+        val ver = "MetaVer99="
+
+        mgr.putCachedCaps(
+            jid,
+            ClientCaps(
+                clientName = "Conversations",
+                softwareName = "Conversations",
+                version = "2.16.1",
+                os = "Android 14",
+                platform = ClientPlatform.ANDROID,
+                rawNode = node,
+                ver = ver,
+                features = listOf("eu.siacs.conversations.axolotl", "urn:xmpp:jingle:1"),
+                source = com.ndregil.inchat.data.model.ClientCapsSource.VERSION
+            )
+        )
+
+        val resolved = ClientCaps.resolveFor(name = "", jid = jid, node = node, ver = ver)
+        assertEquals("Conversations", resolved.clientName)
+        assertEquals("2.16.1", resolved.version)
+        assertEquals("Android 14", resolved.os)
+        assertEquals(com.ndregil.inchat.data.model.ClientCapsSource.VERSION, resolved.source)
+        assertTrue(resolved.features.contains("eu.siacs.conversations.axolotl"))
+    }
+
+    @Test
+    fun testIsKnownNodeOrNameFastPath() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+        assertTrue(mgr.isKnownNodeOrName("https://cheogram.com/caps"))
+        assertTrue(mgr.isKnownNodeOrName("blabber.im"))
+        assertTrue(mgr.isKnownNodeOrName("de.monocles.chat"))
+        assertTrue(!mgr.isKnownNodeOrName("completely.unknown.custom.node/xyz"))
+    }
 }
 
 

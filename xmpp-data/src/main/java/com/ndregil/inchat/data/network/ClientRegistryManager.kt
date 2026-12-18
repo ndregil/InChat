@@ -9,6 +9,7 @@ import com.ndregil.inchat.data.model.ClientCaps
 import com.ndregil.inchat.data.model.ClientCapsSource
 import com.ndregil.inchat.data.model.ClientDefinition
 import com.ndregil.inchat.data.model.ClientPlatform
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +41,8 @@ object ClientRegistryManager {
     private const val TAG = "ClientRegistryManager"
     private const val PLACEHOLDER_VER = "kFwX23eY765qL90mN12aBcDeFgH="
     private const val VERSION_TTL_MS = 24L * 60L * 60L * 1000L
+    private const val DISCO_FAILURE_COOLDOWN_MS = 60_000L
+    private const val MAX_NODE_MEMO_SIZE = 512
 
     init {
         com.ndregil.inchat.core.ClientRegistryBridge.provider = object : com.ndregil.inchat.core.ClientRegistryProvider {
@@ -63,6 +66,7 @@ object ClientRegistryManager {
                 type: String,
                 softwareName: String
             ): ClientPlatform = this@ClientRegistryManager.inferPlatformFromIdentity(category, type, softwareName)
+            override fun isKnownNodeOrName(node: String): Boolean = this@ClientRegistryManager.isKnownNodeOrName(node)
         }
     }
 
@@ -71,18 +75,137 @@ object ClientRegistryManager {
         val updatedTimestamp: Long
     )
 
+    private data class MemoizedDef(val def: ClientDefinition?)
+
+    private data class IndexedNodePattern(
+        val def: ClientDefinition,
+        val keyword: String,
+        val hasSlash: Boolean,
+        val kwHost: String,
+        val kwPath: String,
+        val endsWithDot: Boolean,
+        val barePrefix: String,
+        val hasDot: Boolean,
+        val kwLabels: List<String>,
+        val boundaryRegex: Regex?
+    )
+
+    private data class IndexedDefTokens(
+        val def: ClientDefinition,
+        val nameLower: String,
+        val maxPatternLength: Int,
+        val longNodeKeywords: List<String>,
+        val exactKeywords: List<String>,
+        val subNameKeywords: List<String>
+    )
+
+    private class RegistryIndex(definitions: List<ClientDefinition>) {
+        val snapshot: List<ClientDefinition> = definitions.toList()
+        val byNameLower: Map<String, ClientDefinition>
+        val exactPatternMap: Map<String, ClientDefinition>
+        val sortedNodePatterns: List<IndexedNodePattern>
+        val sortedDefsForNodeSubstring: List<IndexedDefTokens>
+        val sortedDefsForNameMatch: List<IndexedDefTokens>
+
+        init {
+            val nodePriorityExcluded = setOf("inchat", "another im", "smartng", "isida bot")
+            val substringPriorityExcluded = setOf("inchat", "another im", "smartng", "isida bot", "jabber bot")
+            val nameMap = HashMap<String, ClientDefinition>(definitions.size * 2)
+            val patternMap = HashMap<String, ClientDefinition>(definitions.size * 4)
+            val nodePatterns = ArrayList<IndexedNodePattern>(definitions.size * 3)
+            val tokensList = ArrayList<IndexedDefTokens>(definitions.size)
+
+            for (def in definitions) {
+                val cNameLower = def.clientName.lowercase()
+                nameMap.putIfAbsent(cNameLower, def)
+
+                val cleanedPatterns = def.patterns.mapNotNull { raw ->
+                    val kw = raw.trim().lowercase()
+                        .removePrefix("http://").removePrefix("https://").removeSuffix("/")
+                    if (kw.isBlank() || kw == "bot") null else kw
+                }
+
+                if (cNameLower !in nodePriorityExcluded) {
+                    for (kw in cleanedPatterns) {
+                        val hasSlash = kw.contains("/")
+                        val endsWithDot = !hasSlash && kw.endsWith(".")
+                        val hasDot = !hasSlash && !endsWithDot && kw.contains(".")
+                        val boundaryRegex = if (!hasSlash && !endsWithDot && !hasDot) {
+                            Regex("(^|[./\\-_])${Regex.escape(kw)}($|[./\\-_])")
+                        } else null
+
+                        nodePatterns.add(
+                            IndexedNodePattern(
+                                def = def,
+                                keyword = kw,
+                                hasSlash = hasSlash,
+                                kwHost = if (hasSlash) kw.substringBefore("/") else "",
+                                kwPath = if (hasSlash) kw.substringAfter("/") else "",
+                                endsWithDot = endsWithDot,
+                                barePrefix = if (endsWithDot) kw.removeSuffix(".") else "",
+                                hasDot = hasDot,
+                                kwLabels = if (hasDot) kw.split('.').filter { it.isNotBlank() } else emptyList(),
+                                boundaryRegex = boundaryRegex
+                            )
+                        )
+                    }
+                }
+
+                if (cNameLower !in substringPriorityExcluded) {
+                    patternMap.putIfAbsent(cNameLower, def)
+                    for (kw in cleanedPatterns) {
+                        patternMap.putIfAbsent(kw, def)
+                    }
+                    val maxPatLen = maxOf(cNameLower.length, def.patterns.maxOfOrNull { it.length } ?: 0)
+                    tokensList.add(
+                        IndexedDefTokens(
+                            def = def,
+                            nameLower = cNameLower,
+                            maxPatternLength = maxPatLen,
+                            longNodeKeywords = cleanedPatterns.filter {
+                                it.length >= 4 && it != "android" && it != "server" && it != "desktop" && it != "client" && it != "mobile"
+                            },
+                            exactKeywords = cleanedPatterns,
+                            subNameKeywords = cleanedPatterns.filter {
+                                it.length >= 3 && it != "bot" && it != "android" && it != "im"
+                            }
+                        )
+                    )
+                }
+            }
+
+            byNameLower = nameMap
+            exactPatternMap = patternMap
+            sortedNodePatterns = nodePatterns.sortedByDescending { it.keyword.length }
+            val sortedTokens = tokensList.sortedByDescending { it.maxPatternLength }
+            sortedDefsForNodeSubstring = sortedTokens
+            sortedDefsForNameMatch = sortedTokens
+        }
+    }
+
     // Full JID (or bare 1-on-1 JID) -> CachedCapsEntry
     private val globalCapsCache = ConcurrentHashMap<String, CachedCapsEntry>()
 
     // node#ver#hash -> ClientCaps (XEP-0115 verified caps key)
     private val verCapsCache = ConcurrentHashMap<String, ClientCaps>()
 
-    // One-time disco#info query tracking keyed by node#ver
+    // One-time / coalesced disco#info query tracking keyed by node#ver
     private val queriedVersions = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightDiscoQueries = ConcurrentHashMap<String, CompletableDeferred<ClientCaps?>>()
+    private val failedDiscoCooldown = ConcurrentHashMap<String, Long>()
+
+    // O(1) node resolution memoization cache & dynamic icon resource cache
+    private val nodeLookupMemo = ConcurrentHashMap<String, MemoizedDef>()
+    private val dynamicIconCache = ConcurrentHashMap<String, Int>()
 
     private val discoFallbackSemaphore = Semaphore(3)
 
     private val STANDALONE_BOT_REGEX = Regex("(?i)(?:^|[^a-z0-9])bot(?:$|[^a-z0-9])")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val C_TAG_REGEX = Regex("""<c\b[^>]*xmlns=["']http://jabber\.org/protocol/caps["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val NODE_ATTR_REGEX = Regex("""\bnode=["']([^"']+)["']""")
+    private val VER_ATTR_REGEX = Regex("""\bver=["']([^"']+)["']""")
+    private val HASH_ATTR_REGEX = Regex("""\bhash=["']([^"']+)["']""")
 
     private val _capsRevision = MutableStateFlow(0)
     val capsRevision: StateFlow<Int> = _capsRevision.asStateFlow()
@@ -131,7 +254,24 @@ object ClientRegistryManager {
         "monal im" to R.drawable.ic_client_monal,
         "monocles" to R.drawable.ic_client_monocles,
         "blabber" to R.drawable.ic_client_blabber,
+        "blabber.im" to R.drawable.ic_client_blabber,
+        "blabber-im" to R.drawable.ic_client_blabber,
+        "blabberim" to R.drawable.ic_client_blabber,
         "cheogram" to R.drawable.ic_client_cheogram,
+        "cheogram android" to R.drawable.ic_client_cheogram,
+        "cheogram-android" to R.drawable.ic_client_cheogram,
+        "cheogram.com" to R.drawable.ic_client_cheogram,
+        "cheogram.im" to R.drawable.ic_client_cheogram,
+        "conversations.im" to R.drawable.ic_client_conversations,
+        "monocles.chat" to R.drawable.ic_client_monocles,
+        "monocles chat" to R.drawable.ic_client_monocles,
+        "dino.im" to R.drawable.ic_client_dino,
+        "gajim.org" to R.drawable.ic_client_gajim,
+        "yaxim.org" to R.drawable.ic_client_yaxim,
+        "movim.eu" to R.drawable.ic_client_movim,
+        "monal.im" to R.drawable.ic_client_monal,
+        "profanity.im" to R.drawable.ic_client_profanity,
+        "beagleim.org" to R.drawable.ic_client_beagleim,
         "movim" to R.drawable.ic_client_movim,
         "poezio" to R.drawable.ic_client_poezio,
         "c0nnect" to R.drawable.ic_client_c0nnect,
@@ -184,19 +324,24 @@ object ClientRegistryManager {
                         val staticMatch = staticRegistry.firstOrNull {
                             it.clientName.equals(clientName, ignoreCase = true)
                         }
+                        val mergedPatterns = if (staticMatch != null) {
+                            (patterns + staticMatch.patterns).distinctBy { it.lowercase() }
+                        } else {
+                            patterns
+                        }
                         val iconRes = staticMatch?.iconResId ?: resolveIconRes(clientName, context)
                         val canonicalUri = staticMatch?.canonicalNodeUri ?: when {
-                            patterns.any { it.startsWith("http://") || it.startsWith("https://") } ->
-                                patterns.first { it.startsWith("http://") || it.startsWith("https://") }
-                            patterns.any { it.contains(".") } ->
-                                "http://" + patterns.first { it.contains(".") }
+                            mergedPatterns.any { it.startsWith("http://") || it.startsWith("https://") } ->
+                                mergedPatterns.first { it.startsWith("http://") || it.startsWith("https://") }
+                            mergedPatterns.any { it.contains(".") } ->
+                                "http://" + mergedPatterns.first { it.contains(".") }
                             else ->
-                                "http://${patterns.first()}"
+                                "http://${mergedPatterns.first()}"
                         }
 
                         loadedClients.add(
                             ClientDefinition(
-                                patterns = patterns,
+                                patterns = mergedPatterns,
                                 clientName = clientName,
                                 canonicalNodeUri = canonicalUri,
                                 platform = staticMatch?.platform ?: determinePlatform(clientName),
@@ -215,7 +360,9 @@ object ClientRegistryManager {
                     dynamicRegistry.clear()
                     dynamicRegistry.addAll(loadedClients)
                     dynamicRegistry.addAll(missingStatic)
+                    registryIndex = RegistryIndex(dynamicRegistry)
                 }
+                nodeLookupMemo.clear()
                 isInitialized = true
                 Log.i(TAG, "Memuat ${loadedClients.size} definisi klien dari clients.txt")
             }
@@ -398,34 +545,35 @@ object ClientRegistryManager {
         val cleanNode = node?.substringBefore("#")?.trim()?.lowercase()?.removeSuffix("/") ?: ""
         val cleanVer = ver?.trim() ?: ""
 
-        // 1. Lookup by canonical XEP-0115 key: node#ver#hash
-        buildNodeVerKey(cleanNode, cleanVer, hash)?.let { key ->
-            verCapsCache[key]?.let { return it }
-            if (hash.isNullOrBlank()) {
-                verCapsCache.entries.firstOrNull { it.key.startsWith("$cleanNode#$cleanVer#") }?.value?.let { return it }
+        // 1. Check JID cache first when node/ver match so fresh JID-specific VERSION metadata isn't shadowed
+        val cleanJid = jid.trim().lowercase()
+        if (cleanJid.isNotBlank() && !isBareMucRoomJid(cleanJid)) {
+            val entry = globalCapsCache[cleanJid]
+            if (entry != null) {
+                val entryNode = entry.caps.rawNode.substringBefore("#").trim().lowercase().removeSuffix("/")
+                val nodeMatches = cleanNode.isBlank() || entryNode.isBlank() || entryNode == cleanNode
+                val verMatches = !isValidCapsVer(cleanVer) || !isValidCapsVer(entry.caps.ver) || entry.caps.ver == cleanVer
+                if (nodeMatches && verMatches) {
+                    val hasNodeOrVer = entry.caps.rawNode.isNotBlank() || isValidCapsVer(entry.caps.ver)
+                    val isExpired = (System.currentTimeMillis() - entry.updatedTimestamp) > VERSION_TTL_MS
+                    if (!hasNodeOrVer && isExpired) {
+                        globalCapsCache.remove(cleanJid)
+                    } else {
+                        return applyVersionTtl(entry)
+                    }
+                }
             }
         }
 
-        // 2. Lookup by JID only when node/ver matches (or caller didn't pass new node/ver)
-        val cleanJid = jid.trim().lowercase()
-        if (cleanJid.isBlank() || isBareMucRoomJid(cleanJid)) return null
-        val entry = globalCapsCache[cleanJid] ?: return null
-
-        val entryNode = entry.caps.rawNode.substringBefore("#").trim().lowercase().removeSuffix("/")
-        if (cleanNode.isNotBlank() && entryNode.isNotBlank() && entryNode != cleanNode) {
-            return null
+        // 2. Fallback to canonical XEP-0115 cache: node#ver#hash (shared across occupants/rooms)
+        buildNodeVerKey(cleanNode, cleanVer, hash)?.let { key ->
+            verCapsCache[key]?.let { return it }
+            if (hash.isNullOrBlank()) {
+                val prefix = "$cleanNode#$cleanVer#"
+                verCapsCache.entries.firstOrNull { it.key.startsWith(prefix) }?.value?.let { return it }
+            }
         }
-        if (isValidCapsVer(cleanVer) && isValidCapsVer(entry.caps.ver) && entry.caps.ver != cleanVer) {
-            return null
-        }
-
-        val hasNodeOrVer = entry.caps.rawNode.isNotBlank() || isValidCapsVer(entry.caps.ver)
-        val isExpired = (System.currentTimeMillis() - entry.updatedTimestamp) > VERSION_TTL_MS
-        if (!hasNodeOrVer && isExpired) {
-            globalCapsCache.remove(cleanJid)
-            return null
-        }
-        return applyVersionTtl(entry)
+        return null
     }
 
     /**
@@ -467,17 +615,37 @@ object ClientRegistryManager {
         }
     }
 
+    private fun hasMeaningfulCapsChange(prev: ClientCaps?, next: ClientCaps): Boolean {
+        if (prev == null) return true
+        return prev.clientName != next.clientName ||
+            prev.softwareName != next.softwareName ||
+            prev.version != next.version ||
+            prev.os != next.os ||
+            prev.platform != next.platform ||
+            prev.iconResId != next.iconResId ||
+            prev.rawNode != next.rawNode ||
+            prev.ver != next.ver ||
+            prev.source != next.source ||
+            prev.features != next.features
+    }
+
     fun putCachedCaps(jid: String, caps: ClientCaps) {
         if (!caps.hasClientInfo()) return
         val now = System.currentTimeMillis()
         val cleanJid = jid.trim().lowercase()
         val isVersion = caps.source == ClientCapsSource.VERSION
+        val sanitizedClientName = sanitizeClientField(caps.clientName, 512)
+        val resolvedIconRes = caps.iconResId
+            ?: if (sanitizedClientName.isNotBlank()) resolveExactIconRes(sanitizedClientName) else null
         val sanitizedCaps = caps.copy(
-            clientName = sanitizeClientField(caps.clientName, 512),
+            clientName = sanitizedClientName,
             softwareName = if (isVersion) sanitizeClientField(caps.softwareName, 512) else "",
             version = if (isVersion) sanitizeClientField(caps.version, 512) else "",
-            os = if (isVersion) sanitizeClientField(caps.os, 512) else ""
+            os = if (isVersion) sanitizeClientField(caps.os, 512) else "",
+            iconResId = resolvedIconRes
         )
+
+        var anyChanged = false
 
         if (cleanJid.isNotBlank() && !isBareMucRoomJid(cleanJid)) {
             val prevEntry = globalCapsCache[cleanJid]
@@ -511,8 +679,12 @@ object ClientRegistryManager {
                     prev.source == ClientCapsSource.VERSION -> ClientCapsSource.PRESENCE
                     else -> prev.source
                 }
+                val mergedClientName = sanitizedCaps.clientName.ifBlank { prev.clientName }
+                val mergedIcon = sanitizedCaps.iconResId
+                    ?: prev.iconResId
+                    ?: if (mergedClientName.isNotBlank()) resolveExactIconRes(mergedClientName) else null
                 sanitizedCaps.copy(
-                    clientName = sanitizedCaps.clientName.ifBlank { prev.clientName },
+                    clientName = mergedClientName,
                     softwareName = mergedSoftwareName,
                     version = mergedVersion,
                     os = mergedOs,
@@ -521,7 +693,7 @@ object ClientRegistryManager {
                     rawNode = sanitizedCaps.rawNode.ifBlank { prev.rawNode },
                     hash = sanitizedCaps.hash.ifBlank { prev.hash },
                     ver = if (isValidCapsVer(sanitizedCaps.ver)) sanitizedCaps.ver else prev.ver,
-                    iconResId = sanitizedCaps.iconResId ?: prev.iconResId,
+                    iconResId = mergedIcon,
                     features = if (sanitizedCaps.features.isNotEmpty()) sanitizedCaps.features else prev.features,
                     source = mergedSource
                 )
@@ -529,11 +701,14 @@ object ClientRegistryManager {
                 sanitizedCaps
             }
 
+            if (hasMeaningfulCapsChange(prev, merged)) {
+                anyChanged = true
+            }
             globalCapsCache[cleanJid] = CachedCapsEntry(merged, entryTimestamp)
 
             val dao = capabilityDao
             val scope = persistenceScope
-            if (dao != null && scope != null) {
+            if (dao != null && scope != null && anyChanged) {
                 scope.launch(Dispatchers.IO) {
                     try {
                         dao.insertCapability(
@@ -562,13 +737,31 @@ object ClientRegistryManager {
 
         val effectiveNode = sanitizedCaps.rawNode.ifBlank { sanitizedCaps.nodeUri }
         buildNodeVerKey(effectiveNode, sanitizedCaps.ver, sanitizedCaps.hash)?.let { key ->
-            if (sanitizedCaps.source == com.ndregil.inchat.data.model.ClientCapsSource.PRESENCE ||
-                sanitizedCaps.source == com.ndregil.inchat.data.model.ClientCapsSource.DISCO
-            ) {
-                verCapsCache[key] = sanitizedCaps
+            val canonicalVerCaps = if (isVersion) {
+                sanitizedCaps.copy(
+                    softwareName = "",
+                    version = "",
+                    os = "",
+                    source = ClientCapsSource.DISCO
+                )
+            } else {
+                sanitizedCaps
             }
+            val prevVerCaps = verCapsCache[key]
+            val shouldUpdateVer = prevVerCaps == null ||
+                (canonicalVerCaps.source == ClientCapsSource.DISCO && prevVerCaps.source != ClientCapsSource.DISCO) ||
+                (canonicalVerCaps.iconResId != null && prevVerCaps.iconResId == null) ||
+                (canonicalVerCaps.features.size > prevVerCaps.features.size)
+            if (shouldUpdateVer && hasMeaningfulCapsChange(prevVerCaps, canonicalVerCaps)) {
+                verCapsCache[key] = canonicalVerCaps
+                anyChanged = true
+            }
+            queriedVersions.add(key)
+            failedDiscoCooldown.remove(key)
         }
-        _capsRevision.value += 1
+        if (anyChanged) {
+            _capsRevision.value += 1
+        }
     }
 
     fun buildOwnInChatCaps(jid: String = "", ver: String? = null): ClientCaps {
@@ -584,6 +777,9 @@ object ClientRegistryManager {
         globalCapsCache.clear()
         verCapsCache.clear()
         queriedVersions.clear()
+        inFlightDiscoQueries.clear()
+        failedDiscoCooldown.clear()
+        nodeLookupMemo.clear()
         if (clearDatabase) {
             val dao = capabilityDao
             val scope = persistenceScope
@@ -702,7 +898,7 @@ object ClientRegistryManager {
             defaultOs = "Mobile"
         ),
         ClientDefinition(
-            patterns = listOf("gajim.org", "http://gajim.org", "gajim"),
+            patterns = listOf("gajim.org", "http://gajim.org", "https://gajim.org", "org.gajim.Gajim", "gajim"),
             clientName = "Gajim",
             canonicalNodeUri = "http://gajim.org",
             platform = ClientPlatform.DESKTOP,
@@ -846,7 +1042,7 @@ object ClientRegistryManager {
             defaultOs = "Server"
         ),
         ClientDefinition(
-            patterns = listOf("http://conversations.im", "conversations.im", "conversations"),
+            patterns = listOf("http://conversations.im", "https://conversations.im", "conversations.im", "eu.siacs.conversations", "conversations"),
             clientName = "Conversations",
             canonicalNodeUri = "http://conversations.im",
             platform = ClientPlatform.ANDROID,
@@ -855,7 +1051,7 @@ object ClientRegistryManager {
             defaultOs = "Android"
         ),
         ClientDefinition(
-            patterns = listOf("blabber.im", "blabber"),
+            patterns = listOf("https://blabber.im/caps", "http://blabber.im", "blabber.im", "de.pixart.messenger", "pixart.messenger", "blabber"),
             clientName = "Blabber",
             canonicalNodeUri = "http://blabber.im",
             platform = ClientPlatform.ANDROID,
@@ -864,7 +1060,7 @@ object ClientRegistryManager {
             defaultOs = "Android"
         ),
         ClientDefinition(
-            patterns = listOf("http://monocles.chat", "monocles.chat", "monocles"),
+            patterns = listOf("http://monocles.chat", "https://monocles.chat", "monocles.chat", "de.monocles.chat", "monocles"),
             clientName = "Monocles",
             canonicalNodeUri = "http://monocles.chat",
             platform = ClientPlatform.ANDROID,
@@ -873,7 +1069,7 @@ object ClientRegistryManager {
             defaultOs = "Android"
         ),
         ClientDefinition(
-            patterns = listOf("https://cheogram.com/caps", "cheogram.com", "cheogram"),
+            patterns = listOf("https://cheogram.com/caps", "https://cheogram.com", "cheogram.com", "com.cheogram.android", "cheogram"),
             clientName = "Cheogram",
             canonicalNodeUri = "https://cheogram.com/caps",
             platform = ClientPlatform.ANDROID,
@@ -882,7 +1078,7 @@ object ClientRegistryManager {
             defaultOs = "Android"
         ),
         ClientDefinition(
-            patterns = listOf("http://movim.eu", "movim.eu", "movim"),
+            patterns = listOf("http://movim.eu", "https://movim.eu", "movim.eu", "movim"),
             clientName = "Movim",
             canonicalNodeUri = "http://movim.eu",
             platform = ClientPlatform.WEB,
@@ -891,7 +1087,7 @@ object ClientRegistryManager {
             defaultOs = "Cloud"
         ),
         ClientDefinition(
-            patterns = listOf("http://monal.im", "monal.im", "monal"),
+            patterns = listOf("http://monal.im", "https://monal-im.org", "monal.im", "monal-im.org", "monal"),
             clientName = "Monal IM",
             canonicalNodeUri = "http://monal.im",
             platform = ClientPlatform.IOS,
@@ -900,7 +1096,7 @@ object ClientRegistryManager {
             defaultOs = "iOS"
         ),
         ClientDefinition(
-            patterns = listOf("http://poez.io", "poez.io", "poezio"),
+            patterns = listOf("http://poez.io", "https://poez.io", "poez.io", "poezio"),
             clientName = "Poezio",
             canonicalNodeUri = "http://poez.io",
             platform = ClientPlatform.DESKTOP,
@@ -918,7 +1114,7 @@ object ClientRegistryManager {
             defaultOs = "Desktop"
         ),
         ClientDefinition(
-            patterns = listOf("http://yaxim.org", "yaxim.org", "yaxim"),
+            patterns = listOf("http://yaxim.org", "yaxim.org", "org.yaxim.androidclient", "yaxim"),
             clientName = "Yaxim",
             canonicalNodeUri = "http://yaxim.org",
             platform = ClientPlatform.ANDROID,
@@ -936,7 +1132,7 @@ object ClientRegistryManager {
             defaultOs = "Desktop"
         ),
         ClientDefinition(
-            patterns = listOf("http://dino.im", "dino.im", "dino"),
+            patterns = listOf("http://dino.im", "https://dino.im", "dino.im", "im.dino", "dino"),
             clientName = "Dino",
             canonicalNodeUri = "http://dino.im",
             platform = ClientPlatform.DESKTOP,
@@ -945,7 +1141,7 @@ object ClientRegistryManager {
             defaultOs = "Linux"
         ),
         ClientDefinition(
-            patterns = listOf("http://profanity.im", "profanity.im", "profanity"),
+            patterns = listOf("http://profanity.im", "https://profanity.im", "profanity.im", "profanity"),
             clientName = "Profanity",
             canonicalNodeUri = "http://profanity.im",
             platform = ClientPlatform.DESKTOP,
@@ -954,7 +1150,7 @@ object ClientRegistryManager {
             defaultOs = "Linux"
         ),
         ClientDefinition(
-            patterns = listOf("http://beagleim.org", "beagleim.org", "beagleim"),
+            patterns = listOf("http://beagleim.org", "https://beagleim.org", "beagleim.org", "tigase.org/beagle", "beagleim"),
             clientName = "BeagleIM",
             canonicalNodeUri = "http://beagleim.org",
             platform = ClientPlatform.DESKTOP,
@@ -968,16 +1164,75 @@ object ClientRegistryManager {
         addAll(staticRegistry)
     }
 
+    @Volatile
+    private var registryIndex: RegistryIndex = RegistryIndex(dynamicRegistry)
+
+    fun isKnownNodeOrName(node: String): Boolean {
+        val clean = node.trim().lowercase().removePrefix("http://").removePrefix("https://").removeSuffix("/")
+        if (clean.isEmpty()) return false
+        return registryIndex.exactPatternMap.containsKey(clean) ||
+            isInChatExact(node) ||
+            isInChatNode(node)
+    }
+
     fun resolveExactIconRes(clientName: String): Int? = resolveIconRes(clientName, appContext)
 
     private fun resolveIconRes(clientName: String, context: Context?): Int? {
-        val clean = clientName.trim().lowercase().replace(Regex("\\s+"), " ")
+        val clean = WHITESPACE_REGEX.replace(clientName.trim().lowercase(), " ")
         if (clean.isEmpty()) return null
         EXACT_ICON_MAP[clean]?.let { return it }
 
+        // Token and substring fallback across known client icons
+        val tokenFallback = when {
+            clean.contains("inchat") -> R.drawable.ic_client_inchat
+            clean.contains("another im") || clean.contains("anotherim") || clean.contains("conversations-classic") -> R.drawable.ic_client_anotherim
+            clean.contains("smartng") || clean.contains("smart-ng") -> R.drawable.ic_client_smartng
+            clean.contains("isida") -> R.drawable.ic_client_isida_bot
+            clean.contains("conversations") -> R.drawable.ic_client_conversations
+            clean.contains("cheogram") -> R.drawable.ic_client_cheogram
+            clean.contains("blabber") || clean.contains("pixart.messenger") -> R.drawable.ic_client_blabber
+            clean.contains("monocles") -> R.drawable.ic_client_monocles
+            clean.contains("gajim") -> R.drawable.ic_client_gajim
+            clean.contains("dino") -> R.drawable.ic_client_dino
+            clean.contains("psi+") || clean.contains("psi-plus") || clean.contains("psi plus") -> R.drawable.ic_client_psi_plus
+            clean.contains("psi") -> R.drawable.ic_client_psi
+            clean.contains("monal") -> R.drawable.ic_client_monal
+            clean.contains("yaxim") -> R.drawable.ic_client_yaxim
+            clean.contains("movim") -> R.drawable.ic_client_movim
+            clean.contains("poezio") || clean.contains("poez.io") -> R.drawable.ic_client_poezio
+            clean.contains("pidgin") || clean.contains("gaim") -> R.drawable.ic_client_pidgin
+            clean.contains("profanity") -> R.drawable.ic_client_profanity
+            clean.contains("tkabber") -> R.drawable.ic_client_tkabber
+            clean.contains("beagle") -> R.drawable.ic_client_beagleim
+            clean.contains("mcabber") -> R.drawable.ic_client_mcabber
+            clean.contains("slixmpp") -> R.drawable.ic_client_slixmpp
+            clean.contains("c0nnect") -> R.drawable.ic_client_c0nnect
+            clean.contains("bombusmod-qd") || clean.contains("bombus-qd") -> R.drawable.ic_client_bombus_qd
+            clean.contains("bombusmod") -> R.drawable.ic_client_bombusmod
+            clean.contains("bombus") -> R.drawable.ic_client_bombus
+            clean.contains("miranda ng") || clean.contains("miranda-ng") -> R.drawable.ic_client_miranda_ng
+            clean.contains("miranda") -> R.drawable.ic_client_miranda
+            clean.contains("qip") -> R.drawable.ic_client_qip
+            clean.contains("kopete") -> R.drawable.ic_client_kopete
+            clean.contains("jtalk") -> R.drawable.ic_client_jtalk
+            clean.contains("jimm") -> R.drawable.ic_client_jimm
+            clean.contains("pyicq") -> R.drawable.ic_client_pyicq
+            clean.contains("ya.online") || clean.contains("yandex") -> R.drawable.ic_client_ya_online
+            clean.contains("twitter") -> R.drawable.ic_client_twitter
+            clean.contains("rss bot") || clean.contains("jabrss") -> R.drawable.ic_client_rss_bot
+            clean.contains("google talk") || clean.contains("google") -> R.drawable.ic_client_google
+            clean.contains("archon") -> R.drawable.ic_client_archon
+            hasStandaloneBotToken(clean) -> R.drawable.ic_client_jabber_bot
+            else -> null
+        }
+        if (tokenFallback != null) return tokenFallback
+
         if (context != null) {
             val iconName = "ic_client_" + clean.replace(" ", "_").replace("+", "_plus").replace("-", "_").replace(".", "_")
+            val cachedId = dynamicIconCache[iconName]
+            if (cachedId != null) return if (cachedId == 0) null else cachedId
             val resId = context.resources.getIdentifier(iconName, "drawable", context.packageName)
+            dynamicIconCache[iconName] = resId
             if (resId != 0) return resId
         }
         return null
@@ -1073,9 +1328,9 @@ object ClientRegistryManager {
                         }
                         else -> {
                             val xml = ext.toXML(null as XmlEnvironment?).toString()
-                            val nodeMatch = Regex("""\bnode=["']([^"']+)["']""").find(xml)?.groupValues?.get(1)
-                            val verMatch = Regex("""\bver=["']([^"']+)["']""").find(xml)?.groupValues?.get(1)
-                            val hashMatch = Regex("""\bhash=["']([^"']+)["']""").find(xml)?.groupValues?.get(1)
+                            val nodeMatch = NODE_ATTR_REGEX.find(xml)?.groupValues?.get(1)
+                            val verMatch = VER_ATTR_REGEX.find(xml)?.groupValues?.get(1)
+                            val hashMatch = HASH_ATTR_REGEX.find(xml)?.groupValues?.get(1)
                             if (!nodeMatch.isNullOrBlank()) {
                                 candidates.add(Triple(nodeMatch, verMatch ?: "", hashMatch ?: "sha-1"))
                             }
@@ -1098,12 +1353,11 @@ object ClientRegistryManager {
         if (candidates.isEmpty()) {
             try {
                 val xml = presence.toXML(null as XmlEnvironment?).toString()
-                val cTagRegex = Regex("""<c\b[^>]*xmlns=["']http://jabber\.org/protocol/caps["'][^>]*>""", RegexOption.IGNORE_CASE)
-                cTagRegex.findAll(xml).forEach { match ->
+                C_TAG_REGEX.findAll(xml).forEach { match ->
                     val tag = match.value
-                    val nodeMatch = Regex("""\bnode=["']([^"']+)["']""").find(tag)?.groupValues?.get(1)
-                    val verMatch = Regex("""\bver=["']([^"']+)["']""").find(tag)?.groupValues?.get(1)
-                    val hashMatch = Regex("""\bhash=["']([^"']+)["']""").find(tag)?.groupValues?.get(1)
+                    val nodeMatch = NODE_ATTR_REGEX.find(tag)?.groupValues?.get(1)
+                    val verMatch = VER_ATTR_REGEX.find(tag)?.groupValues?.get(1)
+                    val hashMatch = HASH_ATTR_REGEX.find(tag)?.groupValues?.get(1)
                     if (!nodeMatch.isNullOrBlank()) {
                         candidates.add(Triple(nodeMatch, verMatch ?: "", hashMatch ?: "sha-1"))
                     }
@@ -1220,43 +1474,40 @@ object ClientRegistryManager {
     fun findDefByName(targetName: String): ClientDefinition? {
         val cleanTarget = targetName.trim().lowercase()
         if (cleanTarget.isBlank()) return null
-        return synchronized(dynamicRegistry) {
-            dynamicRegistry.firstOrNull { it.clientName.lowercase() == cleanTarget }
-        } ?: staticRegistry.firstOrNull { it.clientName.lowercase() == cleanTarget }
+        return registryIndex.byNameLower[cleanTarget]
+            ?: staticRegistry.firstOrNull { it.clientName.lowercase() == cleanTarget }
     }
 
-    private fun uriMatchesKeyword(
+    private fun uriMatchesIndexedPattern(
         cleanNode: String,
         nodeHost: String,
         nodePath: String,
         hostLabels: List<String>,
         pathSegments: List<String>,
-        keyword: String
+        indexed: IndexedNodePattern
     ): Boolean {
+        val keyword = indexed.keyword
         if (keyword.isBlank()) return false
 
         // 1. Keyword with path component (e.g. "jtalk.ustyugov.net/caps", "voffk.org.ru/bombus")
-        if (keyword.contains("/")) {
+        if (indexed.hasSlash) {
             if (cleanNode == keyword || cleanNode.startsWith("$keyword/")) return true
-            val kwHost = keyword.substringBefore("/")
-            val kwPath = keyword.substringAfter("/")
-            val hostMatch = nodeHost == kwHost || nodeHost.endsWith(".$kwHost")
-            val pathMatch = nodePath == kwPath || nodePath.startsWith("$kwPath/")
+            val hostMatch = nodeHost == indexed.kwHost || nodeHost.endsWith(".${indexed.kwHost}")
+            val pathMatch = nodePath == indexed.kwPath || nodePath.startsWith("${indexed.kwPath}/")
             return hostMatch && pathMatch
         }
 
         // 2. Trailing-dot host prefix pattern (e.g. "gaim.")
-        if (keyword.endsWith(".")) {
-            val barePrefix = keyword.removeSuffix(".")
-            return hostLabels.firstOrNull() == barePrefix || nodeHost.startsWith(keyword)
+        if (indexed.endsWithDot) {
+            return hostLabels.firstOrNull() == indexed.barePrefix || nodeHost.startsWith(keyword)
         }
 
         // 3. Domain / multi-label host keyword (e.g. "psi-im.org", "gajim.org", "miranda-ng.org")
-        if (keyword.contains(".")) {
+        if (indexed.hasDot) {
             if (nodeHost == keyword || nodeHost.endsWith(".$keyword") || cleanNode.startsWith("$keyword/")) {
                 return true
             }
-            val kwLabels = keyword.split('.').filter { it.isNotBlank() }
+            val kwLabels = indexed.kwLabels
             if (kwLabels.isNotEmpty() && hostLabels.size >= kwLabels.size) {
                 return hostLabels.windowed(kwLabels.size).any { it == kwLabels }
             }
@@ -1269,19 +1520,29 @@ object ClientRegistryManager {
         if (pathSegments.any { it == keyword }) return true
 
         // Allow exact compound host/path tokens bounded by separators (., /, -, _)
-        val escaped = Regex.escape(keyword)
-        return Regex("(^|[./\\-_])$escaped($|[./\\-_])").containsMatchIn(cleanNode)
+        return indexed.boundaryRegex?.containsMatchIn(cleanNode) == true
     }
 
     /**
-     * URI host/path-aware matching of an XEP-0115 node against registry patterns,
-     * choosing the longest (most specific) pattern match first.
+     * URI host/path-aware matching of an XEP-0115 node against pre-indexed registry patterns,
+     * choosing the longest (most specific) pattern match first and memoizing by normalized node string.
      * InChat, Another IM, SmartNG, and Isida bot are checked first.
      */
     fun resolveByNode(node: String): ClientDefinition? {
         val rawClean = node.trim()
         if (rawClean.isBlank()) return null
 
+        val memoKey = rawClean.substringBefore("#").trim().lowercase()
+        nodeLookupMemo[memoKey]?.let { return it.def }
+
+        val resolved = resolveByNodeUncached(rawClean)
+        if (nodeLookupMemo.size < MAX_NODE_MEMO_SIZE) {
+            nodeLookupMemo.putIfAbsent(memoKey, MemoizedDef(resolved))
+        }
+        return resolved
+    }
+
+    private fun resolveByNodeUncached(rawClean: String): ClientDefinition? {
         // 1. InChat check
         if (isInChatNode(rawClean)) {
             return findDefByName("InChat") ?: staticRegistry.find { it.clientName.equals("InChat", ignoreCase = true) }
@@ -1305,8 +1566,8 @@ object ClientRegistryManager {
         // Try resolving by name/pattern directly for simple node strings (e.g. "gajim", "conversations", "psi-plus")
         resolveByName(rawClean)?.let { return it }
 
-        // Ensure remaining node strings look like a valid node URI or domain (has dots or protocol) or match a client definition by name
-        val isLikelyNode = rawClean.contains(".") || rawClean.contains("://") || rawClean.startsWith("http") || resolveByName(rawClean) != null
+        // Ensure remaining node strings look like a valid node URI or domain (has dots or protocol)
+        val isLikelyNode = rawClean.contains(".") || rawClean.contains("://") || rawClean.startsWith("http")
         if (!isLikelyNode) return null
 
         val cleanNode = rawClean.substringBefore("#").trim().lowercase()
@@ -1316,37 +1577,38 @@ object ClientRegistryManager {
         val hostLabels = nodeHost.split('.').filter { it.isNotBlank() }
         val pathSegments = nodePath.split('/', '-', '_').filter { it.isNotBlank() }
 
-        val registry = synchronized(dynamicRegistry) { dynamicRegistry.toList() }
+        val idx = registryIndex
 
-        // Pass 1: Flatten specific patterns and sort longest-first so "psi-plus" beats "psi" and "miranda-ng.org" beats "miranda"
-        val candidates = registry.flatMap { def ->
-            if (def.clientName.equals("InChat", ignoreCase = true) ||
-                def.clientName.equals("Another IM", ignoreCase = true) ||
-                def.clientName.equals("SmartNG", ignoreCase = true) ||
-                def.clientName.equals("Isida bot", ignoreCase = true)
+        // Pass 1: Pre-sorted longest-first URI host/path-aware pattern matching
+        for (indexed in idx.sortedNodePatterns) {
+            if (uriMatchesIndexedPattern(
+                    cleanNode = cleanNode,
+                    nodeHost = nodeHost,
+                    nodePath = nodePath,
+                    hostLabels = hostLabels,
+                    pathSegments = pathSegments,
+                    indexed = indexed
+                )
             ) {
-                emptyList()
-            } else {
-                def.patterns.mapNotNull { pattern ->
-                    val keyword = pattern.trim().lowercase()
-                        .removePrefix("http://").removePrefix("https://").removeSuffix("/")
-                    if (keyword.isBlank() || keyword == "bot") null else (def to keyword)
+                return indexed.def
+            }
+        }
+
+        // Pass 2: Pre-sorted substring / keyword matching in cleanNode and rawClean
+        val rawCleanLower = rawClean.lowercase()
+        for (entry in idx.sortedDefsForNodeSubstring) {
+            val cName = entry.nameLower
+            if (cName.length >= 4 && (cleanNode.contains(cName) || rawCleanLower.contains(cName))) {
+                return entry.def
+            }
+            for (kw in entry.longNodeKeywords) {
+                if (cleanNode.contains(kw) || rawCleanLower.contains(kw)) {
+                    return entry.def
                 }
             }
-        }.sortedByDescending { it.second.length }
+        }
 
-        candidates.firstOrNull { (_, keyword) ->
-            uriMatchesKeyword(
-                cleanNode = cleanNode,
-                nodeHost = nodeHost,
-                nodePath = nodePath,
-                hostLabels = hostLabels,
-                pathSegments = pathSegments,
-                keyword = keyword
-            )
-        }?.let { return it.first }
-
-        // Pass 2: Business rule fallback — any "bot" in node caps -> Jabber Bot (except SmartNG & Isida bot)
+        // Pass 3: Business rule fallback — any "bot" in node caps -> Jabber Bot (except SmartNG & Isida bot)
         if (hasBotKeywordInNode(rawClean)) {
             return findDefByName("Jabber Bot") ?: staticRegistry.find { it.clientName.equals("Jabber Bot", ignoreCase = true) }
         }
@@ -1375,48 +1637,33 @@ object ClientRegistryManager {
             return findDefByName("Isida bot") ?: staticRegistry.find { it.clientName.equals("Isida bot", ignoreCase = true) }
         }
 
-        val registry = synchronized(dynamicRegistry) { dynamicRegistry.toList() }
+        val idx = registryIndex
 
-        val matchedDef = registry.firstOrNull { def ->
-            if (def.clientName.equals("InChat", ignoreCase = true) ||
-                def.clientName.equals("Another IM", ignoreCase = true) ||
-                def.clientName.equals("SmartNG", ignoreCase = true) ||
-                def.clientName.equals("Isida bot", ignoreCase = true) ||
-                def.clientName.equals("Jabber Bot", ignoreCase = true)
-            ) {
-                return@firstOrNull false
-            }
+        // O(1) exact name/pattern lookup
+        idx.exactPatternMap[cleanName]?.let { return it }
 
-            if (def.clientName.lowercase() == cleanName) return@firstOrNull true
-
-            def.patterns.any { p ->
-                val keyword = p.trim().lowercase().removePrefix("http://").removePrefix("https://").removeSuffix("/")
-                if (keyword.isBlank() || keyword == "bot") return@any false
-                cleanName == keyword || cleanName.startsWith("$keyword/") || cleanName.startsWith("$keyword ")
+        // Pass 1: Prefix-with-delimiter match (e.g. "conversations/2.12", "gajim 1.9")
+        for (entry in idx.sortedDefsForNameMatch) {
+            for (keyword in entry.exactKeywords) {
+                if (cleanName.startsWith("$keyword/") || cleanName.startsWith("$keyword ")) {
+                    return entry.def
+                }
             }
         }
-        if (matchedDef != null) return matchedDef
 
-        // Pass 2: Substring / keyword containment matching for names/patterns with version/platform suffixes (e.g. "Cheogram Android", "blabber.im 1.0")
-        val sortedRegistry = registry.filter { 
-            !it.clientName.equals("InChat", ignoreCase = true) &&
-            !it.clientName.equals("Another IM", ignoreCase = true) &&
-            !it.clientName.equals("SmartNG", ignoreCase = true) &&
-            !it.clientName.equals("Isida bot", ignoreCase = true) &&
-            !it.clientName.equals("Jabber Bot", ignoreCase = true)
-        }.sortedByDescending { def -> maxOf(def.clientName.length, def.patterns.maxOfOrNull { p -> p.length } ?: 0) }
-
-        for (def in sortedRegistry) {
-            val cName = def.clientName.lowercase()
-            if (cleanName == cName || cleanName.startsWith("$cName/") || cleanName.startsWith("$cName ") || cleanName.contains(" $cName ") || cleanName.contains("/$cName") || cleanName.contains(cName)) {
-                return def
+        // Pass 2: Substring / keyword containment matching for names/patterns with version/platform suffixes
+        for (entry in idx.sortedDefsForNameMatch) {
+            val cName = entry.nameLower
+            if (cleanName.startsWith("$cName/") || cleanName.startsWith("$cName ") ||
+                cleanName.contains(" $cName ") || cleanName.contains("/$cName") || cleanName.contains(cName)
+            ) {
+                return entry.def
             }
-            for (p in def.patterns) {
-                val kw = p.trim().lowercase().removePrefix("http://").removePrefix("https://").removeSuffix("/")
-                if (kw.length >= 3 && kw != "bot" && kw != "android" && kw != "im") {
-                    if (cleanName == kw || cleanName.startsWith("$kw/") || cleanName.startsWith("$kw ") || cleanName.contains(" $kw ") || cleanName.contains("/$kw") || cleanName.contains(kw)) {
-                        return def
-                    }
+            for (kw in entry.subNameKeywords) {
+                if (cleanName.startsWith("$kw/") || cleanName.startsWith("$kw ") ||
+                    cleanName.contains(" $kw ") || cleanName.contains("/$kw") || cleanName.contains(kw)
+                ) {
+                    return entry.def
                 }
             }
         }
@@ -1570,8 +1817,9 @@ object ClientRegistryManager {
     }
 
     /**
-     * One-time cached XEP-0030 disco#info fallback for unknown node#ver values.
-     * Checks local EntityCapsManager cache first, then queries full JID once per node#ver.
+     * Single-flight cached XEP-0030 disco#info fallback for unknown node#ver values.
+     * Checks local EntityCapsManager cache first, then coalesces concurrent queries per node#ver
+     * and applies a bounded cooldown on transient failures so icons recover reliably.
      */
     suspend fun resolveUnknownNodeViaDisco(
         connection: XMPPConnection?,
@@ -1584,7 +1832,7 @@ object ClientRegistryManager {
         val cleanVer = ver.trim()
         if (cleanNode.isBlank() || targetFullJid.isBlank()) return@withContext null
 
-        // Check verCapsCache first
+        // Check verCapsCache / globalCapsCache first
         getCachedCaps(targetFullJid, cleanVer, cleanNode, hash)?.let { cached ->
             if (cached.hasClientInfo()) return@withContext cached
         }
@@ -1605,35 +1853,62 @@ object ClientRegistryManager {
         if (connection == null || !connection.isAuthenticated) return@withContext null
 
         val queryKey = buildNodeVerKey(cleanNode, cleanVer, hash) ?: "$cleanNode#${targetFullJid.trim().lowercase()}"
-        if (!markAsQueried(queryKey)) {
+        val now = System.currentTimeMillis()
+        val lastFailedAt = failedDiscoCooldown[queryKey]
+        if (lastFailedAt != null && (now - lastFailedAt) < DISCO_FAILURE_COOLDOWN_MS) {
             return@withContext null
         }
 
-        discoFallbackSemaphore.withPermit {
-            try {
-                val jidObj = JidCreate.from(targetFullJid.trim())
-                val sdm = ServiceDiscoveryManager.getInstanceFor(connection)
-                val queryNode = if (isValidCapsVer(cleanVer)) "$cleanNode#$cleanVer" else cleanNode
-                val info = withTimeoutOrNull(4_500L) {
-                    try {
-                        sdm.discoverInfo(jidObj, queryNode)
-                    } catch (_: Exception) {
-                        if (jidObj.hasResource()) {
-                            try { sdm.discoverInfo(jidObj) } catch (_: Exception) { null }
-                        } else null
+        // Coalesce concurrent callers querying the same unknown node#ver
+        inFlightDiscoQueries[queryKey]?.let { existingDeferred ->
+            return@withContext runCatching { existingDeferred.await() }.getOrNull()
+        }
+
+        val deferred = CompletableDeferred<ClientCaps?>()
+        val racer = inFlightDiscoQueries.putIfAbsent(queryKey, deferred)
+        if (racer != null) {
+            return@withContext runCatching { racer.await() }.getOrNull()
+        }
+
+        try {
+            val resolved = discoFallbackSemaphore.withPermit {
+                try {
+                    val jidObj = JidCreate.from(targetFullJid.trim())
+                    val sdm = ServiceDiscoveryManager.getInstanceFor(connection)
+                    val queryNode = if (isValidCapsVer(cleanVer)) "$cleanNode#$cleanVer" else cleanNode
+                    val info = withTimeoutOrNull(4_500L) {
+                        try {
+                            sdm.discoverInfo(jidObj, queryNode)
+                        } catch (_: Exception) {
+                            if (jidObj.hasResource()) {
+                                try { sdm.discoverInfo(jidObj) } catch (_: Exception) { null }
+                            } else null
+                        }
                     }
+                    fromDiscoverInfo(info, cleanNode, cleanVer, hash, targetFullJid)?.also { caps ->
+                        putCachedCaps(targetFullJid, caps)
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "Disco#info fallback untuk node tidak dikenal $cleanNode ($targetFullJid) gagal: ${e.message}")
+                    null
                 }
-                val resolved = fromDiscoverInfo(info, cleanNode, cleanVer, hash, targetFullJid)
-                if (resolved != null) {
-                    putCachedCaps(targetFullJid, resolved)
-                }
-                resolved
-            } catch (e: Exception) {
-                Log.d(TAG, "Disco#info fallback untuk node tidak dikenal $cleanNode ($targetFullJid) gagal: ${e.message}")
-                null
             }
+            if (resolved == null) {
+                failedDiscoCooldown[queryKey] = System.currentTimeMillis()
+            } else {
+                failedDiscoCooldown.remove(queryKey)
+                queriedVersions.add(queryKey)
+            }
+            deferred.complete(resolved)
+            resolved
+        } catch (t: Throwable) {
+            failedDiscoCooldown[queryKey] = System.currentTimeMillis()
+            deferred.complete(null)
+            null
+        } finally {
+            inFlightDiscoQueries.remove(queryKey, deferred)
         }
     }
 
-    fun getRegistry(): List<ClientDefinition> = synchronized(dynamicRegistry) { dynamicRegistry.toList() }
+    fun getRegistry(): List<ClientDefinition> = registryIndex.snapshot
 }

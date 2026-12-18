@@ -257,23 +257,22 @@ data class ClientCaps(
                 versionName = cleanVersionName
             )
 
-            // 2. Fallback to cache (keyed by node#ver#hash or full JID) when definition wasn't matched directly
-            if (definition == null) {
-                val cached = registry?.getCachedCaps(
-                    jid = jid,
-                    ver = ver,
-                    node = cleanNode,
-                    hash = hash
-                )
-                if (cached != null && cached.hasClientInfo()) {
-                    return if (cleanVersion.isNotBlank() || cleanOs.isNotBlank()) {
-                        cached.copy(
-                            version = cleanVersion.ifBlank { cached.version },
-                            os = cleanOs.ifBlank { cached.os }
-                        )
-                    } else {
-                        cached
-                    }
+            // 2. Consult cache (keyed by JID or node#ver#hash) for fallback or to preserve richer DISCO/VERSION metadata
+            val cached = registry?.getCachedCaps(
+                jid = jid,
+                ver = ver,
+                node = cleanNode,
+                hash = hash
+            )?.takeIf { it.hasClientInfo() }
+
+            if (definition == null && cached != null) {
+                return if (cleanVersion.isNotBlank() || cleanOs.isNotBlank()) {
+                    cached.copy(
+                        version = cleanVersion.ifBlank { cached.version },
+                        os = cleanOs.ifBlank { cached.os }
+                    )
+                } else {
+                    cached
                 }
             }
 
@@ -283,34 +282,59 @@ data class ClientCaps(
                 ?: if (fallbackSoftwareName.isNotBlank()) {
                     registry?.resolveExactIconRes(fallbackSoftwareName)
                 } else null
+                ?: cached?.iconResId
             val resolvedPlatform = definition?.platform
                 ?: registry?.inferPlatformFromIdentity(
                     category = identityCategory,
                     type = identityType,
                     softwareName = fallbackSoftwareName
-                )
+                )?.takeIf { it != ClientPlatform.UNKNOWN }
+                ?: cached?.platform
                 ?: ClientPlatform.UNKNOWN
 
-            val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http") || run {
-                val list = registry?.getRegistry()
-                list?.any { def ->
-                    def.clientName.equals(cleanNode, ignoreCase = true) ||
-                    def.patterns.any { p -> p.trim().lowercase().removePrefix("http://").removePrefix("https://").removeSuffix("/") == cleanNode.lowercase() }
-                } == true
+            val isLikelyNode = cleanNode.contains(".") ||
+                cleanNode.contains("://") ||
+                cleanNode.startsWith("http") ||
+                (cleanNode.isNotEmpty() && registry?.isKnownNodeOrName(cleanNode) == true)
+            val resolvedNodeUri = if (isLikelyNode) cleanNode else (definition?.canonicalNodeUri ?: cached?.nodeUri ?: "")
+
+            val cachedMatchesDef = cached != null && (
+                cached.clientName.equals(resolvedName, ignoreCase = true) ||
+                    (resolvedIcon != null && cached.iconResId == resolvedIcon)
+                )
+            val mergedVersion = cleanVersion.ifBlank { if (cachedMatchesDef) cached?.version.orEmpty() else "" }
+            val mergedOs = cleanOs.ifBlank { if (cachedMatchesDef) cached?.os.orEmpty() else "" }
+            val mergedSoftwareName = if (cachedMatchesDef && cached?.source == ClientCapsSource.VERSION) {
+                cached.softwareName
+            } else {
+                ""
             }
-            val resolvedNodeUri = if (isLikelyNode) cleanNode else (definition?.canonicalNodeUri ?: "")
+            val mergedFeatures = when {
+                cachedMatchesDef && !cached?.features.isNullOrEmpty() -> cached!!.features
+                definition != null -> listOf("http://jabber.org/protocol/caps", "http://jabber.org/protocol/muc")
+                else -> emptyList()
+            }
+            val mergedSource = if (cachedMatchesDef && cached?.source == ClientCapsSource.VERSION && mergedVersion.isNotBlank()) {
+                ClientCapsSource.VERSION
+            } else if (cachedMatchesDef && cached?.source == ClientCapsSource.DISCO) {
+                ClientCapsSource.DISCO
+            } else {
+                ClientCapsSource.PRESENCE
+            }
 
             return ClientCaps(
                 clientName = resolvedName,
-                version = cleanVersion,
-                os = cleanOs,
+                softwareName = mergedSoftwareName,
+                version = mergedVersion,
+                os = mergedOs,
                 platform = resolvedPlatform,
                 nodeUri = resolvedNodeUri,
                 hash = hash,
                 ver = ver.ifBlank { "kFwX23eY765qL90mN12aBcDeFgH=" },
                 iconResId = resolvedIcon,
                 rawNode = cleanNode,
-                features = if (definition != null) listOf("http://jabber.org/protocol/caps", "http://jabber.org/protocol/muc") else emptyList()
+                features = mergedFeatures,
+                source = mergedSource
             )
         }
     }

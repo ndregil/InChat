@@ -291,9 +291,13 @@ class RosterManager(
                 ver = effectiveVer,
                 hash = effectiveHash
             )
-            if (!contactCaps.hasClientInfo() && capsPresence.from != null) {
+            if (!contactCaps.hasClientInfo()) {
                 try {
-                    val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(capsPresence.from)
+                    val discoInfo = (if (capsPresence.from != null) {
+                        org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(capsPresence.from)
+                    } else null) ?: if (effectiveNode.isNotBlank() && effectiveVer.isNotBlank()) {
+                        org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoveryInfoByNodeVer("$effectiveNode#$effectiveVer")
+                    } else null
                     val resolvedFromDisco = ClientRegistryManager.fromDiscoverInfo(
                         discoInfo = discoInfo,
                         node = effectiveNode,
@@ -1052,9 +1056,13 @@ class RosterManager(
                 ver = effectiveVer,
                 hash = effectiveHash
             )
-            if (!contactCaps.hasClientInfo() && presence.from != null) {
+            if (!contactCaps.hasClientInfo()) {
                 try {
-                    val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presence.from)
+                    val discoInfo = (if (presence.from != null) {
+                        org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presence.from)
+                    } else null) ?: if (effectiveNode.isNotBlank() && effectiveVer.isNotBlank()) {
+                        org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoveryInfoByNodeVer("$effectiveNode#$effectiveVer")
+                    } else null
                     val resolvedFromDisco = ClientRegistryManager.fromDiscoverInfo(
                         discoInfo = discoInfo,
                         node = effectiveNode,
@@ -1150,6 +1158,34 @@ class RosterManager(
             }
         } catch (_: Throwable) {}
         return null
+    }
+
+    fun refreshClientCapsFromCache(): Boolean {
+        var anyChanged = false
+        _contacts.update { list ->
+            list.map { contact ->
+                val current = contact.clientCaps
+                val cached = ClientRegistryManager.getCachedCaps(
+                    jid = contact.jid,
+                    ver = current.ver.takeIf { it.isNotBlank() },
+                    node = current.rawNode.takeIf { it.isNotBlank() },
+                    hash = current.hash.takeIf { it.isNotBlank() }
+                )
+                if (cached != null && cached.hasClientInfo() &&
+                    (!current.hasClientInfo() ||
+                        (cached.iconResId != null && current.iconResId == null) ||
+                        (cached.source == com.ndregil.inchat.data.model.ClientCapsSource.VERSION &&
+                            current.source != com.ndregil.inchat.data.model.ClientCapsSource.VERSION) ||
+                        (cached.features.size > current.features.size))
+                ) {
+                    anyChanged = true
+                    contact.copy(clientCaps = cached)
+                } else {
+                    contact
+                }
+            }
+        }
+        return anyChanged
     }
 
     fun clearPresenceMap() {

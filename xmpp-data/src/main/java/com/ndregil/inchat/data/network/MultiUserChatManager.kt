@@ -2167,7 +2167,7 @@ class MultiUserChatManager(
                         ClientRegistryManager.invalidateJidIfCapsChanged(fromJid.toString(), node, ver)
                     }
                     val caps = resolvePresenceCaps(fromJid, realJid, node, ver, hash)
-                    val roomCapsMap = roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }
+                    val roomCapsMap = roomOccupantCapsCache.computeIfAbsent(norm) { java.util.concurrent.ConcurrentHashMap() }
                     if (caps.hasClientInfo()) {
                         val prevCaps = roomCapsMap[nick]
                         if (prevCaps != caps) {
@@ -2343,20 +2343,73 @@ class MultiUserChatManager(
 
         // Secondary check via Smack's local EntityCapsManager disco#info cache (pure memory lookup):
         // recognizes peer clients (including InChat or unknown nodes) via disco#info identity.
-        if (presenceFrom != null) {
-            try {
-                val discoInfo = org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presenceFrom)
-                val fromDisco = ClientRegistryManager.fromDiscoverInfo(
-                    discoInfo = discoInfo,
-                    node = node,
-                    ver = ver,
-                    hash = hash,
-                    jid = realJid.ifBlank { effectiveJid }
-                )
-                if (fromDisco != null && fromDisco.hasClientInfo()) return fromDisco
-            } catch (_: Exception) {}
+        val discoInfo = try {
+            val byUser = if (presenceFrom != null) {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presenceFrom)
+            } else null
+            byUser ?: if (node.isNotBlank() && ver.isNotBlank()) {
+                org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoveryInfoByNodeVer("$node#$ver")
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        if (discoInfo != null) {
+            val fromDisco = ClientRegistryManager.fromDiscoverInfo(
+                discoInfo = discoInfo,
+                node = node,
+                ver = ver,
+                hash = hash,
+                jid = realJid.ifBlank { effectiveJid }
+            )
+            if (fromDisco != null && fromDisco.hasClientInfo()) return fromDisco
         }
         return resolved
+    }
+
+    /**
+     * Enriches unknown occupant clientCaps from ClientRegistryManager when cache updates asynchronously.
+     */
+    fun refreshAllActiveRoomOccupantsFromCache() {
+        val currentAll = _roomOccupants.value
+        var anyRoomUpdated = false
+        val updatedAll = currentAll.toMutableMap()
+
+        activeMucs.forEach { (roomKey, _) ->
+            val normJid = roomKey.trim().lowercase()
+            val occupants = currentAll[normJid] ?: currentAll[roomKey] ?: return@forEach
+            var anyOccupantUpdated = false
+            val enriched = occupants.map { occ ->
+                if (occ.isMe || occ.clientCaps.hasClientInfo()) return@map occ
+                val cached = ClientRegistryManager.getCachedCaps(
+                    jid = occ.jid,
+                    ver = occ.clientCaps.ver.takeIf { it.isNotBlank() },
+                    node = occ.clientCaps.rawNode.takeIf { it.isNotBlank() },
+                    hash = occ.clientCaps.hash.takeIf { it.isNotBlank() }
+                ) ?: ClientRegistryManager.getCachedCaps(
+                    jid = occ.fullJid,
+                    ver = occ.clientCaps.ver.takeIf { it.isNotBlank() },
+                    node = occ.clientCaps.rawNode.takeIf { it.isNotBlank() },
+                    hash = occ.clientCaps.hash.takeIf { it.isNotBlank() }
+                )
+                if (cached != null && cached.hasClientInfo() && cached != occ.clientCaps) {
+                    anyOccupantUpdated = true
+                    roomOccupantCapsCache.computeIfAbsent(normJid) {
+                        java.util.concurrent.ConcurrentHashMap()
+                    }[occ.nickname] = cached
+                    occ.copy(clientCaps = cached)
+                } else {
+                    occ
+                }
+            }
+            if (anyOccupantUpdated) {
+                anyRoomUpdated = true
+                updatedAll[roomKey] = enriched
+                updatedAll[normJid] = enriched
+            }
+        }
+        if (anyRoomUpdated) {
+            _roomOccupants.value = updatedAll
+        }
     }
 
     /**
@@ -2371,9 +2424,10 @@ class MultiUserChatManager(
             kotlinx.coroutines.delay(400)
             
             try {
+                val normJid = roomJid.trim().lowercase()
                 val myNickname = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
                     ?: roomNicknames[roomJid]
-                    ?: roomNicknames[roomJid.trim().lowercase()]
+                    ?: roomNicknames[normJid]
                     ?: ""
                 val occupantsList = mutableListOf<RoomOccupant>()
                 val seenNicknames = mutableSetOf<String>()
@@ -2445,7 +2499,8 @@ class MultiUserChatManager(
                     }
 
                     // Check cached caps as fallback when presence doesn't carry <c>
-                    val roomCached = roomOccupantCapsCache[roomJid]?.get(nickname)
+                    val roomCached = roomOccupantCapsCache[normJid]?.get(nickname)
+                        ?: roomOccupantCapsCache[roomJid]?.get(nickname)
                     val globalCached = ClientRegistryManager.getCachedCaps(realJid, verHash, nodeStr, hashAlgo)
                         ?: ClientRegistryManager.getCachedCaps(occupantJid.toString(), verHash, nodeStr, hashAlgo)
 
@@ -2475,7 +2530,7 @@ class MultiUserChatManager(
                         extractedCaps != null -> {
                             val caps = resolvePresenceCaps(occupantJid, realJid, nodeStr, extractedCaps.second, hashAlgo)
                             if (caps.hasClientInfo()) {
-                                roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = caps
+                                roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = caps
                                 if (realJid.isNotBlank()) {
                                     ClientRegistryManager.putCachedCaps(realJid, caps)
                                 }
@@ -2495,7 +2550,7 @@ class MultiUserChatManager(
                                             hash = hashAlgo
                                         )
                                         if (discoResolved != null && discoResolved.hasClientInfo()) {
-                                            roomOccupantCapsCache.computeIfAbsent(roomJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = discoResolved
+                                            roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = discoResolved
                                             if (realJid.isNotBlank()) {
                                                 ClientRegistryManager.putCachedCaps(realJid, discoResolved)
                                             }
@@ -2538,11 +2593,13 @@ class MultiUserChatManager(
                     )
                 }
 
-                val currentMap = _roomOccupants.value.toMutableMap()
-                currentMap[roomJid] = occupantsList
-                val normJid = roomJid.trim().lowercase()
-                currentMap[normJid] = occupantsList
-                _roomOccupants.value = currentMap
+                val prevAll = _roomOccupants.value
+                if (prevAll[normJid] != occupantsList || prevAll[roomJid] != occupantsList) {
+                    val currentMap = prevAll.toMutableMap()
+                    currentMap[roomJid] = occupantsList
+                    currentMap[normJid] = occupantsList
+                    _roomOccupants.value = currentMap
+                }
             } catch (e: Exception) {
                 if (e !is kotlinx.coroutines.CancellationException) {
                     Log.w(TAG, "Error updating occupants for $roomJid: ${e.message}")

@@ -89,6 +89,7 @@ interface ClientRegistryProvider {
         type: String = "",
         softwareName: String = ""
     ): ClientPlatform
+    fun isKnownNodeOrName(node: String): Boolean = false
 }
 
 object ClientRegistryBridge {

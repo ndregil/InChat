@@ -6,7 +6,7 @@ http://jabbrik.ru/caps,http://jabrvista.net.ru,bot,Bot,jabber-bot,freQ,freq	Jabb
 bombusmod.net.ru,BombusMod	BombusMod
 bombus-im.org,voffk.org.ru/bombus	Bombus
 bombusmod-qd	Bombus-QD
-gajim.org,Gajim	Gajim
+gajim.org,https://gajim.org,org.gajim.Gajim,Gajim	Gajim
 google.com,gmail	Google
 jimm.net.ru	Jimm aspro
 kopete	Kopete
@@ -22,18 +22,18 @@ miranda-ng.org	Miranda NG
 mcabber	Mcabber
 twitter	Twitter bot
 JabRSS	RSS Bot
-http://conversations.im,conversations	Conversations
-blabber.im	Blabber
-monocles,http://monocles.chat	Monocles
-cheogram,https://cheogram.com/caps	Cheogram
-movim.eu,http://movim.eu	Movim
-http://monal.im,monal	Monal IM
-poezio,http://poez.io,poez.io	Poezio
+http://conversations.im,https://conversations.im,conversations.im,eu.siacs.conversations,conversations	Conversations
+https://blabber.im/caps,http://blabber.im,blabber.im,de.pixart.messenger,pixart.messenger,blabber	Blabber
+monocles,http://monocles.chat,https://monocles.chat,monocles.chat,de.monocles.chat	Monocles
+cheogram,https://cheogram.com/caps,https://cheogram.com,cheogram.com,com.cheogram.android	Cheogram
+movim.eu,http://movim.eu,https://movim.eu	Movim
+http://monal.im,https://monal-im.org,monal.im,monal-im.org,monal	Monal IM
+poezio,http://poez.io,https://poez.io,poez.io	Poezio
 c0nnect,c0nnect.org	c0nnectPRO
-Yaxim,yaxim.org,http://yaxim.org	Yaxim
+Yaxim,yaxim.org,http://yaxim.org,org.yaxim.androidclient	Yaxim
 archon,archon-bifrost,archon.im	Archon
-dino.im,http://dino.im	Dino
-profanity.im,http://profanity.im	Profanity
-beagleim.org,http://beagleim.org	BeagleIM
+dino.im,http://dino.im,https://dino.im,im.dino	Dino
+profanity.im,http://profanity.im,https://profanity.im	Profanity
+beagleim.org,http://beagleim.org,https://beagleim.org,tigase.org/beagle	BeagleIM
 jtalk.ustyugov.net/caps	jTalk
 slixmpp.com	Slixmpp
