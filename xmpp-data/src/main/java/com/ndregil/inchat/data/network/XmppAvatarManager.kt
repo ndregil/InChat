@@ -118,6 +118,7 @@ class XmppAvatarManager(
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -614,7 +615,7 @@ class XmppAvatarManager(
                 pubSubManager.createNode("urn:xmpp:avatar:metadata") as LeafNode
             }
 
-            val mimeType = if (bytes.size >= 2 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) "image/png" else "image/jpeg"
+            val mimeType = detectImageMimeType(bytes)
             val metadataPayload = SimplePayload(
                 "<metadata xmlns='urn:xmpp:avatar:metadata'>" +
                     "<info bytes='${bytes.size}' id='$hash' type='$mimeType' />" +
@@ -636,7 +637,7 @@ class XmppAvatarManager(
             } catch (_: Exception) {
                 VCard()
             }
-            val mimeType = if (bytes.size >= 2 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) "image/png" else "image/jpeg"
+            val mimeType = detectImageMimeType(bytes)
             vCard.setAvatar(bytes, mimeType)
             vCardManager.saveVCard(vCard)
             vCardPublished = true
@@ -646,7 +647,12 @@ class XmppAvatarManager(
             Log.w(TAG, "Gagal menyimpan avatar ke vCard: ${e.message}")
         }
 
-        // Persist chosen avatar locally immediately
+        if (!(pepPublished || vCardPublished)) {
+            Log.e(TAG, "Gagal mempublikasikan avatar via PEP maupun vCard: ${lastError?.message}", lastError)
+            return@withContext Result.failure(lastError ?: IllegalStateException("Failed to publish avatar"))
+        }
+
+        // Persist chosen avatar locally only after at least one server publish succeeded
         val myJid = connection.user?.asBareJid()?.toString()
             ?: connectionManager.currentCredentials.jid
         if (myJid.isNotBlank()) {
@@ -658,91 +664,134 @@ class XmppAvatarManager(
             _avatarUpdates.emit("own_avatar_updated")
         }
 
-        return@withContext if (pepPublished || vCardPublished) {
-            try {
-                val userBare = connection.user?.asBareJid()?.toString()?.lowercase() ?: ""
-                if (userBare.isNotBlank()) {
-                    photoHashCache[userBare] = hash
-                }
-                connectionManager.setOwnAvatarPhotoHash(hash)
-                val activePresence = connectionManager.currentUserPresence().let {
-                    if (it == UserPresence.OFFLINE) UserPresence.ONLINE else it
-                }
-                connectionManager.updatePresence(activePresence, connectionManager.currentStatusMessage())
-                connectionManager.onOwnAvatarHashUpdated?.invoke(hash)
-                Log.i(TAG, "Presence terpadu terkirim dengan hash XEP-0153: $hash")
-            } catch (e: Exception) {
-                Log.w(TAG, "Gagal menyiarkan presence photo hash: ${e.message}")
+        return@withContext try {
+            val userBare = connection.user?.asBareJid()?.toString()?.lowercase() ?: ""
+            if (userBare.isNotBlank()) {
+                photoHashCache[userBare] = hash
             }
+            connectionManager.setOwnAvatarPhotoHash(hash)
+            val activePresence = connectionManager.currentUserPresence().let {
+                if (it == UserPresence.OFFLINE) UserPresence.ONLINE else it
+            }
+            connectionManager.updatePresence(activePresence, connectionManager.currentStatusMessage())
+            connectionManager.onOwnAvatarHashUpdated?.invoke(hash)
+            Log.i(TAG, "Presence terpadu terkirim dengan hash XEP-0153: $hash")
             Result.success(Unit)
-        } else {
-            Log.e(TAG, "Gagal mempublikasikan avatar via PEP maupun vCard: ${lastError?.message}", lastError)
-            Result.failure(lastError ?: IllegalStateException("Failed to publish avatar"))
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal menyiarkan presence photo hash: ${e.message}")
+            Result.success(Unit)
         }
     }
 
     /**
      * Updates and publishes a custom room avatar for a MUC room using XEP-0054 / XEP-0084.
      */
+    private fun detectImageMimeType(bytes: ByteArray): String {
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 3 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte()
+        ) {
+            return "image/gif"
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            return "image/webp"
+        }
+        return "image/jpeg"
+    }
+
     suspend fun updateRoomAvatar(roomJid: String, bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val bareKey = roomJid.substringBefore("/").trim().lowercase()
             if (!bareKey.contains("@")) {
                 return@withContext Result.failure(IllegalArgumentException("JID room tidak valid"))
             }
+            val connection = currentConnection
+            if (connection == null || !connection.isConnected || !connection.isAuthenticated) {
+                return@withContext Result.failure(IllegalStateException("Tidak terhubung ke server XMPP"))
+            }
+
             val hash = sha1Hash(bytes)
+            val mimeType = detectImageMimeType(bytes)
+            var vCardPublished = false
+            var pepPublished = false
+            var lastError: Exception? = null
+
+            try {
+                val roomJidObj = JidCreate.from(bareKey)
+                val vcardIq = VCard()
+                vcardIq.to = roomJidObj
+                vcardIq.type = org.jivesoftware.smack.packet.IQ.Type.set
+                vcardIq.setAvatar(bytes, mimeType)
+                connection.sendIqRequestAndWaitForResponse<org.jivesoftware.smack.packet.IQ>(vcardIq)
+                vCardPublished = true
+                Log.i(TAG, "Berhasil memperbarui avatar vCard room untuk $bareKey ($mimeType)")
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Pembaruan avatar vCard room untuk $bareKey gagal: ${e.message}")
+            }
+
+            try {
+                val pubSubManager = PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(bareKey))
+                val base64Data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+
+                val dataNode = try {
+                    pubSubManager.getLeafNode("urn:xmpp:avatar:data")
+                } catch (_: Exception) {
+                    pubSubManager.createNode("urn:xmpp:avatar:data") as LeafNode
+                }
+                dataNode.publish(PayloadItem(hash, SimplePayload("<data xmlns='urn:xmpp:avatar:data'>$base64Data</data>")))
+
+                val metadataNode = try {
+                    pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
+                } catch (_: Exception) {
+                    pubSubManager.createNode("urn:xmpp:avatar:metadata") as LeafNode
+                }
+                val metadataPayload = SimplePayload(
+                    "<metadata xmlns='urn:xmpp:avatar:metadata'>" +
+                        "<info bytes='${bytes.size}' id='$hash' type='$mimeType' />" +
+                        "</metadata>"
+                )
+                metadataNode.publish(PayloadItem(hash, metadataPayload))
+                pepPublished = true
+                Log.i(TAG, "Berhasil mempublikasikan avatar XEP-0084 room untuk $bareKey ($mimeType)")
+            } catch (e: Exception) {
+                if (lastError == null) lastError = e
+                Log.w(TAG, "Catatan publikasi PubSub/XEP-0084 avatar room untuk $bareKey: ${e.message}")
+            }
+
+            if (!(vCardPublished || pepPublished)) {
+                return@withContext Result.failure(
+                    lastError ?: IllegalStateException("Gagal memperbarui avatar room di server")
+                )
+            }
+
             avatarCache[bareKey] = bytes
             storedHashCache[bareKey] = hash
             photoHashCache[bareKey] = hash
             noAvatarSet.remove(bareKey)
+            avatarDao.insertAvatar(com.ndregil.inchat.data.local.entity.AvatarEntity(bareKey, bytes))
             _avatarUpdates.emit(bareKey)
             if (!roomJid.equals(bareKey, ignoreCase = true)) {
                 _avatarUpdates.emit(roomJid)
             }
-
-            val connection = currentConnection
-            if (connection != null && connection.isConnected) {
-                try {
-                    val roomJidObj = JidCreate.from(bareKey)
-                    val vcardIq = VCard()
-                    vcardIq.to = roomJidObj
-                    vcardIq.type = org.jivesoftware.smack.packet.IQ.Type.set
-                    vcardIq.setAvatar(bytes, "image/png")
-                    connection.sendIqRequestAndWaitForResponse<org.jivesoftware.smack.packet.IQ>(vcardIq)
-                    Log.i(TAG, "Berhasil memperbarui avatar vCard room untuk $bareKey")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Pembaruan avatar vCard room untuk $bareKey gagal: ${e.message}")
-                }
-
-                try {
-                    val pubSubManager = PubSubManager.getInstanceFor(connection, JidCreate.bareFrom(bareKey))
-                    val base64Data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-
-                    val dataNode = try {
-                        pubSubManager.getLeafNode("urn:xmpp:avatar:data")
-                    } catch (_: Exception) {
-                        pubSubManager.createNode("urn:xmpp:avatar:data") as LeafNode
-                    }
-                    dataNode.publish(PayloadItem(hash, SimplePayload("<data xmlns='urn:xmpp:avatar:data'>$base64Data</data>")))
-
-                    val metadataNode = try {
-                        pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
-                    } catch (_: Exception) {
-                        pubSubManager.createNode("urn:xmpp:avatar:metadata") as LeafNode
-                    }
-                    val metadataPayload = SimplePayload(
-                        "<metadata xmlns='urn:xmpp:avatar:metadata'>" +
-                            "<info bytes='${bytes.size}' id='$hash' type='image/png' />" +
-                            "</metadata>"
-                    )
-                    metadataNode.publish(PayloadItem(hash, metadataPayload))
-                    Log.i(TAG, "Berhasil mempublikasikan avatar XEP-0084 room untuk $bareKey")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Catatan publikasi PubSub/XEP-0084 avatar room untuk $bareKey: ${e.message}")
-                }
-            }
-
-            avatarDao.insertAvatar(com.ndregil.inchat.data.local.entity.AvatarEntity(bareKey, bytes))
 
             Result.success(Unit)
         } catch (e: Exception) {
@@ -813,7 +862,6 @@ class XmppAvatarManager(
             val bareKey = key.substringBefore("/")
             if (!isMucDomain(bareKey)) {
                 avatarCache[bareKey]?.let { bareCached ->
-                    avatarCache[key] = bareCached
                     return bareCached
                 }
             }
@@ -901,7 +949,7 @@ class XmppAvatarManager(
         val confirmedMissing: Boolean = false
     )
 
-    private fun extractAvatarFromVCard(vCard: VCard?): ByteArray? {
+    private suspend fun extractAvatarFromVCard(vCard: VCard?): ByteArray? {
         if (vCard == null) return null
 
         val direct = vCard.avatar
@@ -930,7 +978,12 @@ class XmppAvatarManager(
                 ?: Regex("<EXTVAL[^>]*>(.*?)</EXTVAL>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
                     .find(xml)?.groupValues?.get(1)?.trim()
             if (!extval.isNullOrBlank()) {
-                downloadHttpAvatar(extval)?.let { return it }
+                val downloaded = withTimeoutOrNull(4_500L) {
+                    withContext(Dispatchers.IO) {
+                        downloadHttpAvatar(extval)
+                    }
+                }
+                if (downloaded != null) return downloaded
             }
         }
 
@@ -1151,7 +1204,8 @@ class XmppAvatarManager(
     /**
      * Clears the in-memory avatar cache and optionally clears persisted SQLite avatars.
      */
-    fun clearCache(clearDatabase: Boolean = true) {
+    fun clearCache(clearDatabase: Boolean = false) {
+        val keysToDelete = if (clearDatabase) avatarCache.keys.toList() else emptyList()
         avatarCache.clear()
         photoHashCache.clear()
         storedHashCache.clear()
@@ -1160,7 +1214,9 @@ class XmppAvatarManager(
         connectionManager.setOwnAvatarPhotoHash(null)
         scope.launch {
             if (clearDatabase) {
-                avatarDao.clearAllAvatars()
+                keysToDelete.forEach { key ->
+                    avatarDao.deleteAvatar(key)
+                }
             }
             _avatarUpdates.emit("cleared")
         }

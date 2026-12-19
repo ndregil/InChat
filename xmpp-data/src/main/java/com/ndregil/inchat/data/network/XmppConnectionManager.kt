@@ -194,7 +194,7 @@ class XmppConnectionManager(
     companion object {
         private const val TAG = "XmppConnectionManager"
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 30000
-        private const val DEFAULT_POST_LOGIN_REPLY_TIMEOUT_MS = 30_000L
+        private const val DEFAULT_POST_LOGIN_REPLY_TIMEOUT_MS = 15_000L
         private const val DEFAULT_PING_INTERVAL_SECONDS = 150
         private const val SMACK_RECONNECT_STALE_MS = 60_000L
         private const val SMACK_RECONNECT_TICK_STALE_MS = 45_000L
@@ -209,22 +209,73 @@ class XmppConnectionManager(
             val weight: Int
         )
 
+        fun orderDirectTlsTargets(
+            cleanDomain: String,
+            srvRecords: List<SrvCandidate>,
+            defaultPort: Int = 5223
+        ): List<Pair<String, Int>> {
+            val ordered = srvRecords
+                .asSequence()
+                .map { it.copy(targetHost = it.targetHost.trim().trimEnd('.')) }
+                .filter { it.targetHost.isNotBlank() && it.targetHost != "." && it.port > 0 }
+                .sortedWith(compareBy<SrvCandidate> { it.priority }.thenByDescending { it.weight })
+                .map { it.targetHost to it.port }
+                .distinctBy { it.first.lowercase(Locale.ROOT) to it.second }
+                .toMutableList()
+            val fallback = cleanDomain to defaultPort
+            if (ordered.none { it.first.equals(fallback.first, ignoreCase = true) && it.second == fallback.second }) {
+                ordered.add(fallback)
+            }
+            return ordered
+        }
+
         fun selectDirectTlsTarget(
             cleanDomain: String,
             srvRecords: List<SrvCandidate>,
             defaultPort: Int = 5223
         ): Pair<String, Int> {
-            val best = srvRecords
-                .asSequence()
-                .map { it.copy(targetHost = it.targetHost.trim().trimEnd('.')) }
-                .filter { it.targetHost.isNotBlank() && it.targetHost != "." && it.port > 0 }
-                .sortedWith(compareBy<SrvCandidate> { it.priority }.thenByDescending { it.weight })
-                .firstOrNull()
-            return if (best != null) {
-                best.targetHost to best.port
-            } else {
-                cleanDomain to defaultPort
+            return orderDirectTlsTargets(cleanDomain, srvRecords, defaultPort).first()
+        }
+
+        suspend fun resolveDirectTlsCandidates(
+            cleanDomain: String,
+            defaultPort: Int = 5223,
+            timeoutMs: Long = DIRECT_TLS_SRV_TIMEOUT_MS,
+            lookupSrv: suspend (String) -> List<SrvCandidate> = { queryName ->
+                val result = org.minidns.hla.ResolverApi.INSTANCE.resolve(
+                    queryName,
+                    org.minidns.record.SRV::class.java
+                )
+                if (result.wasSuccessful()) {
+                    result.answersOrEmptySet
+                        .filter { it.isServiceAvailable }
+                        .map { srv ->
+                            SrvCandidate(
+                                targetHost = srv.target?.ace ?: "",
+                                port = srv.port,
+                                priority = srv.priority,
+                                weight = srv.weight
+                            )
+                        }
+                } else {
+                    emptyList()
+                }
             }
+        ): List<Pair<String, Int>> = withContext(Dispatchers.IO) {
+            val queryName = "_xmpps-client._tcp.$cleanDomain"
+            val candidates = try {
+                withTimeoutOrNull(timeoutMs) {
+                    lookupSrv(queryName)
+                } ?: emptyList()
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "SRV lookup $queryName gagal: ${e.message}")
+                emptyList()
+            }
+            val ordered = orderDirectTlsTargets(cleanDomain, candidates, defaultPort)
+            Log.d(TAG, "Direct TLS candidates untuk $cleanDomain -> $ordered (SRV=${candidates.size})")
+            ordered
         }
 
         suspend fun resolveDirectTlsTarget(
@@ -251,22 +302,12 @@ class XmppConnectionManager(
                     emptyList()
                 }
             }
-        ): Pair<String, Int> = withContext(Dispatchers.IO) {
-            val queryName = "_xmpps-client._tcp.$cleanDomain"
-            val candidates = try {
-                withTimeoutOrNull(timeoutMs) {
-                    lookupSrv(queryName)
-                } ?: emptyList()
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Log.w(TAG, "SRV lookup $queryName gagal: ${e.message}")
-                emptyList()
-            }
-            val selected = selectDirectTlsTarget(cleanDomain, candidates, defaultPort)
-            Log.d(TAG, "Direct TLS target untuk $cleanDomain -> ${selected.first}:${selected.second} (kandidat SRV=${candidates.size})")
-            selected
-        }
+        ): Pair<String, Int> = resolveDirectTlsCandidates(
+            cleanDomain = cleanDomain,
+            defaultPort = defaultPort,
+            timeoutMs = timeoutMs,
+            lookupSrv = lookupSrv
+        ).first()
 
         fun resolveSupportedTlsProtocols(supported: Array<String>? = null): Array<String> {
             val available = supported?.toSet() ?: try {
@@ -280,6 +321,8 @@ class XmppConnectionManager(
         }
 
         fun isTlsCertificateException(throwable: Throwable?): Boolean {
+            if (throwable == null) return false
+            val hasSslInChain = findCauseInChain(throwable, javax.net.ssl.SSLException::class.java) != null
             var curr: Throwable? = throwable
             var depth = 0
             while (curr != null && depth < 24) {
@@ -294,7 +337,14 @@ class XmppConnectionManager(
                     return true
                 }
                 val msg = curr.message?.lowercase(Locale.ROOT) ?: ""
-                if (msg.contains("certpath") ||
+                val isSslCertMsg = curr is javax.net.ssl.SSLException && (
+                    msg.contains("certificate") ||
+                        msg.contains("expired") ||
+                        msg.contains("hostname") ||
+                        msg.contains("not verified")
+                    )
+                if (isSslCertMsg ||
+                    msg.contains("certpath") ||
                     msg.contains("trust anchor") ||
                     msg.contains("pkix") ||
                     msg.contains("certificateexpired") ||
@@ -302,10 +352,8 @@ class XmppConnectionManager(
                     msg.contains("unacceptable certificate") ||
                     msg.contains("chain validation") ||
                     msg.contains("self-signed") ||
-                    msg.contains("hostname") ||
-                    msg.contains("not verified") ||
-                    ((curr is javax.net.ssl.SSLException || msg.contains("cert")) && msg.contains("expired")) ||
-                    (curr is javax.net.ssl.SSLException && msg.contains("certificate"))
+                    (hasSslInChain && (msg.contains("hostname") || msg.contains("not verified"))) ||
+                    (msg.contains("cert") && msg.contains("expired"))
                 ) {
                     return true
                 }
@@ -313,6 +361,14 @@ class XmppConnectionManager(
                 depth++
             }
             return false
+        }
+
+        private fun isDirectTlsPort(port: Int): Boolean = port == 5223 || port == 443
+
+        private fun isIpLiteral(host: String): Boolean {
+            val clean = host.trim()
+            if (clean.contains(":")) return true
+            return clean.isNotEmpty() && clean.all { it.isDigit() || it == '.' }
         }
 
         fun isTransientSocketDisconnect(throwable: Throwable?): Boolean {
@@ -1009,7 +1065,10 @@ class XmppConnectionManager(
         private set
 
     @Volatile
-    private var activeConnectionSocketRef: WeakReference<java.net.Socket>? = null
+    private var activeConnectionSocket: java.net.Socket? = null
+
+    @Volatile
+    private var connectingSocket: java.net.Socket? = null
 
     @Volatile
     private var activePingFailedListener: org.jivesoftware.smackx.ping.PingFailedListener? = null
@@ -1263,12 +1322,22 @@ class XmppConnectionManager(
         try {
             ReconnectionManager.getInstanceFor(conn).enableAutomaticReconnection()
         } catch (_: Exception) {}
+        var closedSocket = false
         try {
-            activeConnectionSocketRef?.get()?.let { sock ->
-                if (!sock.isClosed) sock.close()
+            val sock = activeConnectionSocket
+            if (sock != null && !sock.isClosed) {
+                sock.close()
+                closedSocket = true
             }
         } catch (e: Exception) {
             Log.w(TAG, "[$acct] Error closing socket for resumption: ${e.message}")
+        }
+        if (!closedSocket) {
+            try {
+                conn.instantShutdown()
+            } catch (e: Exception) {
+                Log.w(TAG, "[$acct] instantShutdown fallback failed during stream resumption: ${e.message}")
+            }
         }
     }
 
@@ -1277,7 +1346,7 @@ class XmppConnectionManager(
         val conn = tcpConnection
         disableReconnectionQuietly(conn, "forceConnectionErrorAndShutdown")
         try {
-            activeConnectionSocketRef?.get()?.let { sock ->
+            activeConnectionSocket?.let { sock ->
                 if (!sock.isClosed) sock.close()
             }
         } catch (_: Exception) {}
@@ -1286,6 +1355,7 @@ class XmppConnectionManager(
         } catch (e: Exception) {
             Log.w(TAG, "[$acct] instantShutdown error during probe failure: ${e.message}")
         }
+        activeConnectionSocket = null
         Log.w(TAG, "[$acct] Forced connection error shutdown (reason=$errorMessage, errorType=NETWORK)")
         _connectionStatus.value = ConnectionStatus.ERROR
         _lastError.value = errorMessage
@@ -1393,13 +1463,31 @@ class XmppConnectionManager(
         }
 
         if (!connectMutex.tryLock()) {
-            Log.w(TAG, "[$targetBareJid] connectAndLogin aborted: connectMutex already locked by another caller.")
-            return@withContext Result.failure(IllegalStateException("Reconnect sedang berjalan"))
+            if (!forceReconnect) {
+                Log.w(TAG, "[$targetBareJid] connectAndLogin aborted: connectMutex already locked by another caller.")
+                return@withContext Result.failure(IllegalStateException("Reconnect sedang berjalan"))
+            }
+            Log.w(TAG, "[$targetBareJid] forceReconnect cancelling hung in-flight connect attempt.")
+            connectGeneration.incrementAndGet()
+            val prevConnectingSock = connectingSocket
+            connectingSocket = null
+            runCatching { prevConnectingSock?.close() }
+            val prevConnectingConn = connectingConnection
+            connectingConnection = null
+            shutdownCancelledConnection(prevConnectingConn)
+            val acquired = withTimeoutOrNull(3_000L) {
+                connectMutex.lock()
+                true
+            } ?: false
+            if (!acquired) {
+                Log.w(TAG, "[$targetBareJid] forceReconnect could not acquire connectMutex within 3s.")
+                return@withContext Result.failure(IllegalStateException("Gagal membatalkan koneksi sebelumnya"))
+            }
         }
 
         val myGen = connectGeneration.get()
         var localConnection: XMPPTCPConnection? = null
-        var trackedSocketRef: WeakReference<java.net.Socket>? = null
+        var trackedSocket: java.net.Socket? = null
         try {
             connectAttemptActive.set(true)
             connectInProgress = true
@@ -1428,9 +1516,9 @@ class XmppConnectionManager(
             val domainJid = JidCreate.domainBareFrom(cleanDomain)
             val resource = creds.resource.ifBlank { XmppCredentials.generateUniqueResource() }
             // Smack 4.4.8 belum memiliki XMPPTCPConnectionConfiguration.Builder.setDirectTls (tersedia di Smack 4.5+).
-            // Untuk Direct TLS (XEP-0368) di port 5223, enkripsi dilakukan langsung di level SSLSocket via setSocketFactory,
+            // Untuk Direct TLS (XEP-0368, port 5223/443), enkripsi dilakukan langsung di level SSLSocket via setSocketFactory,
             // sehingga SecurityMode harus disabled agar Smack tidak mencoba negosiasi STARTTLS lagi di atas stream yang sudah terenkripsi.
-            val isDirectTls = creds.useTls && creds.port == 5223
+            val isDirectTls = creds.useTls && isDirectTlsPort(creds.port)
             if (!creds.useTls) {
                 Log.w(
                     TAG,
@@ -1443,247 +1531,276 @@ class XmppConnectionManager(
                 else -> ConnectionConfiguration.SecurityMode.disabled
             }
 
-            var effectiveTargetHost = cleanHost
-            var effectiveTargetPort = creds.port
-            if (isDirectTls && effectiveTargetHost.isBlank()) {
-                val resolved = resolveDirectTlsTarget(cleanDomain, creds.port)
-                effectiveTargetHost = resolved.first
-                effectiveTargetPort = resolved.second
-            }
-
-            val socketFactory: javax.net.SocketFactory = if (isDirectTls) {
-                createDirectTlsSocketFactory(cleanDomain, effectiveTargetPort) { sock ->
-                    trackedSocketRef = WeakReference(sock)
+            val directTlsCandidates: List<Pair<String, Int>> = if (isDirectTls) {
+                if (cleanHost.isBlank()) {
+                    resolveDirectTlsCandidates(cleanDomain, creds.port)
+                } else {
+                    listOf(cleanHost to creds.port)
                 }
             } else {
-                createKeepAliveSocketFactory { sock ->
-                    trackedSocketRef = WeakReference(sock)
-                }
+                listOf(cleanHost to creds.port)
             }
 
-            val configBuilder = XMPPTCPConnectionConfiguration.builder()
-                .setXmppDomain(domainJid)
-                .setPort(effectiveTargetPort)
-                .setResource(Resourcepart.from(resource))
-                .setConnectTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
-                .setSocketFactory(socketFactory)
-                .setSecurityMode(securityMode)
-                .setSendPresence(false)
-                .setCompressionEnabled(false)
-
-            if (creds.useTls && !isDirectTls) {
-                val tlsProtocols = resolveSupportedTlsProtocols()
-                if (tlsProtocols.isNotEmpty()) {
-                    configBuilder.setEnabledSSLProtocols(tlsProtocols)
-                }
-            }
-
-            if (isDirectTls) {
-                configBuilder.setHost(effectiveTargetHost)
-                try {
-                    val address = InetAddress.getByName(effectiveTargetHost)
-                    configBuilder.setHostAddress(address)
-                } catch (e: Exception) {
-                    Log.w(TAG, "DNS resolution warning untuk Direct TLS ($effectiveTargetHost): ${e.message}")
-                }
-            } else if (cleanHost.isNotBlank() && !cleanHost.equals(cleanDomain, ignoreCase = true)) {
-                configBuilder.setHost(cleanHost)
-                try {
-                    val address = InetAddress.getByName(cleanHost)
-                    configBuilder.setHostAddress(address)
-                } catch (e: Exception) {
-                    Log.w(TAG, "DNS resolution warning: ${e.message}")
-                }
-            } else if (cleanHost.isNotBlank() && creds.port != 5222) {
-                configBuilder.setHost(cleanHost)
-            }
-
-            configBuilder.setUsernameAndPassword(username, creds.password)
-
-            configureSmackIdentityAndCaps()
-            val configuration = configBuilder.build()
-            val connection = XMPPTCPConnection(configuration)
-            localConnection = connection
-
-            // Enable Stream Management (XEP-0198) with configurable resumption flag
-            connection.setUseStreamManagement(true)
-            connection.setUseStreamManagementResumption(streamResumptionEnabled)
-
-            connection.addConnectionListener(smackConnectionListener)
-            connection.addAsyncStanzaListener(
-                org.jivesoftware.smack.StanzaListener { stanza ->
-                    lastIncomingStanzaTimeMs = System.currentTimeMillis()
-                    try {
-                        if (stanza is Presence && stanza.from != null) {
-                            presenceSequenceMap[stanza.from.toString().lowercase()] =
-                                presenceSequenceCounter.incrementAndGet()
+            fun buildConfiguredConnection(targetHost: String, targetPort: Int): XMPPTCPConnection {
+                val socketFactory: javax.net.SocketFactory = if (isDirectTls) {
+                    createDirectTlsSocketFactory(cleanDomain, targetPort) { sock ->
+                        trackedSocket = sock
+                        if (myGen == connectGeneration.get()) {
+                            connectingSocket = sock
                         }
-                        if (stanzaLoggingEnabled) {
-                            logStanza(
-                                direction = StanzaDirection.INCOMING,
-                                rawXml = safeStanzaToXml(stanza),
-                                type = determineStanzaType(stanza)
-                            )
-                        }
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Async stanza listener warning: ${t.javaClass.simpleName}: ${t.message}")
                     }
-                },
-                org.jivesoftware.smack.filter.StanzaFilter { true }
-            )
-            connection.addStanzaSendingListener(
-                org.jivesoftware.smack.StanzaListener { stanza ->
-                    try {
-                        if (stanzaLoggingEnabled) {
-                            logStanza(
-                                direction = StanzaDirection.OUTGOING,
-                                rawXml = safeStanzaToXml(stanza),
-                                type = determineStanzaType(stanza)
-                            )
+                } else {
+                    createKeepAliveSocketFactory { sock ->
+                        trackedSocket = sock
+                        if (myGen == connectGeneration.get()) {
+                            connectingSocket = sock
                         }
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Stanza sending listener warning: ${t.javaClass.simpleName}: ${t.message}")
                     }
-                },
-                org.jivesoftware.smack.filter.StanzaFilter { true }
-            )
-            SmackConfiguration.setDefaultReplyTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
-            connection.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
+                }
+
+                val configBuilder = XMPPTCPConnectionConfiguration.builder()
+                    .setXmppDomain(domainJid)
+                    .setPort(targetPort)
+                    .setResource(Resourcepart.from(resource))
+                    .setConnectTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
+                    .setSocketFactory(socketFactory)
+                    .setSecurityMode(securityMode)
+                    .setSendPresence(false)
+                    .setCompressionEnabled(false)
+
+                if (creds.useTls && !isDirectTls) {
+                    val tlsProtocols = resolveSupportedTlsProtocols()
+                    if (tlsProtocols.isNotEmpty()) {
+                        configBuilder.setEnabledSSLProtocols(tlsProtocols)
+                    }
+                }
+
+                // Leave hostAddress unset so Smack resolves fresh DNS records (multi-IP / IPv4+IPv6 fallback)
+                // on initial connect and every future reconnection across network changes.
+                if (isDirectTls) {
+                    configBuilder.setHost(targetHost)
+                } else if (targetHost.isNotBlank() && (!targetHost.equals(cleanDomain, ignoreCase = true) || targetPort != 5222)) {
+                    configBuilder.setHost(targetHost)
+                }
+
+                configBuilder.setUsernameAndPassword(username, creds.password)
+
+                configureSmackIdentityAndCaps()
+                val conn = XMPPTCPConnection(configBuilder.build())
+                // Enable Stream Management (XEP-0198) with configurable resumption flag
+                conn.setUseStreamManagement(true)
+                conn.setUseStreamManagementResumption(streamResumptionEnabled)
+                conn.addConnectionListener(smackConnectionListener)
+                conn.addAsyncStanzaListener(
+                    org.jivesoftware.smack.StanzaListener { stanza ->
+                        lastIncomingStanzaTimeMs = System.currentTimeMillis()
+                        try {
+                            if (stanza is Presence && stanza.from != null) {
+                                presenceSequenceMap[stanza.from.toString().lowercase()] =
+                                    presenceSequenceCounter.incrementAndGet()
+                            }
+                            if (stanzaLoggingEnabled) {
+                                logStanza(
+                                    direction = StanzaDirection.INCOMING,
+                                    rawXml = safeStanzaToXml(stanza),
+                                    type = determineStanzaType(stanza)
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Async stanza listener warning: ${t.javaClass.simpleName}: ${t.message}")
+                        }
+                    },
+                    org.jivesoftware.smack.filter.StanzaFilter { true }
+                )
+                conn.addStanzaSendingListener(
+                    org.jivesoftware.smack.StanzaListener { stanza ->
+                        try {
+                            if (stanzaLoggingEnabled) {
+                                logStanza(
+                                    direction = StanzaDirection.OUTGOING,
+                                    rawXml = safeStanzaToXml(stanza),
+                                    type = determineStanzaType(stanza)
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Stanza sending listener warning: ${t.javaClass.simpleName}: ${t.message}")
+                        }
+                    },
+                    org.jivesoftware.smack.filter.StanzaFilter { true }
+                )
+                conn.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
+                return conn
+            }
+
+            var establishedConnection: XMPPTCPConnection? = null
+            var lastConnectErr: Exception? = null
+            for ((idx, candidate) in directTlsCandidates.withIndex()) {
+                val (targetHost, targetPort) = candidate
+                val attemptConn = buildConfiguredConnection(targetHost, targetPort)
+                localConnection = attemptConn
 
             // Setup ReconnectionManager (enabled ONLY after login succeeds)
-            val reconnectionManager = ReconnectionManager.getInstanceFor(connection)
-            reconnectionManager.disableAutomaticReconnection()
-            reconnectionManager.setReconnectionPolicy(ReconnectionManager.ReconnectionPolicy.FIXED_DELAY)
-            val delaySeconds = 5 + (Math.abs(cleanDomain.hashCode() xor username.hashCode()) % 4)
-            reconnectionManager.setFixedDelay(delaySeconds)
-            reconnectionManager.addReconnectionListener(object : org.jivesoftware.smack.ReconnectionListener {
-                override fun reconnectingIn(seconds: Int) {
-                    if (tcpConnection !== connection) return
-                    isSmackReconnecting = true
-                    val tickNow = System.currentTimeMillis()
-                    if (smackReconnectStartedAtMs == 0L) {
-                        smackReconnectStartedAtMs = tickNow
-                    }
-                    lastSmackReconnectTickAtMs = tickNow
-                    _connectionStatus.value = ConnectionStatus.CONNECTING
-                    if (seconds > 0) {
-                        _lastError.value = "Menyambung ulang dalam $seconds detik..."
-                    }
-                    if (seconds == 0) {
-                        try {
-                            connection.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
-                        } catch (_: Exception) {}
-                        Log.i(TAG, "[$targetBareJid] Reconnect triggered by Smack ReconnectionManager.")
-                    }
-                }
-
-                override fun reconnectionFailed(e: Exception?) {
-                    if (tcpConnection !== connection) return
-                    val classified = classifyConnectionError(e, cleanDomain)
-                    val isFatalNonTransient = e != null && (
-                        classified.errorType == ConnectionErrorType.AUTH_FAILED ||
-                            classified.errorType == ConnectionErrorType.TLS_CERTIFICATE ||
-                            classified.errorType == ConnectionErrorType.TLS_REQUIRED ||
-                            classified.errorType == ConnectionErrorType.CONFLICT
-                        )
-                    if (isFatalNonTransient) {
-                        Log.e(
-                            TAG,
-                            "[$targetBareJid] Smack ReconnectionManager stopped on fatal error (type=${classified.errorType}): ${e?.message}"
-                        )
-                        _lastError.value = classified.friendlyMessage
-                        _lastErrorType.value = classified.errorType
-                        _connectionStatus.value = ConnectionStatus.ERROR
-                        disableReconnectionQuietly(connection, "reconnectionFailed ${classified.errorType}")
-                    } else {
-                        val rmStillEnabled = runCatching {
-                            ReconnectionManager.getInstanceFor(connection).isAutomaticReconnectEnabled
-                        }.getOrDefault(false)
-                        isSmackReconnecting = rmStillEnabled
-                        if (rmStillEnabled) {
-                            lastSmackReconnectTickAtMs = System.currentTimeMillis()
-                        } else {
-                            smackReconnectStartedAtMs = 0L
-                            lastSmackReconnectTickAtMs = 0L
+                val reconnectionManager = ReconnectionManager.getInstanceFor(attemptConn)
+                reconnectionManager.disableAutomaticReconnection()
+                reconnectionManager.setReconnectionPolicy(ReconnectionManager.ReconnectionPolicy.FIXED_DELAY)
+                val delaySeconds = 5 + (Math.abs(cleanDomain.hashCode() xor username.hashCode()) % 4)
+                reconnectionManager.setFixedDelay(delaySeconds)
+                reconnectionManager.addReconnectionListener(object : org.jivesoftware.smack.ReconnectionListener {
+                    override fun reconnectingIn(seconds: Int) {
+                        if (tcpConnection !== attemptConn) return
+                        isSmackReconnecting = true
+                        val tickNow = System.currentTimeMillis()
+                        if (smackReconnectStartedAtMs == 0L) {
+                            smackReconnectStartedAtMs = tickNow
                         }
-                        Log.w(
-                            TAG,
-                            "[$targetBareJid] Smack ReconnectionManager attempt failed (errorType=${classified.errorType}, willRetry=$rmStillEnabled): ${e?.message}"
-                        )
+                        lastSmackReconnectTickAtMs = tickNow
+                        _connectionStatus.value = ConnectionStatus.CONNECTING
+                        if (seconds > 0) {
+                            _lastError.value = "Menyambung ulang dalam $seconds detik..."
+                        }
+                        if (seconds == 0) {
+                            try {
+                                attemptConn.replyTimeout = DEFAULT_CONNECT_TIMEOUT_MS.toLong()
+                            } catch (_: Exception) {}
+                            Log.i(TAG, "[$targetBareJid] Reconnect triggered by Smack ReconnectionManager.")
+                        }
                     }
+
+                    override fun reconnectionFailed(e: Exception?) {
+                        if (tcpConnection !== attemptConn) return
+                        val classified = classifyConnectionError(e, cleanDomain)
+                        val isFatalNonTransient = e != null && (
+                            classified.errorType == ConnectionErrorType.AUTH_FAILED ||
+                                classified.errorType == ConnectionErrorType.TLS_CERTIFICATE ||
+                                classified.errorType == ConnectionErrorType.TLS_REQUIRED ||
+                                classified.errorType == ConnectionErrorType.CONFLICT
+                            )
+                        if (isFatalNonTransient) {
+                            Log.e(
+                                TAG,
+                                "[$targetBareJid] Smack ReconnectionManager stopped on fatal error (type=${classified.errorType}): ${e?.message}"
+                            )
+                            _lastError.value = classified.friendlyMessage
+                            _lastErrorType.value = classified.errorType
+                            _connectionStatus.value = ConnectionStatus.ERROR
+                            disableReconnectionQuietly(attemptConn, "reconnectionFailed ${classified.errorType}")
+                        } else {
+                            val rmStillEnabled = runCatching {
+                                ReconnectionManager.getInstanceFor(attemptConn).isAutomaticReconnectEnabled
+                            }.getOrDefault(false)
+                            isSmackReconnecting = rmStillEnabled
+                            if (rmStillEnabled) {
+                                lastSmackReconnectTickAtMs = System.currentTimeMillis()
+                            } else {
+                                smackReconnectStartedAtMs = 0L
+                                lastSmackReconnectTickAtMs = 0L
+                            }
+                            Log.w(
+                                TAG,
+                                "[$targetBareJid] Smack ReconnectionManager attempt failed (errorType=${classified.errorType}, willRetry=$rmStillEnabled): ${e?.message}"
+                            )
+                        }
+                    }
+                })
+
+                // Setup Entity Capabilities (XEP-0115) and Software Version (XEP-0092) BEFORE connecting
+                try {
+                    val sdm = org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(attemptConn)
+                    sdm.identity = org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("client", "InChat", "phone")
+                    sdm.addFeature("urn:xmpp:jingle:1")
+                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:1")
+                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:audio")
+                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:video")
+                    sdm.addFeature("urn:xmpp:jingle:transports:ice-udp:1")
+                    sdm.addFeature("urn:xmpp:jingle:apps:dtls:0")
+                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtcp-fb:0")
+                    sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtp-hdrext:0")
+                    sdm.addFeature("urn:ietf:rfc:5761")
+                    sdm.addFeature("urn:xmpp:jingle-message:0")
+                    val capsManager = org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(attemptConn)
+                    if (!capsManager.entityCapsEnabled()) {
+                        capsManager.enableEntityCaps()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "EntityCapsManager setup failed: ${e.message}")
                 }
-            })
 
-            // Setup Entity Capabilities (XEP-0115) and Software Version (XEP-0092) BEFORE connecting
-            try {
-                val sdm = org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection)
-                sdm.identity = org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity("client", "InChat", "phone")
-                sdm.addFeature("urn:xmpp:jingle:1")
-                sdm.addFeature("urn:xmpp:jingle:apps:rtp:1")
-                sdm.addFeature("urn:xmpp:jingle:apps:rtp:audio")
-                sdm.addFeature("urn:xmpp:jingle:apps:rtp:video")
-                sdm.addFeature("urn:xmpp:jingle:transports:ice-udp:1")
-                sdm.addFeature("urn:xmpp:jingle:apps:dtls:0")
-                sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtcp-fb:0")
-                sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtp-hdrext:0")
-                sdm.addFeature("urn:ietf:rfc:5761")
-                sdm.addFeature("urn:xmpp:jingle-message:0")
-                val capsManager = org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(connection)
-                if (!capsManager.entityCapsEnabled()) {
-                    capsManager.enableEntityCaps()
+                try {
+                    VersionManager.setAutoAppendSmackVersion(false)
+                    val versionManager = VersionManager.getInstanceFor(attemptConn)
+                    versionManager.setVersion("InChat", com.ndregil.inchat.core.AppBuildInfo.versionName, "Android ${Build.VERSION.RELEASE}")
+                } catch (e: Exception) {
+                    Log.w(TAG, "VersionManager setup failed: ${e.message}")
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "EntityCapsManager setup failed: ${e.message}")
+
+                try {
+                    onBeforeConnectPrepared?.invoke(attemptConn)
+                } catch (e: Exception) {
+                    Log.w(TAG, "onBeforeConnectPrepared warning: ${e.message}")
+                }
+
+                if (myGen != connectGeneration.get()) {
+                    shutdownCancelledConnection(attemptConn)
+                    _connectionStatus.value = ConnectionStatus.DISCONNECTED
+                    return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
+                }
+
+                connectingConnection = attemptConn
+                try {
+                    attemptConn.connect()
+                    establishedConnection = attemptConn
+                    Log.i(TAG, "TCP connection established (${targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort).")
+                    break
+                } catch (ce: Exception) {
+                    lastConnectErr = ce
+                    val wasCancelled = ce is kotlinx.coroutines.CancellationException || myGen != connectGeneration.get()
+                    val canFailover = isDirectTls &&
+                        !wasCancelled &&
+                        idx < directTlsCandidates.lastIndex &&
+                        !isTlsCertificateException(ce) &&
+                        findCauseInChain(ce, SmackException.SecurityRequiredByServerException::class.java) == null &&
+                        findCauseInChain(ce, SmackException.SecurityRequiredByClientException::class.java) == null
+                    if (canFailover) {
+                        Log.w(TAG, "Direct TLS SRV candidate $targetHost:$targetPort gagal (${ce.message}); mencoba kandidat berikutnya.")
+                        shutdownCancelledConnection(attemptConn)
+                        connectingConnection = null
+                        connectingSocket = null
+                        trackedSocket = null
+                        continue
+                    }
+                    throw ce
+                }
             }
 
-            try {
-                VersionManager.setAutoAppendSmackVersion(false)
-                val versionManager = VersionManager.getInstanceFor(connection)
-                versionManager.setVersion("InChat", com.ndregil.inchat.core.AppBuildInfo.versionName, "Android ${Build.VERSION.RELEASE}")
-            } catch (e: Exception) {
-                Log.w(TAG, "VersionManager setup failed: ${e.message}")
-            }
-
-            try {
-                onBeforeConnectPrepared?.invoke(connection)
-            } catch (e: Exception) {
-                Log.w(TAG, "onBeforeConnectPrepared warning: ${e.message}")
-            }
-
-            if (myGen != connectGeneration.get()) {
-                shutdownCancelledConnection(connection)
-                _connectionStatus.value = ConnectionStatus.DISCONNECTED
-                return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
-            }
-
-            connectingConnection = connection
-            connection.connect()
-            Log.i(TAG, "TCP connection established.")
+            val connectedConn = establishedConnection ?: throw (lastConnectErr ?: IllegalStateException("Tidak ada kandidat koneksi yang berhasil."))
+            val activeConn = connectedConn
 
             _connectionStatus.value = ConnectionStatus.AUTHENTICATING
             val resourcePart = Resourcepart.from(resource)
             if (creds.password.isNotBlank()) {
-                connection.login(username, creds.password, resourcePart)
+                activeConn.login(username, creds.password, resourcePart)
             } else {
                 throw SmackException.SmackSaslException("Password diperlukan untuk autentikasi.")
             }
 
             if (myGen != connectGeneration.get()) {
-                shutdownCancelledConnection(connection)
+                shutdownCancelledConnection(activeConn)
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
                 return@withContext Result.failure(kotlinx.coroutines.CancellationException("Koneksi dibatalkan"))
             }
 
-            if (!connection.isAuthenticated) {
+            if (!activeConn.isAuthenticated) {
                 throw IllegalStateException("Autentikasi gagal: koneksi belum terautentikasi.")
             }
 
             connectingConnection = null
-            tcpConnection = connection
-            activeConnectionSocketRef = trackedSocketRef
+            connectingSocket = null
+            tcpConnection = activeConn
+            activeConnectionSocket = trackedSocket
             lastAuthResumed = false
-            mucManager = MultiUserChatManager.getInstanceFor(connection)
-            chatManager = org.jivesoftware.smack.chat2.ChatManager.getInstanceFor(connection)
+            mucManager = MultiUserChatManager.getInstanceFor(activeConn)
+            chatManager = org.jivesoftware.smack.chat2.ChatManager.getInstanceFor(activeConn)
+            val connection = activeConn
 
             // Apply shorter post-login IQ reply timeout (15s) so dead sockets are detected faster;
             // connect/login handshake stays at 30s.
@@ -1772,7 +1889,7 @@ class XmppConnectionManager(
 
                         val closedUnderlyingSocket = if (wasConnected) {
                             try {
-                                val sock = activeConnectionSocketRef?.get() ?: trackedSocketRef?.get()
+                                val sock = activeConnectionSocket ?: trackedSocket
                                 if (sock != null && !sock.isClosed) {
                                     sock.close()
                                     true
@@ -1866,6 +1983,7 @@ class XmppConnectionManager(
             Result.failure(e)
         } finally {
             connectingConnection = null
+            connectingSocket = null
             connectInProgress = false
             connectAttemptActive.set(false)
             if (connectMutex.isLocked) {
@@ -2134,6 +2252,13 @@ class XmppConnectionManager(
             try {
                 val params = sslSocket.sslParameters
                 params.endpointIdentificationAlgorithm = "HTTPS"
+                if (!isIpLiteral(xmppDomain)) {
+                    try {
+                        params.serverNames = listOf(javax.net.ssl.SNIHostName(xmppDomain))
+                    } catch (sniErr: Exception) {
+                        Log.w(TAG, "Gagal mengatur SNIHostName ($xmppDomain): ${sniErr.message}")
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
                         params.applicationProtocols = arrayOf("xmpp-client")
@@ -2205,6 +2330,7 @@ class XmppConnectionManager(
 
             // Smack 4.4.8 XMPPTCPConnection memanggil createSocket() tanpa argumen lalu socket.connect(endpoint, timeout)
             override fun createSocket(): java.net.Socket = (object : java.net.Socket() {
+                private val stateLock = Any()
                 @Volatile
                 private var activeSslSocket: javax.net.ssl.SSLSocket? = null
                 @Volatile
@@ -2260,37 +2386,59 @@ class XmppConnectionManager(
                 }
 
                 override fun connect(endpoint: java.net.SocketAddress?) {
-                    connect(endpoint, 0)
+                    connect(endpoint, DEFAULT_CONNECT_TIMEOUT_MS)
                 }
 
                 override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
-                    if (isClosedFlag) throw java.net.SocketException("Socket is closed")
                     val inetEndpoint = endpoint as? java.net.InetSocketAddress
                         ?: throw IllegalArgumentException("Unsupported SocketAddress: $endpoint")
+                    val effectiveTimeout = if (timeout > 0) timeout else DEFAULT_CONNECT_TIMEOUT_MS
                     val raw = java.net.Socket()
-                    connectingRawSocket = raw
+                    synchronized(stateLock) {
+                        if (isClosedFlag) {
+                            throw java.net.SocketException("Socket is closed")
+                        }
+                        connectingRawSocket = raw
+                    }
+                    var sslSocket: javax.net.ssl.SSLSocket? = null
                     try {
                         applyPreConnectOptions(raw)
-                        raw.connect(inetEndpoint, timeout)
+                        raw.connect(inetEndpoint, effectiveTimeout)
+                        synchronized(stateLock) {
+                            if (isClosedFlag) {
+                                throw java.net.SocketException("Socket is closed")
+                            }
+                        }
                         val targetPort = if (inetEndpoint.port > 0) inetEndpoint.port else defaultPort
-                        val sslSocket = delegateSslFactory.createSocket(
+                        val createdSsl = delegateSslFactory.createSocket(
                             raw,
                             xmppDomain,
                             targetPort,
                             true
                         ) as javax.net.ssl.SSLSocket
-                        applyPostWrapOptions(sslSocket)
-                        configureAndVerifySslSocket(sslSocket, pendingSoTimeout)
-                        activeSslSocket = sslSocket
+                        sslSocket = createdSsl
+                        applyPostWrapOptions(createdSsl)
+                        configureAndVerifySslSocket(createdSsl, pendingSoTimeout)
+                        synchronized(stateLock) {
+                            if (isClosedFlag) {
+                                throw java.net.SocketException("Socket is closed")
+                            }
+                            activeSslSocket = createdSsl
+                            connectingRawSocket = null
+                        }
                     } catch (e: Exception) {
+                        runCatching { sslSocket?.close() }
                         try {
                             raw.close()
                         } catch (ce: Exception) {
                             Log.w(TAG, "Failed closing raw socket during Direct TLS connect: ${ce.message}")
                         }
+                        synchronized(stateLock) {
+                            if (connectingRawSocket === raw) {
+                                connectingRawSocket = null
+                            }
+                        }
                         throw e
-                    } finally {
-                        connectingRawSocket = null
                     }
                 }
 
@@ -2299,16 +2447,20 @@ class XmppConnectionManager(
                 override fun setSoTimeout(timeout: Int) {
                     pendingSoTimeout = timeout
                     activeSslSocket?.soTimeout = timeout
+                    connectingRawSocket?.let { runCatching { it.soTimeout = timeout } }
                 }
-                override fun getSoTimeout(): Int = activeSslSocket?.soTimeout ?: pendingSoTimeout
+                override fun getSoTimeout(): Int =
+                    activeSslSocket?.soTimeout ?: connectingRawSocket?.soTimeout ?: pendingSoTimeout
                 override fun setKeepAlive(on: Boolean) {
                     pendingKeepAlive = on
                     activeSslSocket?.keepAlive = on
+                    connectingRawSocket?.let { runCatching { it.keepAlive = on } }
                 }
                 override fun getKeepAlive(): Boolean = activeSslSocket?.keepAlive ?: pendingKeepAlive
                 override fun setTcpNoDelay(on: Boolean) {
                     pendingTcpNoDelay = on
                     activeSslSocket?.tcpNoDelay = on
+                    connectingRawSocket?.let { runCatching { it.tcpNoDelay = on } }
                 }
                 override fun getTcpNoDelay(): Boolean = activeSslSocket?.tcpNoDelay ?: pendingTcpNoDelay
                 override fun setSoLinger(on: Boolean, linger: Int) {
@@ -2354,13 +2506,16 @@ class XmppConnectionManager(
                 }
                 override fun isConnected(): Boolean = activeSslSocket?.isConnected == true
                 override fun isClosed(): Boolean = isClosedFlag || (activeSslSocket?.isClosed == true)
-                override fun isBound(): Boolean = activeSslSocket?.isBound ?: false
-                override fun getInetAddress(): InetAddress? = activeSslSocket?.inetAddress
-                override fun getLocalAddress(): InetAddress = activeSslSocket?.localAddress ?: InetAddress.getLoopbackAddress()
-                override fun getPort(): Int = activeSslSocket?.port ?: 0
-                override fun getLocalPort(): Int = activeSslSocket?.localPort ?: -1
-                override fun getRemoteSocketAddress(): java.net.SocketAddress? = activeSslSocket?.remoteSocketAddress
-                override fun getLocalSocketAddress(): java.net.SocketAddress? = activeSslSocket?.localSocketAddress
+                override fun isBound(): Boolean = (activeSslSocket?.isBound ?: connectingRawSocket?.isBound) ?: false
+                override fun getInetAddress(): InetAddress? = activeSslSocket?.inetAddress ?: connectingRawSocket?.inetAddress
+                override fun getLocalAddress(): InetAddress =
+                    activeSslSocket?.localAddress ?: connectingRawSocket?.localAddress ?: InetAddress.getLoopbackAddress()
+                override fun getPort(): Int = activeSslSocket?.port ?: connectingRawSocket?.port ?: 0
+                override fun getLocalPort(): Int = activeSslSocket?.localPort ?: connectingRawSocket?.localPort ?: -1
+                override fun getRemoteSocketAddress(): java.net.SocketAddress? =
+                    activeSslSocket?.remoteSocketAddress ?: connectingRawSocket?.remoteSocketAddress
+                override fun getLocalSocketAddress(): java.net.SocketAddress? =
+                    activeSslSocket?.localSocketAddress ?: connectingRawSocket?.localSocketAddress
                 override fun shutdownInput() {
                     requireSsl().shutdownInput()
                 }
@@ -2370,13 +2525,21 @@ class XmppConnectionManager(
                 override fun isInputShutdown(): Boolean = activeSslSocket?.isInputShutdown ?: false
                 override fun isOutputShutdown(): Boolean = activeSslSocket?.isOutputShutdown ?: false
                 override fun close() {
-                    isClosedFlag = true
+                    val rawToClose: java.net.Socket?
+                    val sslToClose: javax.net.ssl.SSLSocket?
+                    synchronized(stateLock) {
+                        isClosedFlag = true
+                        rawToClose = connectingRawSocket
+                        sslToClose = activeSslSocket
+                        connectingRawSocket = null
+                        activeSslSocket = null
+                    }
                     try {
-                        connectingRawSocket?.close()
+                        rawToClose?.close()
                     } catch (ce: Exception) {
                         Log.w(TAG, "Error closing connecting raw socket: ${ce.message}")
                     }
-                    activeSslSocket?.close()
+                    sslToClose?.close()
                 }
             }).also { created -> onSocketCreated?.invoke(created) }
 
@@ -2474,8 +2637,8 @@ class XmppConnectionManager(
         }
 
         val domainJid = JidCreate.domainBareFrom(cleanDomain)
-        // Jalur Direct TLS (port 5223) sudah mengenkripsi di level SSLSocket, sehingga SecurityMode.disabled digunakan agar tidak memicu STARTTLS
-        val isDirectTls = useTls && port == 5223
+        // Jalur Direct TLS (port 5223/443) sudah mengenkripsi di level SSLSocket, sehingga SecurityMode.disabled digunakan agar tidak memicu STARTTLS
+        val isDirectTls = useTls && isDirectTlsPort(port)
         val securityMode = when {
             isDirectTls -> ConnectionConfiguration.SecurityMode.disabled
             useTls -> ConnectionConfiguration.SecurityMode.required
@@ -2483,19 +2646,22 @@ class XmppConnectionManager(
         }
 
         val effectiveHost = sanitizeHost(explicitHost)
-        val (resolvedDirectHost, resolvedDirectPort) = if (isDirectTls && effectiveHost.isBlank()) {
-            resolveDirectTlsTarget(cleanDomain, port)
+        val directCandidates: List<Pair<String, Int>> = if (isDirectTls) {
+            if (effectiveHost.isBlank()) {
+                resolveDirectTlsCandidates(cleanDomain, port)
+            } else {
+                listOf(effectiveHost to port)
+            }
         } else {
-            effectiveHost to port
-        }
-
-        val socketFactory: javax.net.SocketFactory = if (isDirectTls) {
-            createDirectTlsSocketFactory(cleanDomain, resolvedDirectPort)
-        } else {
-            createKeepAliveSocketFactory()
+            emptyList()
         }
 
         fun buildConn(forceHost: String?, targetPort: Int = port): XMPPTCPConnection {
+            val socketFactory: javax.net.SocketFactory = if (isDirectTls) {
+                createDirectTlsSocketFactory(cleanDomain, targetPort)
+            } else {
+                createKeepAliveSocketFactory()
+            }
             val builder = XMPPTCPConnectionConfiguration.builder()
                 .setXmppDomain(domainJid)
                 .setPort(targetPort)
@@ -2516,20 +2682,49 @@ class XmppConnectionManager(
             return conn
         }
 
-        if (isDirectTls || effectiveHost.isNotBlank()) {
-            val targetHost = if (isDirectTls) resolvedDirectHost else effectiveHost
-            val targetPort = if (isDirectTls) resolvedDirectPort else port
-            val conn = buildConn(targetHost, targetPort)
+        if (isDirectTls) {
+            var lastErr: Exception? = null
+            var lastHostLabel = cleanDomain
+            for ((idx, candidate) in directCandidates.withIndex()) {
+                val (targetHost, targetPort) = candidate
+                lastHostLabel = targetHost
+                val conn = buildConn(targetHost, targetPort)
+                try {
+                    conn.connect()
+                    return conn
+                } catch (e: Exception) {
+                    lastErr = e
+                    runCatching { conn.instantShutdown() }
+                    val canRetry = idx < directCandidates.lastIndex &&
+                        !isTlsCertificateException(e) &&
+                        findCause<SmackException.SecurityRequiredByServerException>(e) == null &&
+                        findCause<SmackException.SecurityRequiredByClientException>(e) == null
+                    if (canRetry) {
+                        Log.w(TAG, "Direct TLS SRV candidate registrasi $targetHost:$targetPort gagal (${e.message}); mencoba kandidat berikutnya.")
+                        continue
+                    }
+                    throw mapRegistrationTlsOrSecurityError(e, targetHost, cleanDomain)
+                }
+            }
+            throw mapRegistrationTlsOrSecurityError(
+                lastErr ?: IllegalStateException("Tidak dapat terhubung ke $lastHostLabel"),
+                lastHostLabel,
+                cleanDomain
+            )
+        }
+
+        if (effectiveHost.isNotBlank()) {
+            val conn = buildConn(effectiveHost, port)
             try {
                 conn.connect()
                 return conn
             } catch (e: Exception) {
                 try {
-                    conn.disconnect()
+                    if (conn.isConnected) conn.disconnect() else conn.instantShutdown()
                 } catch (de: Exception) {
-                    Log.w(TAG, "Failed disconnecting registration connection ($targetHost:$targetPort): ${de.message}")
+                    Log.w(TAG, "Failed disconnecting registration connection ($effectiveHost:$port): ${de.message}")
                 }
-                throw mapRegistrationTlsOrSecurityError(e, targetHost, cleanDomain)
+                throw mapRegistrationTlsOrSecurityError(e, effectiveHost, cleanDomain)
             }
         }
 
@@ -3547,9 +3742,10 @@ class XmppConnectionManager(
             }
         } catch (e: Exception) {
             Log.w(TAG, "[${accountTag()}] Error during safeDisconnectInternal: ${e.message}")
+            runCatching { activeConnectionSocket?.close() }
         } finally {
             activePingFailedListener = null
-            activeConnectionSocketRef = null
+            activeConnectionSocket = null
             tcpConnection = null
             mucManager = null
             chatManager = null

@@ -1,6 +1,5 @@
 package com.ndregil.inchat.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -64,17 +62,8 @@ fun RoomAvatarBadge(
         }
     }
 
-    val bitmap = remember(avatarBytes) {
-        if (avatarBytes != null && avatarBytes.isNotEmpty()) {
-            try {
-                BitmapFactory.decodeByteArray(avatarBytes, 0, avatarBytes.size)
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
-    }
+    val hasBytes = avatarBytes != null && avatarBytes.isNotEmpty()
+    val bitmap = rememberAvatarBitmap(avatarBytes)
 
     Box(
         modifier = modifier
@@ -93,32 +82,18 @@ fun RoomAvatarBadge(
 
         if (bitmap != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bitmap,
                 contentDescription = "Avatar Room $roomName",
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape),
                 contentScale = ContentScale.Crop
             )
-        } else if (avatarBytes != null && avatarBytes.isNotEmpty()) {
-            val bytesRequest = remember(avatarBytes) {
-                ImageRequest.Builder(context)
-                    .data(avatarBytes)
-                    .crossfade(true)
-                    .build()
-            }
-            AsyncImage(
-                model = bytesRequest,
-                contentDescription = "Avatar Room $roomName",
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape),
-                contentScale = ContentScale.Crop
-            )
-        } else if (!avatarUrl.isNullOrBlank()) {
-            val urlRequest = remember(avatarUrl) {
+        } else if (!hasBytes && !avatarUrl.isNullOrBlank()) {
+            val urlRequest = remember(roomJid, avatarUrl) {
                 ImageRequest.Builder(context)
                     .data(avatarUrl)
+                    .memoryCacheKey("room_avatar_url_${roomJid}_${avatarUrl.hashCode()}")
                     .crossfade(true)
                     .build()
             }

@@ -2,7 +2,11 @@ package com.ndregil.inchat.data.network
 
 import android.util.Log
 import com.ndregil.inchat.data.model.DiscoveredRoom
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -186,8 +190,8 @@ class JabberNetworkSearchManager {
     )
 
     private val searchClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -197,8 +201,10 @@ class JabberNetworkSearchManager {
         .followRedirects(true)
         .build()
 
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cacheLock = Any()
     private val apiFetchMutex = Mutex()
+    private var inFlightDirectoryFetch: Deferred<DirectoryIndex>? = null
     private var cachedApiRooms: List<DiscoveredRoom> = emptyList()
     private var cachedApiLanguages: Map<String, String> = emptyMap()
     private var cachedApiTags: Map<String, List<String>> = emptyMap()
@@ -296,13 +302,11 @@ class JabberNetworkSearchManager {
                 query = trimmedQuery,
                 page = safePage
             )
-            if (paged.rooms.isNotEmpty() || safePage > 1) {
-                Log.i(TAG, "Warm directory search page=$safePage query='$trimmedQuery' -> ${paged.rooms.size} rooms")
-                return Result.success(paged)
-            }
+            Log.i(TAG, "Warm directory search page=$safePage query='$trimmedQuery' -> ${paged.rooms.size} rooms")
+            return Result.success(paged)
         }
 
-        // 2. Check cached server query results for fast deterministic pagination (when page > 1 or non-forced)
+        // 2. Check cached server query results for fast deterministic pagination (when not force-refreshing)
         if (!forceRefresh) {
             val cachedQuery = synchronized(cacheLock) {
                 cachedQueryResults[queryKey]?.takeIf { (now - it.fetchedAtMs) < QUERY_CACHE_TTL_MS }
@@ -323,7 +327,27 @@ class JabberNetworkSearchManager {
             }
         }
 
-        // 3. Direct fast Muclumbus JSON search API (POST /api/1.0/search)
+        // 3. Ensure full JSON directory fetch is running in background (survives keystroke cancellations).
+        // If it is already in flight and we are not force-refreshing, await it directly for instant accurate results.
+        var directoryAlreadyAwaited = false
+        val existingInFlight = synchronized(cacheLock) { inFlightDirectoryFetch?.takeIf { it.isActive } }
+        if (!forceRefresh && existingInFlight != null) {
+            directoryAlreadyAwaited = true
+            val fetchedIndex = existingInFlight.await()
+            if (fetchedIndex.rooms.isNotEmpty()) {
+                val paged = paginateRooms(
+                    allRooms = fetchedIndex.rooms,
+                    roomLanguages = fetchedIndex.languages,
+                    roomTags = fetchedIndex.tags,
+                    query = trimmedQuery,
+                    page = safePage
+                )
+                Log.i(TAG, "Awaited directory search page=$safePage query='$trimmedQuery' -> ${paged.rooms.size} rooms")
+                return Result.success(paged)
+            }
+        }
+
+        // 4. Direct fast Muclumbus JSON search API (only accept results that actually match the query)
         var anyNetworkSucceeded = false
         val apiSearchOutcome = fetchDirectApiSearch(trimmedQuery)
         if (apiSearchOutcome.first) {
@@ -331,27 +355,45 @@ class JabberNetworkSearchManager {
         }
         val apiSearchIndex = apiSearchOutcome.second
         if (apiSearchIndex.rooms.isNotEmpty()) {
-            val ranked = rankRoomsForQuery(
+            val matched = rankRoomsForQuery(
                 rooms = apiSearchIndex.rooms,
                 roomLanguages = apiSearchIndex.languages,
                 roomTags = apiSearchIndex.tags,
                 query = trimmedQuery,
-                requireLocalMatch = false
+                requireLocalMatch = true
             )
-            synchronized(cacheLock) {
-                cachedQueryResults[queryKey] = CachedQueryEntry(
-                    rooms = ranked,
-                    languages = apiSearchIndex.languages,
-                    tags = apiSearchIndex.tags,
-                    fetchedAtMs = System.currentTimeMillis()
-                )
+            if (matched.isNotEmpty()) {
+                synchronized(cacheLock) {
+                    cachedQueryResults[queryKey] = CachedQueryEntry(
+                        rooms = matched,
+                        languages = apiSearchIndex.languages,
+                        tags = apiSearchIndex.tags,
+                        fetchedAtMs = System.currentTimeMillis()
+                    )
+                }
+                val paged = sliceRoomsPage(matched, safePage, PAGE_SIZE)
+                Log.i(TAG, "Direct API search query='$trimmedQuery' page=$safePage -> ${paged.rooms.size} rooms")
+                return Result.success(paged)
             }
-            val paged = sliceRoomsPage(ranked, safePage, PAGE_SIZE)
-            Log.i(TAG, "Direct API search query='$trimmedQuery' page=$safePage -> ${paged.rooms.size} rooms")
-            return Result.success(paged)
         }
 
-        // 4. Direct HTML search fallback (GET /search?q=...)
+        // 5. Fallback to full JSON directory (single-flight, survives keystroke cancellation)
+        if (!directoryAlreadyAwaited) {
+            val fetchedIndex = getOrFetchApiDirectory(forceRefresh = forceRefresh)
+            if (fetchedIndex.rooms.isNotEmpty()) {
+                val paged = paginateRooms(
+                    allRooms = fetchedIndex.rooms,
+                    roomLanguages = fetchedIndex.languages,
+                    roomTags = fetchedIndex.tags,
+                    query = trimmedQuery,
+                    page = safePage
+                )
+                Log.i(TAG, "Directory search query='$trimmedQuery' page=$safePage -> ${paged.rooms.size} rooms")
+                return Result.success(paged)
+            }
+        }
+
+        // 6. Direct HTML search fallback (GET /search?q=...) with local match validation
         val htmlOutcome = fetchHtmlSearchPaged(
             trimmedQuery = trimmedQuery,
             safePage = safePage,
@@ -362,43 +404,20 @@ class JabberNetworkSearchManager {
         }
         val htmlPaged = htmlOutcome.second
         if (htmlPaged != null && htmlPaged.rooms.isNotEmpty()) {
-            val rankedHtml = rankRoomsForQuery(
+            val matchedHtml = rankRoomsForQuery(
                 rooms = htmlPaged.rooms,
                 roomLanguages = emptyMap(),
                 roomTags = emptyMap(),
                 query = trimmedQuery,
-                requireLocalMatch = false
+                requireLocalMatch = true
             )
-            Log.i(TAG, "Direct HTML search query='$trimmedQuery' page=$safePage -> ${rankedHtml.size} rooms")
-            return Result.success(htmlPaged.copy(rooms = rankedHtml))
-        }
-
-        // 5. Fallback to fetching full JSON directory if direct search endpoints returned nothing/failed
-        if (warmIndex == null) {
-            val fetchedIndex = getOrFetchApiDirectory(forceRefresh = forceRefresh)
-            if (fetchedIndex.rooms.isNotEmpty()) {
-                anyNetworkSucceeded = true
-                val paged = paginateRooms(
-                    allRooms = fetchedIndex.rooms,
-                    roomLanguages = fetchedIndex.languages,
-                    roomTags = fetchedIndex.tags,
-                    query = trimmedQuery,
-                    page = safePage
-                )
-                return Result.success(paged)
+            if (matchedHtml.isNotEmpty()) {
+                Log.i(TAG, "Direct HTML search query='$trimmedQuery' page=$safePage -> ${matchedHtml.size} rooms")
+                return Result.success(htmlPaged.copy(rooms = matchedHtml))
             }
-        } else {
-            // Warm index already checked and found 0 matches
-            return Result.success(
-                PagedDirectoryResult(
-                    rooms = emptyList(),
-                    currentPage = safePage,
-                    hasNextPage = false
-                )
-            )
         }
 
-        // 6. If the server responded HTTP 200 with genuinely 0 matches, return empty instead of unrelated curated items
+        // 7. If the server responded HTTP 200 with genuinely 0 matches, return empty instead of unrelated curated items
         if (anyNetworkSucceeded) {
             return Result.success(
                 PagedDirectoryResult(
@@ -409,7 +428,7 @@ class JabberNetworkSearchManager {
             )
         }
 
-        // 7. Offline/network-error fallback
+        // 8. Offline/network-error fallback
         if (safePage == 1 && pageUrl == null) {
             return Result.success(
                 PagedDirectoryResult(
@@ -429,28 +448,47 @@ class JabberNetworkSearchManager {
     }
 
     private suspend fun fetchDirectApiSearch(trimmedQuery: String): Pair<Boolean, DirectoryIndex> {
-        // Muclumbus POST /api/1.0/search
-        try {
-            val payload = JSONObject().apply {
+        var anyHttpSuccess = false
+        // Muclumbus / XEP-0433 compatible POST /api/1.0/search payloads
+        val payloads = listOf(
+            JSONObject().apply {
+                put("keywords", trimmedQuery)
+                put("sinname", true)
+                put("sindescription", true)
+                put("sinaddress", true)
+                put("min_users", 0)
+            }.toString(),
+            JSONObject().apply {
                 put("q", trimmedQuery)
                 put("min_users", 0)
             }.toString()
-            val request = Request.Builder()
-                .url(API_SEARCH_URL)
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
-                .header("Accept", "application/json")
-                .build()
-            val result = executeCancellable(searchClient, request)
-            if (result.isSuccess && result.body.isNotBlank()) {
-                val parsed = parseJsonDirectoryWithTags(result.body)
-                if (parsed.rooms.isNotEmpty()) {
-                    return true to parsed
+        )
+        for (payload in payloads) {
+            try {
+                val request = Request.Builder()
+                    .url(API_SEARCH_URL)
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
+                    .header("Accept", "application/json")
+                    .build()
+                val result = executeCancellable(searchClient, request)
+                if (result.statusCode == 404 || result.statusCode == 405) {
+                    // Endpoint does not exist on this host; skip remaining POST/GET probes quickly
+                    return false to DirectoryIndex(emptyList(), emptyMap(), emptyMap())
                 }
+                if (result.isSuccess) {
+                    anyHttpSuccess = true
+                    if (result.body.isNotBlank()) {
+                        val parsed = parseJsonDirectoryWithTags(result.body)
+                        if (parsed.rooms.isNotEmpty()) {
+                            return true to parsed
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w(TAG, "POST $API_SEARCH_URL failed: ${e.message}")
             }
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            Log.w(TAG, "POST $API_SEARCH_URL failed: ${e.message}")
         }
 
         // Try GET /api/1.0/search?q=... as secondary API endpoint
@@ -462,10 +500,13 @@ class JabberNetworkSearchManager {
                 .header("Accept", "application/json")
                 .build()
             val result = executeCancellable(searchClient, request)
-            if (result.isSuccess && result.body.isNotBlank()) {
-                val parsed = parseJsonDirectoryWithTags(result.body)
-                if (parsed.rooms.isNotEmpty()) {
-                    return true to parsed
+            if (result.isSuccess) {
+                anyHttpSuccess = true
+                if (result.body.isNotBlank()) {
+                    val parsed = parseJsonDirectoryWithTags(result.body)
+                    if (parsed.rooms.isNotEmpty()) {
+                        return true to parsed
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -473,63 +514,79 @@ class JabberNetworkSearchManager {
             Log.w(TAG, "GET $API_SEARCH_URL failed: ${e.message}")
         }
 
-        return false to DirectoryIndex(emptyList(), emptyMap(), emptyMap())
+        return anyHttpSuccess to DirectoryIndex(emptyList(), emptyMap(), emptyMap())
     }
 
     private suspend fun getOrFetchApiDirectory(forceRefresh: Boolean): DirectoryIndex {
         val now = System.currentTimeMillis()
-        synchronized(cacheLock) {
+        val deferred = synchronized(cacheLock) {
             if (!forceRefresh && cachedApiRooms.isNotEmpty() && (now - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
                 return DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
             }
-        }
-
-        return apiFetchMutex.withLock {
-            val recheckNow = System.currentTimeMillis()
-            synchronized(cacheLock) {
-                if (!forceRefresh && cachedApiRooms.isNotEmpty() && (recheckNow - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
-                    return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
-                }
-            }
-
-            val endpoints = listOf(API_ROOMS_UNSAFE_URL, API_ROOMS_SAFE_URL)
-            for (endpoint in endpoints) {
-                try {
-                    val request = Request.Builder()
-                        .url(endpoint)
-                        .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
-                        .header("Accept", "application/json")
-                        .build()
-                    val result = executeCancellable(bulkClient, request)
-                    if (!result.isSuccess) {
-                        Log.w(TAG, "API $endpoint returned HTTP ${result.statusCode}")
-                        continue
-                    }
-                    if (result.body.isBlank()) continue
-                    val parsed = parseJsonDirectoryWithTags(result.body)
-                    if (parsed.rooms.isNotEmpty()) {
+            val current = inFlightDirectoryFetch
+            if (current != null && current.isActive && !forceRefresh) {
+                current
+            } else {
+                val job = backgroundScope.async {
+                    apiFetchMutex.withLock {
+                        val recheckNow = System.currentTimeMillis()
                         synchronized(cacheLock) {
-                            cachedApiRooms = parsed.rooms
-                            cachedApiLanguages = parsed.languages
-                            cachedApiTags = parsed.tags
-                            cachedApiFetchedAtMs = System.currentTimeMillis()
+                            if (!forceRefresh && cachedApiRooms.isNotEmpty() && (recheckNow - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
+                                return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                            }
                         }
-                        Log.i(TAG, "Cached ${parsed.rooms.size} rooms from $endpoint")
-                        return@withLock parsed
-                    }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    Log.w(TAG, "Failed fetching JSON directory from $endpoint: ${e.message}")
-                }
-            }
 
-            synchronized(cacheLock) {
-                if (cachedApiRooms.isNotEmpty()) {
-                    return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                        val endpoints = listOf(API_ROOMS_UNSAFE_URL, API_ROOMS_SAFE_URL)
+                        for (endpoint in endpoints) {
+                            try {
+                                val request = Request.Builder()
+                                    .url(endpoint)
+                                    .header("User-Agent", "InChat/1.0 (Android; XMPP Public Search)")
+                                    .header("Accept", "application/json")
+                                    .build()
+                                val result = executeCancellable(bulkClient, request)
+                                if (!result.isSuccess) {
+                                    Log.w(TAG, "API $endpoint returned HTTP ${result.statusCode}")
+                                    continue
+                                }
+                                if (result.body.isBlank()) continue
+                                val parsed = parseJsonDirectoryWithTags(result.body)
+                                if (parsed.rooms.isNotEmpty()) {
+                                    synchronized(cacheLock) {
+                                        cachedApiRooms = parsed.rooms
+                                        cachedApiLanguages = parsed.languages
+                                        cachedApiTags = parsed.tags
+                                        cachedApiFetchedAtMs = System.currentTimeMillis()
+                                    }
+                                    Log.i(TAG, "Cached ${parsed.rooms.size} rooms from $endpoint")
+                                    return@withLock parsed
+                                }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                Log.w(TAG, "Failed fetching JSON directory from $endpoint: ${e.message}")
+                            }
+                        }
+
+                        synchronized(cacheLock) {
+                            if (cachedApiRooms.isNotEmpty()) {
+                                return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                            }
+                        }
+                        DirectoryIndex(emptyList(), emptyMap(), emptyMap())
+                    }
                 }
+                inFlightDirectoryFetch = job
+                job.invokeOnCompletion {
+                    synchronized(cacheLock) {
+                        if (inFlightDirectoryFetch === job) {
+                            inFlightDirectoryFetch = null
+                        }
+                    }
+                }
+                job
             }
-            DirectoryIndex(emptyList(), emptyMap(), emptyMap())
         }
+        return deferred.await()
     }
 
     private suspend fun executeCancellable(httpClient: OkHttpClient, request: Request): HttpFetchResult =
@@ -608,6 +665,8 @@ class JabberNetworkSearchManager {
         for (i in 0 until itemsArray.length()) {
             val obj = itemsArray.optJSONObject(i) ?: continue
             val rawJid = firstNonBlankString(obj, "address", "jid", "room", "room_jid", "muc")
+                .removePrefix("xmpp:")
+                .substringBefore("?")
                 .trim()
             if (rawJid.isBlank() || !rawJid.contains("@")) continue
             val dedupKey = rawJid.lowercase(Locale.ROOT)

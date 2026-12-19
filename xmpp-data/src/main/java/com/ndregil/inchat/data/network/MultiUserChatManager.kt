@@ -208,21 +208,43 @@ class MultiUserChatManager(
     private val mamSemaphore = kotlinx.coroutines.sync.Semaphore(2)
 
     init {
-        // Listen for avatar updates to refresh UI automatically
+        // Listen for avatar updates to refresh only affected rooms (updateOccupantsForRoom already debounces per room)
         scope.launch {
-            avatarManager.avatarUpdates
-                .debounce(500)
-                .collect { updatedBareJid ->
-                    refreshRoomsWithJid(updatedBareJid)
-                }
+            avatarManager.avatarUpdates.collect { updatedJid ->
+                refreshRoomsWithJid(updatedJid)
+            }
         }
     }
 
-    private fun refreshRoomsWithJid(bareJid: String) {
+    private fun refreshRoomsWithJid(updatedJid: String) {
+        val clean = updatedJid.trim().lowercase()
+        if (clean.isBlank()) return
+        val refreshAll = clean == "preloaded" ||
+            clean == "connection_ready" ||
+            clean == "cleared" ||
+            clean == "own_avatar_updated"
+        if (refreshAll) {
+            activeMucs.forEach { (roomJid, muc) ->
+                updateOccupantsForRoom(roomJid, muc)
+            }
+            return
+        }
+        val updatedBare = clean.substringBefore("/")
         activeMucs.forEach { (roomJid, muc) ->
-            // In MUC, real JIDs might not be visible unless you have high privilege
-            // But we can still refresh the whole room list if any occupant might match
-            updateOccupantsForRoom(roomJid, muc)
+            val roomBare = roomJid.trim().lowercase().substringBefore("/")
+            val matchesRoomOrOccupant = roomBare == updatedBare || try {
+                muc.occupants.any { occJid ->
+                    val occRealBare = muc.getOccupant(occJid)?.jid?.asBareJid()?.toString()?.lowercase()
+                    val presenceRealBare = muc.getOccupantPresence(occJid)
+                        ?.let { org.jivesoftware.smackx.muc.packet.MUCUser.from(it)?.item?.jid?.asBareJid()?.toString()?.lowercase() }
+                    occRealBare == updatedBare || presenceRealBare == updatedBare
+                }
+            } catch (_: Exception) {
+                false
+            }
+            if (matchesRoomOrOccupant) {
+                updateOccupantsForRoom(roomJid, muc)
+            }
         }
     }
 

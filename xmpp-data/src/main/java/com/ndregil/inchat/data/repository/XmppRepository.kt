@@ -183,14 +183,26 @@ class XmppRepository(
                     XmppRepository(appContext, db, appScope).also { repo ->
                         INSTANCE = repo
                         AvatarCacheRegistry.provider = object : AvatarProvider {
-                            override fun getRoomAvatar(context: android.content.Context, key: String): ByteArray? =
-                                getInstance(context).getRoomAvatar(key)
+                            override fun getRoomAvatar(context: android.content.Context, key: String): ByteArray? {
+                                val repo = getInstance(context)
+                                val bare = key.substringBefore("/").lowercase(java.util.Locale.ROOT)
+                                val acct = repo.activeSelectedRoomPair
+                                    ?.takeIf { it.second.equals(bare, ignoreCase = true) }
+                                    ?.first
+                                return repo.getRoomAvatar(key, acct)
+                            }
 
                             override fun getCachedAvatarOnly(context: android.content.Context, key: String): ByteArray? =
                                 getInstance(context).getCachedAvatarOnlyAnySession(key)
 
-                            override fun isMucDomain(context: android.content.Context, jidBare: String): Boolean =
-                                getInstance(context).isMucJid(jidBare)
+                            override fun isMucDomain(context: android.content.Context, jidBare: String): Boolean {
+                                val repo = getInstance(context)
+                                val bare = jidBare.substringBefore("/").lowercase(java.util.Locale.ROOT)
+                                val acct = repo.activeSelectedRoomPair
+                                    ?.takeIf { it.second.equals(bare, ignoreCase = true) }
+                                    ?.first
+                                return repo.isMucJid(jidBare, acct)
+                            }
 
                             override fun avatarUpdates(context: android.content.Context): SharedFlow<String> =
                                 getInstance(context).allAvatarUpdates
@@ -341,7 +353,7 @@ class XmppRepository(
     val pubSubFeedManager = com.ndregil.inchat.data.network.PubSubFeedManager(context)
     val xep0055SearchManager = com.ndregil.inchat.data.network.Xep0055UserSearchManager()
 
-    private val _allAvatarUpdates = MutableSharedFlow<String>(extraBufferCapacity = 128)
+    private val _allAvatarUpdates = MutableSharedFlow<String>(extraBufferCapacity = 512)
     val allAvatarUpdates: SharedFlow<String> = _allAvatarUpdates.asSharedFlow()
 
     private val _accountConnectionStatuses = MutableStateFlow<Map<String, ConnectionStatus>>(emptyMap())
@@ -1106,7 +1118,7 @@ class XmppRepository(
         }
         scope.launch {
             session.smackAvatarManager.avatarUpdates.collect { key ->
-                _allAvatarUpdates.tryEmit(key)
+                _allAvatarUpdates.emit(key)
             }
         }
         scope.launch {
@@ -2694,7 +2706,15 @@ class XmppRepository(
     fun getAvatarForAccount(accountJid: String?, targetJid: String): ByteArray? {
         val cleanAcct = normalizeBareJid(accountJid)
         if (cleanAcct.isNotBlank()) {
-            sessions[cleanAcct]?.smackAvatarManager?.getAvatar(targetJid)?.let { return it }
+            val targetSession = sessions[cleanAcct]
+            targetSession?.smackAvatarManager?.getAvatar(targetJid)?.let { return it }
+            // Never trigger a network fetch on another account's session when accountJid was explicit
+            sessions.values.toList().forEach { session ->
+                if (session !== targetSession) {
+                    session.smackAvatarManager.getCachedAvatarOnly(targetJid)?.let { return it }
+                }
+            }
+            return null
         }
         val focused = focusedSessionOrNull()?.smackAvatarManager?.getAvatar(targetJid)
         if (focused != null) return focused
