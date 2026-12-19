@@ -2627,82 +2627,90 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         avatarUpdateStatus.value = null
     }
 
+    private fun processAvatarUri(app: Application, uri: android.net.Uri): ByteArray? {
+        val orientation = try {
+            app.contentResolver.openInputStream(uri)?.use { exifStream ->
+                android.media.ExifInterface(exifStream).getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Exception) {
+            android.media.ExifInterface.ORIENTATION_NORMAL
+        }
+
+        val rawBytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        if (rawBytes == null || rawBytes.isEmpty()) return null
+        val rawBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+        }
+
+        val decodedBitmap = if (!matrix.isIdentity) {
+            Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true).also {
+                if (it !== rawBitmap) rawBitmap.recycle()
+            }
+        } else {
+            rawBitmap
+        }
+
+        // Scaled dimensions (max 256x256 px to comply with XMPP PubSub stanza limits)
+        val maxDim = 256
+        val width = decodedBitmap.width
+        val height = decodedBitmap.height
+        val (newWidth, newHeight) = if (width > height) {
+            val ratio = height.toFloat() / width.toFloat()
+            maxDim to (maxDim * ratio).toInt()
+        } else {
+            val ratio = width.toFloat() / height.toFloat()
+            (maxDim * ratio).toInt() to maxDim
+        }
+
+        val scaledBitmap = Bitmap.createScaledBitmap(
+            decodedBitmap,
+            newWidth.coerceAtLeast(1),
+            newHeight.coerceAtLeast(1),
+            true
+        )
+
+        val byteArrayOutputStream = ByteArrayOutputStream()
+        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, byteArrayOutputStream)
+        var bytes = byteArrayOutputStream.toByteArray()
+        if (bytes.size > 40_000) {
+            byteArrayOutputStream.reset()
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, byteArrayOutputStream)
+            bytes = byteArrayOutputStream.toByteArray()
+        }
+
+        if (scaledBitmap != decodedBitmap) {
+            scaledBitmap.recycle()
+        }
+        decodedBitmap.recycle()
+        return bytes
+    }
+
     fun updateAvatar(uri: android.net.Uri, accountJid: String? = null) {
         viewModelScope.launch {
             isAvatarUpdating.value = true
             avatarUpdateStatus.value = "Memproses foto profil..."
             val statusMsg = withContext(Dispatchers.IO) {
                 try {
-                    val app = getApplication<Application>()
-                    val orientation = try {
-                        app.contentResolver.openInputStream(uri)?.use { exifStream ->
-                            android.media.ExifInterface(exifStream).getAttributeInt(
-                                android.media.ExifInterface.TAG_ORIENTATION,
-                                android.media.ExifInterface.ORIENTATION_NORMAL
-                            )
-                        } ?: android.media.ExifInterface.ORIENTATION_NORMAL
-                    } catch (_: Exception) {
-                        android.media.ExifInterface.ORIENTATION_NORMAL
-                    }
-
-                    val rawBytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    if (rawBytes == null || rawBytes.isEmpty()) {
-                        return@withContext "Gagal membaca gambar dari galeri."
-                    }
-                    val rawBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-                    if (rawBitmap == null) {
-                        return@withContext "Gagal membaca gambar dari galeri."
-                    }
-
-                    val matrix = android.graphics.Matrix()
-                    when (orientation) {
-                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-                        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-                        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-                    }
-
-                    val decodedBitmap = if (!matrix.isIdentity) {
-                        Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true).also {
-                            if (it !== rawBitmap) rawBitmap.recycle()
-                        }
-                    } else {
-                        rawBitmap
-                    }
-
-                    // Scaled dimensions (max 256x256 px to comply with XMPP PubSub stanza limits)
-                    val maxDim = 256
-                    val width = decodedBitmap.width
-                    val height = decodedBitmap.height
-                    val (newWidth, newHeight) = if (width > height) {
-                        val ratio = height.toFloat() / width.toFloat()
-                        maxDim to (maxDim * ratio).toInt()
-                    } else {
-                        val ratio = width.toFloat() / height.toFloat()
-                        (maxDim * ratio).toInt() to maxDim
-                    }
-
-                    val scaledBitmap = Bitmap.createScaledBitmap(
-                        decodedBitmap,
-                        newWidth.coerceAtLeast(1),
-                        newHeight.coerceAtLeast(1),
-                        true
-                    )
-
-                    val byteArrayOutputStream = ByteArrayOutputStream()
-                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, byteArrayOutputStream)
-                    var bytes = byteArrayOutputStream.toByteArray()
-                    if (bytes.size > 40_000) {
-                        byteArrayOutputStream.reset()
-                        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, byteArrayOutputStream)
-                        bytes = byteArrayOutputStream.toByteArray()
-                    }
-
-                    if (scaledBitmap != decodedBitmap) {
-                        scaledBitmap.recycle()
-                    }
-                    decodedBitmap.recycle()
+                    val bytes = processAvatarUri(getApplication<Application>(), uri)
+                        ?: return@withContext "Gagal membaca gambar dari galeri."
 
                     Log.i("XmppViewModel", "Compressed avatar size: ${bytes.size} bytes for PEP/vCard")
 
@@ -2729,47 +2737,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             avatarUpdateStatus.value = "Memproses foto avatar room $roomName..."
             val statusMsg = withContext(Dispatchers.IO) {
                 try {
-                    val app = getApplication<Application>()
-                    val rawBytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    if (rawBytes == null || rawBytes.isEmpty()) {
-                        return@withContext "Gagal membaca gambar dari galeri."
-                    }
-                    val originalBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-                    if (originalBitmap == null) {
-                        return@withContext "Gagal membaca gambar dari galeri."
-                    }
-
-                    val maxDim = 256
-                    val width = originalBitmap.width
-                    val height = originalBitmap.height
-                    val (newWidth, newHeight) = if (width > height) {
-                        val ratio = height.toFloat() / width.toFloat()
-                        maxDim to (maxDim * ratio).toInt()
-                    } else {
-                        val ratio = width.toFloat() / height.toFloat()
-                        (maxDim * ratio).toInt() to maxDim
-                    }
-
-                    val scaledBitmap = Bitmap.createScaledBitmap(
-                        originalBitmap,
-                        newWidth.coerceAtLeast(1),
-                        newHeight.coerceAtLeast(1),
-                        true
-                    )
-
-                    val byteArrayOutputStream = ByteArrayOutputStream()
-                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, byteArrayOutputStream)
-                    var bytes = byteArrayOutputStream.toByteArray()
-                    if (bytes.size > 40_000) {
-                        byteArrayOutputStream.reset()
-                        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, byteArrayOutputStream)
-                        bytes = byteArrayOutputStream.toByteArray()
-                    }
-
-                    if (scaledBitmap != originalBitmap) {
-                        scaledBitmap.recycle()
-                    }
-                    originalBitmap.recycle()
+                    val bytes = processAvatarUri(getApplication<Application>(), uri)
+                        ?: return@withContext "Gagal membaca gambar dari galeri."
 
                     val result = repository.updateRoomAvatar(roomJid, bytes, accountJid = acct.ifBlank { null })
                     if (result.isSuccess) {

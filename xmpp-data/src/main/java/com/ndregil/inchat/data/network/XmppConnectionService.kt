@@ -304,34 +304,37 @@ class XmppConnectionService(
                 return@launch
             }
 
+            Log.i(TAG, "Executing debounced network probe across enabled accounts for network $network (isNew=$isNew, trigger=network_callback)")
+            val results = repository.probeAllConnections()
             if (isNew) {
-                Log.i(TAG, "Network changed (isNew=true); closing sockets for stream resumption across authenticated sessions.")
                 repository.forEachSession { session ->
-                    if (session.smackConnectionManager.isAuthenticated() && session.smackConnectionManager.isStreamResumptionPossible()) {
+                    val acctKey = session.accountJid.trim().substringBefore("/").lowercase()
+                    if (results[acctKey] == false &&
+                        session.smackConnectionManager.isAuthenticated() &&
+                        session.smackConnectionManager.isStreamResumptionPossible()
+                    ) {
+                        Log.i(TAG, "Network changed and probe failed for $acctKey; closing socket for stream resumption.")
                         session.smackConnectionManager.closeSocketForStreamResumption("Network changed")
                     }
                 }
-            } else {
-                Log.i(TAG, "Executing debounced network probe across enabled accounts for network $network (isNew=$isNew, trigger=network_callback)")
-                val results = repository.probeAllConnections()
-                val accountsNeedingFallback = repository.savedAccountsListSnapshot().any { acct ->
-                    if (!acct.isActive) return@any false
-                    val key = acct.jid.trim().substringBefore("/").lowercase()
-                    val errType = repository.accountConnectionErrorTypes.value[key]
-                    val status = repository.accountConnectionStatuses.value[key] ?: ConnectionStatus.DISCONNECTED
-                    val notConnected = status != ConnectionStatus.CONNECTED && status != ConnectionStatus.CONNECTING
-                    val probeFailed = results[key] == false
-                    (notConnected || probeFailed) &&
-                        !isNonRecoverableError(errType) &&
-                        !repository.isAccountAutoReconnecting(key)
-                }
-                if (accountsNeedingFallback) {
-                    Log.i(TAG, "Network callback triggering staggered reconnect for accounts not handled by Smack ReconnectionManager.")
-                    repository.performReconnectCheckIfNeeded(
-                        ignoreCooldown = true,
-                        trigger = "network_callback"
-                    )
-                }
+            }
+            val accountsNeedingFallback = repository.savedAccountsListSnapshot().any { acct ->
+                if (!acct.isActive) return@any false
+                val key = acct.jid.trim().substringBefore("/").lowercase()
+                val errType = repository.accountConnectionErrorTypes.value[key]
+                val status = repository.accountConnectionStatuses.value[key] ?: ConnectionStatus.DISCONNECTED
+                val notConnected = status != ConnectionStatus.CONNECTED && status != ConnectionStatus.CONNECTING
+                val probeFailed = results[key] == false
+                (notConnected || probeFailed) &&
+                    !isNonRecoverableError(errType) &&
+                    !repository.isAccountAutoReconnecting(key)
+            }
+            if (accountsNeedingFallback) {
+                Log.i(TAG, "Network callback triggering staggered reconnect for accounts not handled by Smack ReconnectionManager.")
+                repository.performReconnectCheckIfNeeded(
+                    ignoreCooldown = true,
+                    trigger = "network_callback"
+                )
             }
         }
     }

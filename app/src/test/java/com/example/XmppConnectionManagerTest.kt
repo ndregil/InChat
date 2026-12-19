@@ -117,7 +117,19 @@ class XmppConnectionManagerTest {
         assertEquals("best-xmpps.example.org", picked.first)
         assertEquals(5224, picked.second)
 
-        // 2. Kosong atau tidak valid -> fallback ke <domain>:5223
+        // 2. Urutan failover penuh menyertakan fallback <domain>:5223 tanpa duplikat
+        val orderedFailover = XmppConnectionManager.orderDirectTlsTargets("example.org", records)
+        assertEquals(
+            listOf(
+                "best-xmpps.example.org" to 5224,
+                "low-weight.example.org" to 5223,
+                "backup.example.org" to 5223,
+                "example.org" to 5223
+            ),
+            orderedFailover
+        )
+
+        // 3. Kosong atau tidak valid -> fallback ke <domain>:5223
         val emptyFallback = XmppConnectionManager.selectDirectTlsTarget("example.org", emptyList())
         assertEquals("example.org", emptyFallback.first)
         assertEquals(5223, emptyFallback.second)
@@ -203,6 +215,15 @@ class XmppConnectionManagerTest {
             org.junit.Assert.assertTrue("Expected cert error for ${err.message}", XmppConnectionManager.isTlsCertificateException(err))
             org.junit.Assert.assertFalse("Expected permanent (non-transient) for ${err.message}", XmppConnectionManager.isTransientSocketDisconnect(err))
         }
+
+        // Non-TLS errors mentioning "hostname" / "not verified" MUST NOT be misclassified as TLS_CERTIFICATE
+        val nonTlsHostnameErr = java.net.UnknownHostException("Invalid hostname foo.example.org")
+        assertFalse(XmppConnectionManager.isTlsCertificateException(nonTlsHostnameErr))
+        org.junit.Assert.assertTrue(XmppConnectionManager.isTransientSocketDisconnect(nonTlsHostnameErr))
+        assertEquals(
+            com.ndregil.inchat.data.model.ConnectionErrorType.DNS,
+            XmppConnectionManager.classifyConnectionError(nonTlsHostnameErr, "example.org").errorType
+        )
 
         // Security policy errors are permanent
         assertFalse(
