@@ -87,7 +87,7 @@ data class XmppAccount(
     val host: String = "",
     val port: Int = 5222,
     val useTls: Boolean = true,
-    val statusMessage: String = "Active on InChat",
+    val statusMessage: String = "",
     val isActive: Boolean = false,
     val lastActiveTime: Long = 0L,
     val hasSavedPassword: Boolean = false
@@ -533,3 +533,94 @@ data class TranslationPreferences(
     val translateContacts: Boolean = false,
     val translateOutgoing: Boolean = false
 )
+
+data class XmppVCardProfile(
+    val jid: String = "",
+    val fullName: String = "",
+    val firstName: String = "",
+    val middleName: String = "",
+    val lastName: String = "",
+    val nickname: String = "",
+    val organization: String = "",
+    val organizationUnit: String = "",
+    val title: String = "",
+    val role: String = "",
+    val emailHome: String = "",
+    val emailWork: String = "",
+    val phoneHome: String = "",
+    val phoneWork: String = "",
+    val website: String = "",
+    val bio: String = "",
+    val city: String = "",
+    val country: String = "",
+    val birthday: String = "",
+    val avatarBytes: ByteArray? = null
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is XmppVCardProfile) return false
+        return jid == other.jid &&
+            fullName == other.fullName &&
+            firstName == other.firstName &&
+            middleName == other.middleName &&
+            lastName == other.lastName &&
+            nickname == other.nickname &&
+            organization == other.organization &&
+            organizationUnit == other.organizationUnit &&
+            title == other.title &&
+            role == other.role &&
+            emailHome == other.emailHome &&
+            emailWork == other.emailWork &&
+            phoneHome == other.phoneHome &&
+            phoneWork == other.phoneWork &&
+            website == other.website &&
+            bio == other.bio &&
+            city == other.city &&
+            country == other.country &&
+            birthday == other.birthday &&
+            avatarBytes.contentEquals(other.avatarBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = jid.hashCode()
+        result = 31 * result + fullName.hashCode()
+        result = 31 * result + firstName.hashCode()
+        result = 31 * result + middleName.hashCode()
+        result = 31 * result + lastName.hashCode()
+        result = 31 * result + nickname.hashCode()
+        result = 31 * result + organization.hashCode()
+        result = 31 * result + organizationUnit.hashCode()
+        result = 31 * result + title.hashCode()
+        result = 31 * result + role.hashCode()
+        result = 31 * result + emailHome.hashCode()
+        result = 31 * result + emailWork.hashCode()
+        result = 31 * result + phoneHome.hashCode()
+        result = 31 * result + phoneWork.hashCode()
+        result = 31 * result + website.hashCode()
+        result = 31 * result + bio.hashCode()
+        result = 31 * result + city.hashCode()
+        result = 31 * result + country.hashCode()
+        result = 31 * result + birthday.hashCode()
+        result = 31 * result + (avatarBytes?.contentHashCode() ?: 0)
+        return result
+    }
+}
+
+data class AutoStatusConfig(
+    val enabled: Boolean = false,
+    val awayMinutes: Int = 5,
+    val xaMinutes: Int = 15,
+    val dndMinutes: Int = 30
+) {
+    fun normalized(): AutoStatusConfig {
+        val safeAway = awayMinutes.coerceIn(1, 238)
+        val safeXa = xaMinutes.coerceIn(safeAway + 1, 239)
+        val safeDnd = dndMinutes.coerceIn(safeXa + 1, 240)
+        return copy(
+            awayMinutes = safeAway,
+            xaMinutes = safeXa,
+            dndMinutes = safeDnd
+        )
+    }
+}
+

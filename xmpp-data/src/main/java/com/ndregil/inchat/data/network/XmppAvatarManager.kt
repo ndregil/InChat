@@ -105,6 +105,7 @@ class XmppAvatarManager(
 
     // In-flight fetches to avoid duplicate concurrent queries for the same key
     private val inFlightSet = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val pendingOwnRefreshJid = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
     // Flow to notify subscribers when a new avatar is fetched or cleared
     private val _avatarUpdates = MutableSharedFlow<String>(extraBufferCapacity = 64)
@@ -206,7 +207,11 @@ class XmppAvatarManager(
         if (key.isEmpty()) return
         noAvatarSet.remove(key)
         scope.launch(Dispatchers.IO) {
-            if (!inFlightSet.add(key)) return@launch
+            if (!inFlightSet.add(key)) {
+                pendingOwnRefreshJid.set(bare)
+                return@launch
+            }
+            var nextRefreshJid: String? = null
             try {
                 val conn = currentConnection
                 if (conn == null || !conn.isAuthenticated) return@launch
@@ -229,14 +234,25 @@ class XmppAvatarManager(
                                 connectionManager.onOwnAvatarHashUpdated?.invoke(newHash)
                             }
                         }
-                    } else if (outcome.confirmedMissing && currentConnection?.isAuthenticated == true) {
+                    } else if (shouldClearOwnAvatarAfterRefresh(
+                            hasCachedAvatar = avatarCache.containsKey(key),
+                            outcomeConfirmedMissing = outcome.confirmedMissing,
+                            isAuthenticated = currentConnection?.isAuthenticated == true
+                        )
+                    ) {
                         clearAvatarForJid(bare)
+                    } else if (!outcome.confirmedMissing) {
+                        Log.d(TAG, "Menjaga cache avatar sendiri untuk $bare karena hasil cek server tidak definitif/sementara.")
                     }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Gagal menyegarkan avatar sendiri untuk $bare: ${e.message}")
             } finally {
                 inFlightSet.remove(key)
+                nextRefreshJid = pendingOwnRefreshJid.getAndSet(null)
+            }
+            if (!nextRefreshJid.isNullOrBlank()) {
+                refreshOwnAvatar(nextRefreshJid)
             }
         }
     }
@@ -311,10 +327,8 @@ class XmppAvatarManager(
                         (!mucRealBareJid.isNullOrBlank() && mucRealBareJid.equals(ownBare, ignoreCase = true))
                     )
                 if (isOwnAffected && ownBare != null) {
-                    // Another client resource or MUC reflection may omit photo hash; verify against server PEP/vCard instead of wiping cache.
-                    if (isMucDomain(bareJid)) {
-                        clearAvatarForJid(fromJid)
-                    }
+                    // Another client resource or MUC reflection may omit photo hash; verify against server PEP/vCard
+                    // without wiping cache or blacklisting our own MUC occupant JID.
                     refreshOwnAvatar(ownBare)
                 } else {
                     // Empty <photo/> signals avatar removal per XEP-0153
@@ -368,13 +382,26 @@ class XmppAvatarManager(
     }
 
     private fun handleMetadataEvent(fromJid: String, items: ItemsExtension) {
+        val ownBare = currentOwnBareJid()
+        val isOwnEvent = !ownBare.isNullOrBlank() &&
+            fromJid.trim().substringBefore("/").equals(ownBare, ignoreCase = true)
+
         if (items.items.isEmpty()) {
-            clearAvatarForJid(fromJid)
+            if (isOwnEvent && ownBare != null) {
+                // Server PEP notification may be empty while a valid vCard avatar still exists; verify instead of wiping.
+                refreshOwnAvatar(ownBare)
+            } else {
+                clearAvatarForJid(fromJid)
+            }
             return
         }
         val item = items.items.lastOrNull() as? PayloadItem<*> ?: items.items.firstOrNull() as? PayloadItem<*>
         if (item == null) {
-            clearAvatarForJid(fromJid)
+            if (isOwnEvent && ownBare != null) {
+                refreshOwnAvatar(ownBare)
+            } else {
+                Log.d(TAG, "Melewati item metadata PEP yang tidak dapat di-parse untuk $fromJid")
+            }
             return
         }
         val payload = extractPayloadXml(item.payload)
@@ -406,9 +433,12 @@ class XmppAvatarManager(
                     }
                 }
             }
-        } else {
-            // Empty <metadata/> disables/removes PEP avatar per XEP-0084
+        } else if (shouldClearAvatarOnEmptyMetadata(isOwnEvent = isOwnEvent)) {
+            // Empty <metadata/> disables/removes PEP avatar per XEP-0084 for peers
             clearAvatarForJid(fromJid)
+        } else if (isOwnEvent && ownBare != null) {
+            // Own account may still have a vCard-temp avatar even when PEP metadata is empty
+            refreshOwnAvatar(ownBare)
         }
     }
 
@@ -456,13 +486,17 @@ class XmppAvatarManager(
         avatarDao.insertAvatar(com.ndregil.inchat.data.local.entity.AvatarEntity(key, bytes))
 
         val ownBare = currentConnection?.user?.asBareJid()?.toString()
-        if (!ownBare.isNullOrBlank() && key == resolveAvatarKey(ownBare)) {
+        val isOwnKey = !ownBare.isNullOrBlank() && key == resolveAvatarKey(ownBare)
+        if (isOwnKey) {
             connectionManager.setOwnAvatarPhotoHash(actualHash)
         }
 
         _avatarUpdates.emit(key)
         if (!jid.equals(key, ignoreCase = true)) {
             _avatarUpdates.emit(jid)
+        }
+        if (isOwnKey) {
+            _avatarUpdates.emit("own_avatar_updated")
         }
     }
 
@@ -681,6 +715,49 @@ class XmppAvatarManager(
             Log.w(TAG, "Gagal menyiarkan presence photo hash: ${e.message}")
             Result.success(Unit)
         }
+    }
+
+    suspend fun removeOwnAvatar(skipVCardSave: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
+        val connection = currentConnection ?: return@withContext Result.failure(IllegalStateException("Not connected"))
+        val myJid = connection.user?.asBareJid()?.toString()
+            ?: connectionManager.currentCredentials.jid
+
+        try {
+            val pubSubManager = PubSubManager.getInstanceFor(connection)
+            val metadataNode = pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
+            val emptyMeta = SimplePayload("<metadata xmlns='urn:xmpp:avatar:metadata'/>")
+            metadataNode.publish(PayloadItem("current", emptyMeta))
+            Log.i(TAG, "PEP avatar metadata dikosongkan")
+        } catch (e: Exception) {
+            Log.d(TAG, "Tidak bisa mengosongkan PEP avatar metadata (diabaikan): ${e.message}")
+        }
+
+        if (!skipVCardSave) {
+            try {
+                val vCardManager = VCardManager.getInstanceFor(connection)
+                val vCard = vCardManager.loadVCard()
+                if (vCard != null && vCard.avatar != null) {
+                    vCard.removeAvatar()
+                    vCardManager.saveVCard(vCard)
+                    Log.i(TAG, "Foto avatar dihapus dari vCard")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal menghapus foto dari vCard: ${e.message}")
+            }
+        }
+
+        if (myJid.isNotBlank()) {
+            clearAvatarForJid(myJid)
+            val bare = myJid.substringBefore("/")
+            if (bare.isNotBlank() && bare != myJid) {
+                clearAvatarForJid(bare)
+            }
+        }
+        connectionManager.setOwnAvatarPhotoHash(null)
+        connectionManager.broadcastPresenceWithPhotoHash("")
+        connectionManager.onOwnAvatarHashUpdated?.invoke(null)
+        _avatarUpdates.emit("own_avatar_updated")
+        Result.success(Unit)
     }
 
     /**
@@ -949,11 +1026,21 @@ class XmppAvatarManager(
         val confirmedMissing: Boolean = false
     )
 
-    private suspend fun extractAvatarFromVCard(vCard: VCard?): ByteArray? {
-        if (vCard == null) return null
+    private data class VCardAvatarExtract(
+        val bytes: ByteArray? = null,
+        val transientError: Boolean = false
+    )
+
+    private data class PepFetchResult(
+        val bytes: ByteArray? = null,
+        val transientError: Boolean = false
+    )
+
+    private suspend fun extractAvatarFromVCard(vCard: VCard?): VCardAvatarExtract {
+        if (vCard == null) return VCardAvatarExtract(transientError = true)
 
         val direct = vCard.avatar
-        if (direct != null && direct.isNotEmpty()) return direct
+        if (direct != null && direct.isNotEmpty()) return VCardAvatarExtract(bytes = direct)
 
         val xml = try {
             vCard.toXML(XmlEnvironment.EMPTY).toString()
@@ -971,7 +1058,8 @@ class XmppAvatarManager(
                 } catch (_: Exception) {
                     null
                 }
-                if (decoded != null && decoded.isNotEmpty()) return decoded
+                if (decoded != null && decoded.isNotEmpty()) return VCardAvatarExtract(bytes = decoded)
+                return VCardAvatarExtract(transientError = true)
             }
 
             val extval = vCard.getField("EXTVAL")?.trim()?.takeIf { it.isNotBlank() }
@@ -983,11 +1071,12 @@ class XmppAvatarManager(
                         downloadHttpAvatar(extval)
                     }
                 }
-                if (downloaded != null) return downloaded
+                if (downloaded != null) return VCardAvatarExtract(bytes = downloaded)
+                return VCardAvatarExtract(transientError = true)
             }
         }
 
-        return null
+        return VCardAvatarExtract()
     }
 
     private suspend fun fetchAvatarInternal(
@@ -1013,10 +1102,12 @@ class XmppAvatarManager(
             val myBareJidStr = connection.user?.asBareJid()?.toString()
             val isOwnJid = !isMuc && myBareJidStr != null && bareJidStr.equals(myBareJidStr, ignoreCase = true)
 
+            val perStageTimeoutMs = if (isOwnJid) 8_000L else 4_500L
+
             // 1. MUC room bare JID or MUC occupant JID -> query XEP-0054 vCard-temp directly
             if (isMuc) {
                 try {
-                    val resultVCard = withTimeoutOrNull(4_500L) {
+                    val resultVCard = withTimeoutOrNull(perStageTimeoutMs) {
                         val bareEntity = bareJid.asEntityBareJidIfPossible()
                         if (!hasResource && bareEntity != null) {
                             try {
@@ -1040,13 +1131,16 @@ class XmppAvatarManager(
                     if (resultVCard == null) {
                         sawTimeoutOrTransientError = true
                     } else {
-                        val bytes = extractAvatarFromVCard(resultVCard)
+                        val extracted = extractAvatarFromVCard(resultVCard)
+                        if (extracted.transientError) sawTimeoutOrTransientError = true
+                        val bytes = extracted.bytes
                         if (bytes != null && bytes.isNotEmpty()) {
                             val actualHash = sha1Hash(bytes)
                             if (advertisedHash == null || actualHash.equals(advertisedHash, ignoreCase = true)) {
                                 Log.i(TAG, "Mengambil avatar vCard XEP-0054 untuk MUC $targetJid (${bytes.size} bytes)")
                                 return@withContext AvatarFetchOutcome(bytes = bytes)
                             } else {
+                                sawTimeoutOrTransientError = true
                                 Log.w(TAG, "Hash avatar vCard MUC tidak cocok untuk $targetJid (diharapkan=$advertisedHash, aktual=$actualHash)")
                             }
                         }
@@ -1057,18 +1151,21 @@ class XmppAvatarManager(
                 } catch (e: TimeoutCancellationException) {
                     sawTimeoutOrTransientError = true
                 } catch (e: Exception) {
+                    if (!isDefinitiveNotFoundError(e)) sawTimeoutOrTransientError = true
                     Log.d(TAG, "Catatan ambil vCard MUC untuk $targetJid: ${e.message}")
                 }
 
                 // MUC occupants only use occupant vCard (not the room's PEP node)
                 if (hasResource) {
-                    return@withContext AvatarFetchOutcome(confirmedMissing = !sawTimeoutOrTransientError && advertisedHash == null)
+                    return@withContext AvatarFetchOutcome(
+                        confirmedMissing = computeConfirmedMissing(sawTimeoutOrTransientError, advertisedHash)
+                    )
                 }
             }
 
             // 2. Try XEP-0084 PEP / PubSub, verifying advertised SHA-1 hash so stale PEP never overrides newer vCard
             try {
-                val pepBytes = withTimeoutOrNull(4_500L) {
+                val pepResult = withTimeoutOrNull(perStageTimeoutMs) {
                     val pubSubManager = if (isOwnJid) {
                         PubSubManager.getInstanceFor(connection)
                     } else {
@@ -1080,6 +1177,9 @@ class XmppAvatarManager(
                         val payloadItem = item as? PayloadItem<*> ?: return@mapNotNull null
                         val infos = parsePepAvatarInfos(extractPayloadXml(payloadItem.payload), payloadItem.id)
                         if (infos.isEmpty()) null else PepMetaEntry(payloadItem.id, infos)
+                    }
+                    if (rawMetaItems.isNotEmpty() && parsedMetaItems.isEmpty()) {
+                        return@withTimeoutOrNull PepFetchResult(transientError = true)
                     }
                     val candidateEntries = selectOrderedPepItemCandidates(parsedMetaItems, advertisedHash)
 
@@ -1118,18 +1218,26 @@ class XmppAvatarManager(
                         }
                         if (resolvedBytes != null) break
                     }
-                    resolvedBytes
+                    PepFetchResult(
+                        bytes = resolvedBytes,
+                        transientError = resolvedBytes == null && candidateEntries.isNotEmpty()
+                    )
                 }
 
-                if (pepBytes != null && pepBytes.isNotEmpty()) {
-                    Log.i(TAG, "Berhasil mengambil avatar PEP XEP-0084 untuk $targetJid (${pepBytes.size} bytes)")
-                    return@withContext AvatarFetchOutcome(bytes = pepBytes)
+                when {
+                    pepResult == null -> sawTimeoutOrTransientError = true
+                    pepResult.bytes != null && pepResult.bytes.isNotEmpty() -> {
+                        Log.i(TAG, "Berhasil mengambil avatar PEP XEP-0084 untuk $targetJid (${pepResult.bytes.size} bytes)")
+                        return@withContext AvatarFetchOutcome(bytes = pepResult.bytes)
+                    }
+                    pepResult.transientError -> sawTimeoutOrTransientError = true
                 }
             } catch (e: SmackException) {
                 sawTimeoutOrTransientError = true
             } catch (e: TimeoutCancellationException) {
                 sawTimeoutOrTransientError = true
             } catch (e: Exception) {
+                if (!isDefinitiveNotFoundError(e)) sawTimeoutOrTransientError = true
                 Log.d(TAG, "Pengambilan avatar PEP dilewati untuk $targetJid: ${e.message}")
             }
 
@@ -1138,19 +1246,22 @@ class XmppAvatarManager(
                 val vCardManager = VCardManager.getInstanceFor(connection)
                 if (isOwnJid) {
                     try {
-                        val ownVCard = withTimeoutOrNull(4_500L) {
+                        val ownVCard = withTimeoutOrNull(perStageTimeoutMs) {
                             vCardManager.loadVCard()
                         }
                         if (ownVCard == null) {
                             sawTimeoutOrTransientError = true
                         } else {
-                            val bytes = extractAvatarFromVCard(ownVCard)
+                            val extracted = extractAvatarFromVCard(ownVCard)
+                            if (extracted.transientError) sawTimeoutOrTransientError = true
+                            val bytes = extracted.bytes
                             if (bytes != null && bytes.isNotEmpty()) {
                                 val actualHash = sha1Hash(bytes)
                                 if (advertisedHash == null || actualHash.equals(advertisedHash, ignoreCase = true)) {
                                     Log.i(TAG, "Mengambil avatar vCard XEP-0054 milik sendiri (${bytes.size} bytes)")
                                     return@withContext AvatarFetchOutcome(bytes = bytes)
                                 } else {
+                                    sawTimeoutOrTransientError = true
                                     Log.w(TAG, "Hash vCard sendiri tidak cocok (diharapkan=$advertisedHash, aktual=$actualHash)")
                                 }
                             }
@@ -1160,6 +1271,7 @@ class XmppAvatarManager(
                     } catch (e: TimeoutCancellationException) {
                         sawTimeoutOrTransientError = true
                     } catch (e: Exception) {
+                        if (!isDefinitiveNotFoundError(e)) sawTimeoutOrTransientError = true
                         Log.d(TAG, "Catatan fallback loadVCard() sendiri untuk $targetJid: ${e.message}")
                     }
                 }
@@ -1167,19 +1279,22 @@ class XmppAvatarManager(
                 try {
                     val bareJidObj = bareJid.asEntityBareJidIfPossible()
                     if (bareJidObj != null) {
-                        val vCard = withTimeoutOrNull(4_500L) {
+                        val vCard = withTimeoutOrNull(perStageTimeoutMs) {
                             vCardManager.loadVCard(bareJidObj)
                         }
                         if (vCard == null) {
                             sawTimeoutOrTransientError = true
                         } else {
-                            val bytes = extractAvatarFromVCard(vCard)
+                            val extracted = extractAvatarFromVCard(vCard)
+                            if (extracted.transientError) sawTimeoutOrTransientError = true
+                            val bytes = extracted.bytes
                             if (bytes != null && bytes.isNotEmpty()) {
                                 val actualHash = sha1Hash(bytes)
                                 if (advertisedHash == null || actualHash.equals(advertisedHash, ignoreCase = true)) {
                                     Log.i(TAG, "Mengambil avatar vCard XEP-0054 untuk $targetJid (${bytes.size} bytes)")
                                     return@withContext AvatarFetchOutcome(bytes = bytes)
                                 } else {
+                                    sawTimeoutOrTransientError = true
                                     Log.w(TAG, "Hash avatar vCard tidak cocok untuk $targetJid (diharapkan=$advertisedHash, aktual=$actualHash)")
                                 }
                             }
@@ -1190,11 +1305,14 @@ class XmppAvatarManager(
                 } catch (e: TimeoutCancellationException) {
                     sawTimeoutOrTransientError = true
                 } catch (e: Exception) {
+                    if (!isDefinitiveNotFoundError(e)) sawTimeoutOrTransientError = true
                     Log.d(TAG, "Gagal mengambil avatar vCard untuk $targetJid: ${e.message}")
                 }
             }
 
-            AvatarFetchOutcome(confirmedMissing = !sawTimeoutOrTransientError && advertisedHash == null)
+            AvatarFetchOutcome(
+                confirmedMissing = computeConfirmedMissing(sawTimeoutOrTransientError, advertisedHash)
+            )
         } catch (e: Exception) {
             Log.d(TAG, "Avatar tidak ditemukan untuk $targetJid: ${e.message}")
             AvatarFetchOutcome(confirmedMissing = false)
@@ -1332,5 +1450,25 @@ class XmppAvatarManager(
                 domain.contains(".chat.") ||
                 domain.contains(".rooms.")
         }
+
+        fun isDefinitiveNotFoundError(error: Throwable): Boolean {
+            if (error !is org.jivesoftware.smack.XMPPException.XMPPErrorException) return false
+            val condition = error.stanzaError?.condition ?: return false
+            return condition == org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found ||
+                condition == org.jivesoftware.smack.packet.StanzaError.Condition.feature_not_implemented
+        }
+
+        fun shouldClearAvatarOnEmptyMetadata(isOwnEvent: Boolean): Boolean = !isOwnEvent
+
+        fun shouldClearOwnAvatarAfterRefresh(
+            hasCachedAvatar: Boolean,
+            outcomeConfirmedMissing: Boolean,
+            isAuthenticated: Boolean
+        ): Boolean = isAuthenticated && outcomeConfirmedMissing && !hasCachedAvatar
+
+        fun computeConfirmedMissing(
+            sawTimeoutOrTransientError: Boolean,
+            advertisedHash: String?
+        ): Boolean = !sawTimeoutOrTransientError && advertisedHash.isNullOrBlank()
     }
 }

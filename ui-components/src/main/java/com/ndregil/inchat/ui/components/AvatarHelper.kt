@@ -86,8 +86,13 @@ fun rememberAvatarBytesByKey(avatarKey: String): ByteArray? {
                         } else {
                             provider.getCachedAvatarOnly(context, avatarKey)?.takeIf { it.isNotEmpty() }
                         }
-                        if (!fetched.contentEquals(avatarBytes)) {
-                            avatarBytes = fetched
+                        val isBroadcastRefresh = updated == "preloaded" ||
+                            updated == "connection_ready" ||
+                            updated == "own_avatar_updated"
+                        if (fetched != null || !isBroadcastRefresh) {
+                            if (!fetched.contentEquals(avatarBytes)) {
+                                avatarBytes = fetched
+                            }
                         }
                     }
                 }

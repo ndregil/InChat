@@ -13,6 +13,7 @@ import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.data.model.VersionQueryErrorReason
 import com.ndregil.inchat.data.model.VersionQueryException
 import com.ndregil.inchat.data.model.XmppAccount
+import com.ndregil.inchat.data.model.XmppVCardProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -194,6 +195,8 @@ class XmppConnectionManager(
     companion object {
         private const val TAG = "XmppConnectionManager"
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 30000
+        private const val DEFAULT_TCP_CONNECT_TIMEOUT_MS = 10_000
+        private const val DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS = 15_000
         private const val DEFAULT_POST_LOGIN_REPLY_TIMEOUT_MS = 15_000L
         private const val DEFAULT_PING_INTERVAL_SECONDS = 150
         private const val SMACK_RECONNECT_STALE_MS = 60_000L
@@ -201,6 +204,9 @@ class XmppConnectionManager(
         private const val VERSION_IQ_TIMEOUT_MS = 10_000L
         private const val DISCO_IQ_TIMEOUT_MS = 8_000L
         private const val DIRECT_TLS_SRV_TIMEOUT_MS = 5_000L
+
+        private fun elapsedMsSince(startNanos: Long): Long =
+            ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
 
         data class SrvCandidate(
             val targetHost: String,
@@ -275,6 +281,18 @@ class XmppConnectionManager(
             }
             val ordered = orderDirectTlsTargets(cleanDomain, candidates, defaultPort)
             Log.d(TAG, "Direct TLS candidates untuk $cleanDomain -> $ordered (SRV=${candidates.size})")
+            ordered
+        }
+
+        suspend fun resolveStartTlsCandidates(
+            cleanDomain: String,
+            defaultPort: Int = 5222,
+            timeoutMs: Long = DIRECT_TLS_SRV_TIMEOUT_MS
+        ): List<Pair<String, Int>> = withContext(Dispatchers.IO) {
+            val queryName = "_xmpp-client._tcp.$cleanDomain"
+            val candidates = HybridAndroidDnsResolver.resolveSrvCandidates(queryName, timeoutMs)
+            val ordered = orderDirectTlsTargets(cleanDomain, candidates, defaultPort)
+            Log.d(TAG, "STARTTLS candidates untuk $cleanDomain -> $ordered (SRV=${candidates.size})")
             ordered
         }
 
@@ -1112,7 +1130,7 @@ class XmppConnectionManager(
     private var lastUserPresence: UserPresence = UserPresence.ONLINE
 
     @Volatile
-    private var lastStatusMessage: String = "Active"
+    private var lastStatusMessage: String = ""
 
     @Volatile
     private var lastIncomingStanzaTimeMs: Long = System.currentTimeMillis()
@@ -1486,6 +1504,7 @@ class XmppConnectionManager(
         }
 
         val myGen = connectGeneration.get()
+        val loginFlowStartNanos = System.nanoTime()
         var localConnection: XMPPTCPConnection? = null
         var trackedSocket: java.net.Socket? = null
         try {
@@ -1531,14 +1550,44 @@ class XmppConnectionManager(
                 else -> ConnectionConfiguration.SecurityMode.disabled
             }
 
-            val directTlsCandidates: List<Pair<String, Int>> = if (isDirectTls) {
-                if (cleanHost.isBlank()) {
-                    resolveDirectTlsCandidates(cleanDomain, creds.port)
-                } else {
+            val dnsStageStartNanos = System.nanoTime()
+            val resolvedStartTlsSrv = !isDirectTls && cleanHost.isBlank() && !isIpLiteral(cleanDomain)
+            val rawCandidates: List<Pair<String, Int>> = when {
+                isDirectTls && cleanHost.isBlank() -> {
+                    val candidates = resolveDirectTlsCandidates(cleanDomain, creds.port)
+                    Log.i(TAG, "[$targetBareJid] [TIMING] DNS/SRV DirectTLS (${candidates.size} kandidat) selesai dalam ${elapsedMsSince(dnsStageStartNanos)}ms")
+                    candidates
+                }
+                resolvedStartTlsSrv -> {
+                    val candidates = resolveStartTlsCandidates(cleanDomain, creds.port)
+                    Log.i(TAG, "[$targetBareJid] [TIMING] DNS/SRV STARTTLS (${candidates.size} kandidat) selesai dalam ${elapsedMsSince(dnsStageStartNanos)}ms")
+                    candidates
+                }
+                else -> {
+                    Log.i(TAG, "[$targetBareJid] [TIMING] DNS/SRV dilewati (host=${cleanHost.ifBlank { cleanDomain }}:${creds.port}, directTls=$isDirectTls)")
                     listOf(cleanHost to creds.port)
                 }
+            }
+            val directTlsCandidates: List<Pair<String, Int>> = if (cleanHost.isBlank() && rawCandidates.isNotEmpty() && !isIpLiteral(cleanDomain)) {
+                val raceStartNanos = System.nanoTime()
+                val winner = HybridAndroidDnsResolver.raceReachableEndpoint(rawCandidates)
+                if (winner != null) {
+                    val (winnerCand, winnerIp) = winner
+                    HybridAndroidDnsResolver.recordPreferredAddress(winnerCand.first, winnerIp)
+                    Log.i(
+                        TAG,
+                        "[$targetBareJid] [TIMING] HappyEyeballs winner=${winnerCand.first}:${winnerCand.second} (${winnerIp.hostAddress}) selesai dalam ${elapsedMsSince(raceStartNanos)}ms"
+                    )
+                    buildList {
+                        add(winnerCand)
+                        rawCandidates.forEach { if (it != winnerCand) add(it) }
+                    }
+                } else {
+                    Log.w(TAG, "[$targetBareJid] [TIMING] HappyEyeballs tidak menemukan kandidat cepat setelah ${elapsedMsSince(raceStartNanos)}ms; lanjut urutan default.")
+                    rawCandidates
+                }
             } else {
-                listOf(cleanHost to creds.port)
+                rawCandidates
             }
 
             fun buildConfiguredConnection(targetHost: String, targetPort: Int): XMPPTCPConnection {
@@ -1562,7 +1611,7 @@ class XmppConnectionManager(
                     .setXmppDomain(domainJid)
                     .setPort(targetPort)
                     .setResource(Resourcepart.from(resource))
-                    .setConnectTimeout(DEFAULT_CONNECT_TIMEOUT_MS)
+                    .setConnectTimeout(DEFAULT_TCP_CONNECT_TIMEOUT_MS)
                     .setSocketFactory(socketFactory)
                     .setSecurityMode(securityMode)
                     .setSendPresence(false)
@@ -1575,10 +1624,12 @@ class XmppConnectionManager(
                     }
                 }
 
-                // Leave hostAddress unset so Smack resolves fresh DNS records (multi-IP / IPv4+IPv6 fallback)
-                // on initial connect and every future reconnection across network changes.
-                if (isDirectTls) {
-                    configBuilder.setHost(targetHost)
+                // Leave hostAddress unset so Smack resolves fresh DNS records via HybridAndroidDnsResolver
+                // (native OS A/AAAA + preferred Happy Eyeballs IP ordering) across network changes.
+                if (isDirectTls || resolvedStartTlsSrv) {
+                    if (targetHost.isNotBlank()) {
+                        configBuilder.setHost(targetHost)
+                    }
                 } else if (targetHost.isNotBlank() && (!targetHost.equals(cleanDomain, ignoreCase = true) || targetPort != 5222)) {
                     configBuilder.setHost(targetHost)
                 }
@@ -1746,22 +1797,27 @@ class XmppConnectionManager(
                 }
 
                 connectingConnection = attemptConn
+                val connectStageStartNanos = System.nanoTime()
                 try {
                     attemptConn.connect()
                     establishedConnection = attemptConn
-                    Log.i(TAG, "TCP connection established (${targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort).")
+                    Log.i(TAG, "[$targetBareJid] [TIMING] CONNECT (DNS/TCP/TLS/stream, host=${targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort, directTls=$isDirectTls) selesai dalam ${elapsedMsSince(connectStageStartNanos)}ms")
                     break
                 } catch (ce: Exception) {
                     lastConnectErr = ce
+                    Log.w(TAG, "[$targetBareJid] [TIMING] CONNECT gagal (host=${targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort, directTls=$isDirectTls) setelah ${elapsedMsSince(connectStageStartNanos)}ms: ${ce.message}")
                     val wasCancelled = ce is kotlinx.coroutines.CancellationException || myGen != connectGeneration.get()
-                    val canFailover = isDirectTls &&
+                    val canFailover = (isDirectTls || resolvedStartTlsSrv) &&
                         !wasCancelled &&
                         idx < directTlsCandidates.lastIndex &&
                         !isTlsCertificateException(ce) &&
                         findCauseInChain(ce, SmackException.SecurityRequiredByServerException::class.java) == null &&
                         findCauseInChain(ce, SmackException.SecurityRequiredByClientException::class.java) == null
+                    if (targetHost.isNotBlank()) {
+                        HybridAndroidDnsResolver.clearPreferredAddress(targetHost)
+                    }
                     if (canFailover) {
-                        Log.w(TAG, "Direct TLS SRV candidate $targetHost:$targetPort gagal (${ce.message}); mencoba kandidat berikutnya.")
+                        Log.w(TAG, "SRV candidate $targetHost:$targetPort gagal (${ce.message}); mencoba kandidat berikutnya.")
                         shutdownCancelledConnection(attemptConn)
                         connectingConnection = null
                         connectingSocket = null
@@ -1778,7 +1834,14 @@ class XmppConnectionManager(
             _connectionStatus.value = ConnectionStatus.AUTHENTICATING
             val resourcePart = Resourcepart.from(resource)
             if (creds.password.isNotBlank()) {
-                activeConn.login(username, creds.password, resourcePart)
+                val loginStageStartNanos = System.nanoTime()
+                try {
+                    activeConn.login(username, creds.password, resourcePart)
+                    Log.i(TAG, "[$targetBareJid] [TIMING] SASL+BIND selesai dalam ${elapsedMsSince(loginStageStartNanos)}ms")
+                } catch (le: Exception) {
+                    Log.w(TAG, "[$targetBareJid] [TIMING] SASL+BIND gagal setelah ${elapsedMsSince(loginStageStartNanos)}ms: ${le.message}")
+                    throw le
+                }
             } else {
                 throw SmackException.SmackSaslException("Password diperlukan untuk autentikasi.")
             }
@@ -1809,14 +1872,20 @@ class XmppConnectionManager(
             // Enable automatic reconnection only after login has succeeded
             ReconnectionManager.getInstanceFor(connection).enableAutomaticReconnection()
 
-            // Enable Message Carbons (XEP-0280)
-            try {
-                val carbonManager = org.jivesoftware.smackx.carbons.CarbonManager.getInstanceFor(connection)
-                if (carbonManager.isSupportedByServer) {
-                    carbonManager.enableCarbons()
+            // Enable Message Carbons (XEP-0280) asynchronously so slow disco/IQ replies never block CONNECTED
+            pingFallbackScope.launch {
+                if (tcpConnection !== connection || !connection.isAuthenticated) return@launch
+                val carbonsStartNanos = System.nanoTime()
+                try {
+                    val carbonManager = org.jivesoftware.smackx.carbons.CarbonManager.getInstanceFor(connection)
+                    val carbonsSupported = carbonManager.isSupportedByServer
+                    if (carbonsSupported && tcpConnection === connection && connection.isAuthenticated) {
+                        carbonManager.enableCarbons()
+                    }
+                    Log.i(TAG, "[$targetBareJid] [TIMING] CARBONS (async, supported=$carbonsSupported) selesai dalam ${elapsedMsSince(carbonsStartNanos)}ms")
+                } catch (e: Exception) {
+                    Log.w(TAG, "[$targetBareJid] [TIMING] CARBONS (async) gagal setelah ${elapsedMsSince(carbonsStartNanos)}ms: ${e.message}")
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "[$targetBareJid] CarbonManager setup warning: ${e.message}")
             }
 
             // Enable XMPP Ping (XEP-0199) to keep-alive
@@ -1939,13 +2008,15 @@ class XmppConnectionManager(
             deliveryReceiptManager.autoReceiptMode = org.jivesoftware.smackx.receipts.DeliveryReceiptManager.AutoReceiptMode.always
             deliveryReceiptManager.autoAddDeliveryReceiptRequests()
 
+            Log.i(TAG, "[$targetBareJid] [TIMING] TOTAL connect+login selesai dalam ${elapsedMsSince(loginFlowStartNanos)}ms")
             _connectionStatus.value = ConnectionStatus.CONNECTED
             clearLastError()
             Result.success(connection)
         } catch (e: Exception) {
+            val totalElapsedMs = elapsedMsSince(loginFlowStartNanos)
             val wasCancelled = e is kotlinx.coroutines.CancellationException || myGen != connectGeneration.get()
             if (wasCancelled) {
-                Log.i(TAG, "[$targetBareJid] Connect/Login cancelled (${e.message})")
+                Log.i(TAG, "[$targetBareJid] Connect/Login cancelled after ${totalElapsedMs}ms (${e.message})")
                 shutdownCancelledConnection(localConnection)
                 safeDisconnectInternal()
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
@@ -1953,9 +2024,9 @@ class XmppConnectionManager(
             }
             val isTransient = isTransientSocketDisconnect(e)
             if (isTransient) {
-                Log.w(TAG, "[$targetBareJid] Connect/Login interrupted (network/transient): ${extractDeepestMessage(e)}")
+                Log.w(TAG, "[$targetBareJid] Connect/Login interrupted (network/transient) after ${totalElapsedMs}ms: ${extractDeepestMessage(e)}")
             } else {
-                Log.e(TAG, "[$targetBareJid] Connect/Login failed: ${e.message}", e)
+                Log.e(TAG, "[$targetBareJid] Connect/Login failed after ${totalElapsedMs}ms: ${e.message}", e)
             }
             _connectionStatus.value = ConnectionStatus.ERROR
             val classified = classifyConnectionError(e, cleanDomain)
@@ -2036,7 +2107,9 @@ class XmppConnectionManager(
         }
 
         builder.ofType(Presence.Type.available)
-            .setStatus(statusMessage ?: "Active")
+        if (!statusMessage.isNullOrBlank()) {
+            builder.setStatus(statusMessage)
+        }
         if (mode != null) {
             builder.setMode(mode)
         }
@@ -2119,6 +2192,26 @@ class XmppConnectionManager(
                 userPresence = userPresence,
                 statusMessage = statusMessage ?: lastStatusMessage,
                 avatarHash = ownAvatarPhotoHash
+            )
+            conn.sendStanza(presence)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun broadcastPresenceWithPhotoHash(explicitAvatarHash: String?): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = tcpConnection
+        if (conn == null || !conn.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Unauthenticated"))
+        }
+        try {
+            val activePresence = if (lastUserPresence == UserPresence.OFFLINE) UserPresence.ONLINE else lastUserPresence
+            val presence = buildUnifiedPresence(
+                connection = conn,
+                userPresence = activePresence,
+                statusMessage = lastStatusMessage,
+                avatarHash = explicitAvatarHash
             )
             conn.sendStanza(presence)
             Result.success(Unit)
@@ -2235,7 +2328,7 @@ class XmppConnectionManager(
         ) {
             configureKeepAlive(sslSocket)
             try {
-                sslSocket.soTimeout = DEFAULT_CONNECT_TIMEOUT_MS
+                sslSocket.soTimeout = DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS
             } catch (e: Exception) {
                 Log.w(TAG, "Gagal mengatur soTimeout handshake Direct TLS: ${e.message}")
             }
@@ -2271,8 +2364,10 @@ class XmppConnectionManager(
                 Log.w(TAG, "Unable to set SSLParameters on SSLSocket: ${e.message}")
             }
 
+            val tlsStartNanos = System.nanoTime()
             try {
                 sslSocket.startHandshake()
+                Log.i(TAG, "[$xmppDomain] [TIMING] TLS handshake (DirectTLS, proto=${sslSocket.session?.protocol ?: "?"}) selesai dalam ${elapsedMsSince(tlsStartNanos)}ms")
                 val verified = javax.net.ssl.HttpsURLConnection
                     .getDefaultHostnameVerifier()
                     .verify(xmppDomain, sslSocket.session)
@@ -2285,6 +2380,7 @@ class XmppConnectionManager(
                     sslSocket.soTimeout = requestedSoTimeout
                 }
             } catch (e: Exception) {
+                Log.w(TAG, "[$xmppDomain] [TIMING] TLS handshake (DirectTLS) gagal setelah ${elapsedMsSince(tlsStartNanos)}ms: ${e.message}")
                 try {
                     sslSocket.close()
                 } catch (ce: Exception) {
@@ -2305,7 +2401,9 @@ class XmppConnectionManager(
                 if (localAddress != null) {
                     raw.bind(localAddress)
                 }
-                raw.connect(hostAddress, DEFAULT_CONNECT_TIMEOUT_MS)
+                val tcpStartNanos = System.nanoTime()
+                raw.connect(hostAddress, DEFAULT_TCP_CONNECT_TIMEOUT_MS)
+                Log.i(TAG, "[$xmppDomain] [TIMING] TCP connect (DirectTLS $hostAddress) selesai dalam ${elapsedMsSince(tcpStartNanos)}ms")
                 val sslSocket = delegateSslFactory.createSocket(
                     raw,
                     xmppDomain,
@@ -2386,13 +2484,13 @@ class XmppConnectionManager(
                 }
 
                 override fun connect(endpoint: java.net.SocketAddress?) {
-                    connect(endpoint, DEFAULT_CONNECT_TIMEOUT_MS)
+                    connect(endpoint, DEFAULT_TCP_CONNECT_TIMEOUT_MS)
                 }
 
                 override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
                     val inetEndpoint = endpoint as? java.net.InetSocketAddress
                         ?: throw IllegalArgumentException("Unsupported SocketAddress: $endpoint")
-                    val effectiveTimeout = if (timeout > 0) timeout else DEFAULT_CONNECT_TIMEOUT_MS
+                    val effectiveTimeout = if (timeout > 0) timeout else DEFAULT_TCP_CONNECT_TIMEOUT_MS
                     val raw = java.net.Socket()
                     synchronized(stateLock) {
                         if (isClosedFlag) {
@@ -2403,7 +2501,9 @@ class XmppConnectionManager(
                     var sslSocket: javax.net.ssl.SSLSocket? = null
                     try {
                         applyPreConnectOptions(raw)
+                        val tcpStartNanos = System.nanoTime()
                         raw.connect(inetEndpoint, effectiveTimeout)
+                        Log.i(TAG, "[$xmppDomain] [TIMING] TCP connect (DirectTLS $inetEndpoint) selesai dalam ${elapsedMsSince(tcpStartNanos)}ms")
                         synchronized(stateLock) {
                             if (isClosedFlag) {
                                 throw java.net.SocketException("Socket is closed")
@@ -3602,6 +3702,152 @@ class XmppConnectionManager(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load vCard for $targetJid: ${e.message}")
             null
+        }
+    }
+
+    private fun isVCardItemNotFound(error: Throwable): Boolean {
+        if (error is XMPPException.XMPPErrorException) {
+            val cond = error.stanzaError?.condition
+            return cond == StanzaError.Condition.item_not_found ||
+                cond == StanzaError.Condition.feature_not_implemented
+        }
+        val msg = error.message.orEmpty().lowercase(Locale.ROOT)
+        return msg.contains("item-not-found") || msg.contains("item_not_found")
+    }
+
+    private fun detectVCardImageMimeType(bytes: ByteArray): String {
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) return "image/png"
+        if (bytes.size >= 3 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte()
+        ) return "image/gif"
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) return "image/webp"
+        return "image/jpeg"
+    }
+
+    suspend fun loadOwnVCardProfile(): Result<XmppVCardProfile> = withContext(Dispatchers.IO) {
+        val conn = tcpConnection
+        if (conn == null || !conn.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Account is not connected"))
+        }
+        val ownBare = conn.user?.asBareJid()?.toString()?.lowercase(Locale.ROOT)
+            ?: currentCredentials.jid.substringBefore("/").trim().lowercase(Locale.ROOT)
+        try {
+            val vCardManager = org.jivesoftware.smackx.vcardtemp.VCardManager.getInstanceFor(conn)
+            val vCard = try {
+                vCardManager.loadVCard()
+            } catch (e: Exception) {
+                if (isVCardItemNotFound(e)) {
+                    return@withContext Result.success(XmppVCardProfile(jid = ownBare))
+                }
+                throw e
+            }
+            if (vCard == null) {
+                return@withContext Result.success(XmppVCardProfile(jid = ownBare))
+            }
+            Result.success(
+                XmppVCardProfile(
+                    jid = ownBare,
+                    fullName = vCard.getField("FN").orEmpty(),
+                    firstName = vCard.firstName.orEmpty(),
+                    middleName = vCard.middleName.orEmpty(),
+                    lastName = vCard.lastName.orEmpty(),
+                    nickname = vCard.nickName.orEmpty(),
+                    organization = vCard.organization.orEmpty(),
+                    organizationUnit = vCard.organizationUnit.orEmpty(),
+                    title = vCard.getField("TITLE").orEmpty(),
+                    role = vCard.getField("ROLE").orEmpty(),
+                    emailHome = vCard.emailHome.orEmpty(),
+                    emailWork = vCard.emailWork.orEmpty(),
+                    phoneHome = vCard.getPhoneHome("VOICE")?.takeIf { it.isNotBlank() }
+                        ?: vCard.getPhoneHome("CELL").orEmpty(),
+                    phoneWork = vCard.getPhoneWork("VOICE")?.takeIf { it.isNotBlank() }
+                        ?: vCard.getPhoneWork("CELL").orEmpty(),
+                    website = vCard.getField("URL").orEmpty(),
+                    bio = vCard.getField("DESC").orEmpty(),
+                    city = vCard.getAddressFieldHome("LOCALITY").orEmpty(),
+                    country = vCard.getAddressFieldHome("CTRY").orEmpty(),
+                    birthday = vCard.getField("BDAY").orEmpty(),
+                    avatarBytes = vCard.avatar?.takeIf { it.isNotEmpty() }
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load own vCard profile for $ownBare: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveOwnVCardProfile(
+        profile: XmppVCardProfile,
+        avatarBytesOverride: ByteArray? = null,
+        removeAvatar: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = tcpConnection
+        if (conn == null || !conn.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Account is not connected"))
+        }
+        try {
+            val vCardManager = org.jivesoftware.smackx.vcardtemp.VCardManager.getInstanceFor(conn)
+            val vCard = try {
+                vCardManager.loadVCard() ?: org.jivesoftware.smackx.vcardtemp.packet.VCard()
+            } catch (e: Exception) {
+                if (isVCardItemNotFound(e)) {
+                    org.jivesoftware.smackx.vcardtemp.packet.VCard()
+                } else {
+                    Log.w(TAG, "Existing vCard load failed before save, creating fresh vCard: ${e.message}")
+                    org.jivesoftware.smackx.vcardtemp.packet.VCard()
+                }
+            }
+
+            fun String.trimmedOrNull(): String? = trim().takeIf { it.isNotEmpty() }
+
+            vCard.setField("FN", profile.fullName.trimmedOrNull())
+            vCard.firstName = profile.firstName.trimmedOrNull()
+            vCard.middleName = profile.middleName.trimmedOrNull()
+            vCard.lastName = profile.lastName.trimmedOrNull()
+            vCard.nickName = profile.nickname.trimmedOrNull()
+            vCard.organization = profile.organization.trimmedOrNull()
+            vCard.organizationUnit = profile.organizationUnit.trimmedOrNull()
+            vCard.setField("TITLE", profile.title.trimmedOrNull())
+            vCard.setField("ROLE", profile.role.trimmedOrNull())
+            vCard.emailHome = profile.emailHome.trimmedOrNull()
+            vCard.emailWork = profile.emailWork.trimmedOrNull()
+            vCard.setPhoneHome("VOICE", profile.phoneHome.trimmedOrNull())
+            vCard.setPhoneWork("VOICE", profile.phoneWork.trimmedOrNull())
+            vCard.setField("URL", profile.website.trimmedOrNull())
+            vCard.setField("DESC", profile.bio.trimmedOrNull())
+            vCard.setAddressFieldHome("LOCALITY", profile.city.trimmedOrNull())
+            vCard.setAddressFieldHome("CTRY", profile.country.trimmedOrNull())
+            vCard.setField("BDAY", profile.birthday.trimmedOrNull())
+
+            when {
+                removeAvatar -> vCard.removeAvatar()
+                avatarBytesOverride != null && avatarBytesOverride.isNotEmpty() -> {
+                    vCard.setAvatar(avatarBytesOverride, detectVCardImageMimeType(avatarBytesOverride))
+                }
+            }
+
+            vCardManager.saveVCard(vCard)
+            Log.i(TAG, "Successfully saved own vCard profile")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save own vCard profile: ${e.message}", e)
+            Result.failure(e)
         }
     }
 

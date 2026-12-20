@@ -168,11 +168,7 @@ fun RosterContactsScreen(
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
     val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
-    val accountPresences by viewModel.accountPresences.collectAsStateWithLifecycle()
-    val accountStatusMessages by viewModel.accountStatusMessages.collectAsStateWithLifecycle()
     val avatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
-    val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
-    val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
     val stories by viewModel.stories.collectAsStateWithLifecycle()
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val storyPublishError by viewModel.storyPublishError.collectAsStateWithLifecycle()
@@ -552,48 +548,11 @@ fun RosterContactsScreen(
                             .padding(paddingValues)
                             .padding(horizontal = 10.dp)
                     ) {
-                        var selectedAvatarTargetAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
-                        val avatarPickerLauncher = rememberLauncherForActivityResult(
-                            contract = ActivityResultContracts.GetContent()
-                        ) { uri: Uri? ->
-                            uri?.let { viewModel.updateAvatar(it, selectedAvatarTargetAccountJid) }
-                        }
-
-                        // User Presence Status & Broadcast Card
-                        UserPresenceControlCard(
-                            currentPresence = myPresence,
-                            statusMessage = myStatusMessage,
-                            currentAccount = currentAccount,
-                            myAvatar = myAvatar,
-                            onUpdateAvatarClick = {
-                                selectedAvatarTargetAccountJid = currentAccount.jid.ifBlank { null }
-                                avatarPickerLauncher.launch("image/*")
-                            },
-                            onPresenceChange = { newPresence, newStatusMsg ->
-                                viewModel.updateMyPresence(newPresence, newStatusMsg)
-                            },
-                            savedAccounts = savedAccounts,
-                            accountPresences = accountPresences,
-                            accountStatusMessages = accountStatusMessages,
-                            accountConnectionStatuses = accountConnectionStatuses,
-                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
-                            onUpdateAvatarForAccount = { targetJid ->
-                                selectedAvatarTargetAccountJid = targetJid
-                                avatarPickerLauncher.launch("image/*")
-                            },
-                            onPresenceChangeForAccount = { newPresence, newStatusMsg, targetJid ->
-                                viewModel.updateMyPresence(newPresence, newStatusMsg, targetJid)
-                            },
-                            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
                         // Granular Presence Filter Chips
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 8.dp),
+                                .padding(top = 4.dp, bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item {
