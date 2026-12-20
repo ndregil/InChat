@@ -1159,6 +1159,8 @@ object JapaneseStrings : AppStrings {
     override val removeAccountConfirmDesc = "アカウント %1\$s とそのローカルチャット履歴、連絡先、設定がこのデバイスから削除されます。"
     override val noSavedPasswordHint = "パスワード未保存 — 接続時に手動入力してください"
     override val manageAccountsLabel = "アカウント管理"
+    override val accountsButtonLabel = "アカウント"
+    override val editCredentialsAction = "アカウント / サーバーを編集"
     override val accountCountFormat = "%1\$d 件のアカウント"
     override val addNewAccountTitle = "新しいアカウントを追加"
     override val addNewAccountDesc = "既存のアカウントを削除せずに別の XMPP アカウントにログインまたは登録します。"

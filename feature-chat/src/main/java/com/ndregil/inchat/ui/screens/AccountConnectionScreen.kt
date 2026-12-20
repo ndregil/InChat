@@ -8,7 +8,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +42,7 @@ import com.ndregil.inchat.ui.util.appDrawableId
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.ui.RegistrationState
+import com.ndregil.inchat.ui.components.AccountDropdownSelector
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OnlineGreen
@@ -453,80 +453,39 @@ fun AccountConnectionScreen(
                 }
 
                 if (savedAccounts.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                    ) {
-                        Text(
-                            text = strings.savedAccountsHeader,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            savedAccounts.forEach { acc ->
-                                val isSelected = acc.jid.equals(jidInput, ignoreCase = true)
-                                val chipKey = acc.jid.trim().substringBefore("/").lowercase()
-                                val chipStatus = accountConnectionStatuses[chipKey]
-                                    ?: if (acc.jid.equals(currentAccount.jid, ignoreCase = true)) focusedStatus else ConnectionStatus.DISCONNECTED
-                                val dotColor = when {
-                                    !acc.isActive -> MaterialTheme.colorScheme.outline
-                                    chipStatus == ConnectionStatus.CONNECTED -> OnlineGreen
-                                    chipStatus == ConnectionStatus.CONNECTING || chipStatus == ConnectionStatus.AUTHENTICATING -> AwayAmber
-                                    chipStatus == ConnectionStatus.ERROR -> DndRed
-                                    else -> MaterialTheme.colorScheme.outline
-                                }
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        jidInput = acc.jid
-                                        passwordInput = ""
-                                        nicknameInput = acc.nickname
-                                        hostInput = acc.host
-                                        portInput = acc.port.toString()
-                                        statusMsgInput = acc.statusMessage
-                                        useTls = acc.useTls
-                                        showLoginAdvancedOptions = acc.host.isNotBlank() || acc.port != 5222 || !acc.useTls
-                                        loginValidationError = null
-                                    },
-                                    label = {
-                                        Text(
-                                            text = acc.nickname.ifBlank { acc.username.ifBlank { acc.jid } },
-                                            fontSize = 12.sp,
-                                            maxLines = 1
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dotColor)
-                                            )
-                                            if (isSelected) {
-                                                Icon(
-                                                    Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                )
-                            }
+                    val effectiveStatuses = remember(savedAccounts, accountConnectionStatuses, currentAccount.jid, focusedStatus) {
+                        val map = accountConnectionStatuses.toMutableMap()
+                        val curKey = currentAccount.jid.trim().substringBefore("/").lowercase()
+                        if (curKey.isNotBlank() && !map.containsKey(curKey)) {
+                            map[curKey] = focusedStatus
                         }
+                        map
                     }
+                    AccountDropdownSelector(
+                        label = strings.savedAccountsHeader,
+                        accounts = savedAccounts,
+                        selectedAccountJid = jidInput,
+                        onSelectAccountJid = { selectedJid ->
+                            val acc = savedAccounts.firstOrNull {
+                                it.jid.trim().substringBefore("/").equals(selectedJid, ignoreCase = true)
+                            } ?: return@AccountDropdownSelector
+                            jidInput = acc.jid
+                            passwordInput = ""
+                            nicknameInput = acc.nickname
+                            hostInput = acc.host
+                            portInput = acc.port.toString()
+                            statusMsgInput = acc.statusMessage
+                            useTls = acc.useTls
+                            showLoginAdvancedOptions = acc.host.isNotBlank() || acc.port != 5222 || !acc.useTls
+                            loginValidationError = null
+                        },
+                        accountConnectionStatuses = effectiveStatuses,
+                        showSingleAccount = true,
+                        placeholder = strings.selectAccountLabel,
+                        showDisplayName = true,
+                        testTagPrefix = "edit_account_dropdown",
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
                 }
 
                 val compactFieldStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp)

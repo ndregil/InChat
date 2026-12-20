@@ -77,6 +77,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
 import com.ndregil.inchat.ui.model.GoogleAdminState
 import com.ndregil.inchat.ui.model.JelajahAdminEntry
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -1167,6 +1168,7 @@ fun AccountSubSettings(
         }
     }
     var accountToRemove by remember { mutableStateOf<XmppAccount?>(null) }
+    val accountMenuScope = rememberCoroutineScope()
     var backupPassphrase by remember { mutableStateOf("") }
     var backupValidationError by remember { mutableStateOf<String?>(null) }
 
@@ -1375,6 +1377,13 @@ fun AccountSubSettings(
                                         modifier = Modifier.testTag("settings_switch_account_${acc.jid}")
                                     )
                                     var showAccountMenu by remember(acc.jid) { mutableStateOf(false) }
+                                    val runAfterAccountMenuDismiss: (() -> Unit) -> Unit = { action ->
+                                        showAccountMenu = false
+                                        accountMenuScope.launch {
+                                            delay(90L)
+                                            action()
+                                        }
+                                    }
                                     Box {
                                         IconButton(
                                             onClick = { showAccountMenu = true },
@@ -1400,8 +1409,7 @@ fun AccountSubSettings(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showAccountMenu = false
-                                                    onCreateStory(acc.jid)
+                                                    runAfterAccountMenuDismiss { onCreateStory(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("settings_create_story_${acc.jid}")
                                             )
@@ -1415,8 +1423,7 @@ fun AccountSubSettings(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showAccountMenu = false
-                                                    onSetStatus(acc.jid)
+                                                    runAfterAccountMenuDismiss { onSetStatus(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("settings_set_status_${acc.jid}")
                                             )
@@ -1430,8 +1437,7 @@ fun AccountSubSettings(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showAccountMenu = false
-                                                    onEditProfile(acc.jid)
+                                                    runAfterAccountMenuDismiss { onEditProfile(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("settings_edit_profile_${acc.jid}")
                                             )
@@ -1445,8 +1451,7 @@ fun AccountSubSettings(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showAccountMenu = false
-                                                    onEditAccount(acc.jid)
+                                                    runAfterAccountMenuDismiss { onEditAccount(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("settings_edit_account_${acc.jid}")
                                             )
@@ -1461,8 +1466,7 @@ fun AccountSubSettings(
                                                         )
                                                     },
                                                     onClick = {
-                                                        showAccountMenu = false
-                                                        onReconnectAccount(acc.jid)
+                                                        runAfterAccountMenuDismiss { onReconnectAccount(acc.jid) }
                                                     },
                                                     modifier = Modifier.testTag("settings_reconnect_account_${acc.jid}")
                                                 )
@@ -1483,8 +1487,7 @@ fun AccountSubSettings(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showAccountMenu = false
-                                                    accountToRemove = acc
+                                                    runAfterAccountMenuDismiss { accountToRemove = acc }
                                                 },
                                                 modifier = Modifier.testTag("settings_remove_account_${acc.jid}")
                                             )

@@ -1190,6 +1190,7 @@ object IndonesianStrings : AppStrings {
     override val removeAccountConfirmDesc = "Akun %1\$s beserta riwayat chat, kontak, dan pengaturan lokalnya akan dihapus dari perangkat ini."
     override val noSavedPasswordHint = "Sandi tidak tersimpan — masukkan manual saat masuk"
     override val manageAccountsLabel = "Kelola Akun"
+    override val accountsButtonLabel = "Akun"
     override val accountCountFormat = "%1\$d akun tersimpan"
     override val addNewAccountTitle = "Tambah Akun Baru"
     override val addNewAccountDesc = "Masuk atau daftar akun XMPP lain tanpa menghapus akun yang sudah ada."

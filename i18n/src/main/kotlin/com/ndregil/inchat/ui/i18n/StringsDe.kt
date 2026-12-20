@@ -1159,6 +1159,8 @@ object GermanStrings : AppStrings {
     override val removeAccountConfirmDesc = "Das Konto %1\$s sowie dessen lokaler Chatverlauf, Kontakte und Einstellungen werden von diesem Gerät gelöscht."
     override val noSavedPasswordHint = "Passwort nicht gespeichert — zum Verbinden manuell eingeben"
     override val manageAccountsLabel = "Konten verwalten"
+    override val accountsButtonLabel = "Konten"
+    override val editCredentialsAction = "Konto / Server bearbeiten"
     override val accountCountFormat = "%1\$d gespeicherte Konten"
     override val addNewAccountTitle = "Neues Konto hinzufügen"
     override val addNewAccountDesc = "Melden Sie sich mit einem weiteren XMPP-Konto an oder registrieren Sie es, ohne bestehende zu entfernen."

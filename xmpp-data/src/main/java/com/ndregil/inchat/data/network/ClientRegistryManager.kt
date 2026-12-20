@@ -67,6 +67,7 @@ object ClientRegistryManager {
                 type: String,
                 softwareName: String
             ): ClientPlatform = this@ClientRegistryManager.inferPlatformFromIdentity(category, type, softwareName)
+            override fun inferPlatformFromResource(jid: String): ClientPlatform = this@ClientRegistryManager.inferPlatformFromResource(jid)
             override fun isKnownNodeOrName(node: String): Boolean = this@ClientRegistryManager.isKnownNodeOrName(node)
         }
     }
@@ -1306,6 +1307,19 @@ object ClientRegistryManager {
         }
     }
 
+    fun inferPlatformFromResource(jid: String): ClientPlatform {
+        if (jid.isBlank() || isMucJid(jid)) return ClientPlatform.UNKNOWN
+        val resource = if (jid.contains("/")) jid.substringAfterLast("/").trim().lowercase() else ""
+        if (resource.isBlank()) return ClientPlatform.UNKNOWN
+        return when {
+            hasIosToken(resource) -> ClientPlatform.IOS
+            Regex("(?<![a-z0-9])(android|phone|mobile|handheld|tablet)(?![a-z0-9])").containsMatchIn(resource) -> ClientPlatform.ANDROID
+            Regex("(?<![a-z0-9])(desktop|pc|computer|laptop|workstation|linux|ubuntu|debian|fedora|arch|windows|win32|win64|macos|macbook|mac|darwin|console|x11|wayland)(?![a-z0-9])").containsMatchIn(resource) -> ClientPlatform.DESKTOP
+            Regex("(?<![a-z0-9])(web|browser)(?![a-z0-9])").containsMatchIn(resource) -> ClientPlatform.WEB
+            else -> determinePlatformOrUnknown(resource)
+        }
+    }
+
     private fun determineDefaultOs(clientName: String): String {
         val clean = clientName.lowercase()
         return when {
@@ -1756,36 +1770,12 @@ object ClientRegistryManager {
             resolveByName(cleanVersionName)?.let { return it }
         }
 
-        // (4) JID resource matching (for 1-on-1 or MUC occupant resource)
-        if (resource.isNotBlank()) {
+        // (4) Exact 1-on-1 JID resource matching ONLY (MUC resource is a user nickname, never client software)
+        if (!mucJid && resource.isNotBlank()) {
             resolveByName(resource)?.let { return it }
             val lowerRes = resource.lowercase()
-            when {
-                lowerRes.contains("cheogram") -> {
-                    findDefByName("Cheogram") ?: staticRegistry.find { it.clientName.equals("Cheogram", ignoreCase = true) }?.let { return it }
-                }
-                lowerRes.contains("android") || lowerRes.contains("phone") || lowerRes.contains("mobile") -> {
-                    return ClientDefinition(
-                        patterns = listOf("android"),
-                        clientName = "Android",
-                        canonicalNodeUri = "http://android",
-                        platform = ClientPlatform.ANDROID,
-                        iconResId = R.drawable.ic_client_inchat,
-                        defaultVersion = "1.0",
-                        defaultOs = "Android"
-                    )
-                }
-                lowerRes.contains("desktop") || lowerRes.contains("pc") || lowerRes.contains("computer") || lowerRes.contains("linux") || lowerRes.contains("windows") || lowerRes.contains("mac") -> {
-                    return ClientDefinition(
-                        patterns = listOf("desktop"),
-                        clientName = "Desktop",
-                        canonicalNodeUri = "http://desktop",
-                        platform = ClientPlatform.DESKTOP,
-                        iconResId = R.drawable.ic_client_gajim,
-                        defaultVersion = "1.0",
-                        defaultOs = "Desktop"
-                    )
-                }
+            if (lowerRes.contains("cheogram")) {
+                findDefByName("Cheogram") ?: staticRegistry.find { it.clientName.equals("Cheogram", ignoreCase = true) }?.let { return it }
             }
         }
 
@@ -1856,8 +1846,10 @@ object ClientRegistryManager {
         val effectiveName = sanitizeClientField(definition?.clientName ?: identityName, 512)
         val effectivePlatform = definition?.platform
             ?: inferPlatformFromIdentity(identityCategory, identityType, identityName)
+                .takeIf { it != ClientPlatform.UNKNOWN }
+            ?: inferPlatformFromResource(jid)
         val effectiveIcon = definition?.iconResId
-            ?: if (effectiveName.isNotBlank()) resolveExactIconRes(effectiveName) else null
+            ?: if (definition == null && effectiveName.isNotBlank()) resolveExactIconRes(effectiveName) else null
 
         val cleanNode = effectiveRawNode.substringBefore("#").trim()
         val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http") || resolveByName(cleanNode) != null
@@ -2133,15 +2125,17 @@ object ClientRegistryManager {
                         val capDef = verifiedNodeDef ?: versionDef
                         val capName = capDef?.clientName
                             ?: discoCaps?.clientName?.takeIf { it.isNotBlank() }
-                            ?: rawSoftwareName.ifBlank { "Unknown" }
+                            ?: rawSoftwareName
                         val resolvedPlatform = capDef?.platform
                             ?: discoCaps?.platform?.takeIf { it != ClientPlatform.UNKNOWN }
                             ?: inferPlatformFromIdentity(softwareName = rawSoftwareName, os = rawOs)
+                                .takeIf { it != ClientPlatform.UNKNOWN }
+                            ?: inferPlatformFromResource(candidate)
                         val resolvedIcon = capDef?.iconResId
-                            ?: resolveExactIconRes(capName)
+                            ?: if (capName.isNotBlank()) resolveExactIconRes(capName) else null
                             ?: discoCaps?.iconResId
                         val finalCaps = ClientCaps(
-                            clientName = capName,
+                            clientName = if (resolvedIcon != null) capName else rawSoftwareName.ifBlank { capName },
                             softwareName = rawSoftwareName,
                             version = rawVersion,
                             os = rawOs,
@@ -2161,9 +2155,31 @@ object ClientRegistryManager {
                         }
                     }
                 }
-                versionResolved ?: discoCaps?.also { partial ->
-                    candidates.forEach { putCachedCaps(it, partial) }
-                }
+                val resourceFallbackPlatform = candidates.firstNotNullOfOrNull { candidateJid ->
+                    inferPlatformFromResource(candidateJid).takeIf { it != ClientPlatform.UNKNOWN }
+                } ?: ClientPlatform.UNKNOWN
+                versionResolved ?: discoCaps?.let { partial ->
+                    val enriched = if (partial.platform == ClientPlatform.UNKNOWN && resourceFallbackPlatform != ClientPlatform.UNKNOWN) {
+                        partial.copy(platform = resourceFallbackPlatform)
+                    } else {
+                        partial
+                    }
+                    candidates.forEach { putCachedCaps(it, enriched) }
+                    enriched
+                } ?: if (resourceFallbackPlatform != ClientPlatform.UNKNOWN) {
+                    val resourceOnlyCaps = ClientCaps(
+                        clientName = "",
+                        platform = resourceFallbackPlatform,
+                        nodeUri = cleanNode,
+                        hash = hash.ifBlank { "sha-1" },
+                        ver = cleanVer.ifBlank { PLACEHOLDER_VER },
+                        iconResId = null,
+                        rawNode = cleanNode,
+                        source = ClientCapsSource.PRESENCE
+                    )
+                    candidates.forEach { putCachedCaps(it, resourceOnlyCaps) }
+                    resourceOnlyCaps
+                } else null
             }
 
             if (resolved == null || !hasUsableIconOrPlatform(resolved)) {

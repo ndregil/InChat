@@ -9,8 +9,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
@@ -55,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +83,50 @@ import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
+
+@Composable
+fun DrawerBrandHeader(modifier: Modifier = Modifier) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+            modifier = Modifier.size(40.dp)
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = XmppDataR.drawable.ic_client_inchat),
+                    contentDescription = strings.appLogoDesc,
+                    modifier = Modifier.size(28.dp),
+                    contentScale = ContentScale.Fit
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Text(
+            text = strings.appName,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
 
 @Composable
 fun DrawerAccountHeader(
@@ -105,7 +152,9 @@ fun DrawerAccountHeader(
     onCreateStory: (String) -> Unit = {},
     onSetStatus: (String) -> Unit = {},
     onEditProfile: (String) -> Unit = {},
-    getAccountAvatar: (String) -> ByteArray? = { null }
+    onEditAccount: (String) -> Unit = {},
+    getAccountAvatar: (String) -> ByteArray? = { null },
+    showLogo: Boolean = true
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
@@ -121,62 +170,16 @@ fun DrawerAccountHeader(
         }
     }
 
-    val myStories = remember(stories, currentAccount.jid) {
-        stories.filter { it.isMine || it.senderJid.equals(currentAccount.jid, ignoreCase = true) }
-    }
-    val hasMyStories = remember(myStories) { myStories.isNotEmpty() }
-
-    val presenceColor = when (myPresence) {
-        UserPresence.ONLINE -> OnlineGreen
-        UserPresence.CHAT -> Color(0xFF0D9488)
-        UserPresence.AWAY -> AwayAmber
-        UserPresence.XA -> Color(0xFFD97706)
-        UserPresence.DND -> DndRed
-        UserPresence.OFFLINE -> OfflineGray
-    }
-
     val isConnected = focusedStatus == ConnectionStatus.CONNECTED
 
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var accountToRemove by remember { mutableStateOf<XmppAccount?>(null) }
+    val drawerMenuScope = rememberCoroutineScope()
 
     Column(modifier = modifier.fillMaxWidth()) {
         // A. Baris Logo
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                modifier = Modifier.size(40.dp)
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = XmppDataR.drawable.ic_client_inchat),
-                        contentDescription = strings.appLogoDesc,
-                        modifier = Modifier.size(28.dp),
-                        contentScale = ContentScale.Fit
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Text(
-                text = strings.appName,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        if (showLogo) {
+            DrawerBrandHeader()
         }
 
         // B. Kartu Akun
@@ -196,124 +199,34 @@ fun DrawerAccountHeader(
                     .fillMaxWidth()
                     .padding(10.dp)
             ) {
-                // Baris 1 - Identitas
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                TextButton(
+                    onClick = { showAccountSwitcher = !showAccountSwitcher },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("drawer_switch_account_btn")
                 ) {
-                    val decodedBitmap = remember(myAvatar) {
-                        if (myAvatar != null && myAvatar.isNotEmpty()) {
-                            try {
-                                BitmapFactory.decodeByteArray(myAvatar, 0, myAvatar.size)
-                            } catch (_: Exception) {
-                                null
-                            }
-                        } else null
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .then(
-                                if (onUpdateAvatar != null) {
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .clickable { onUpdateAvatar() }
-                                } else Modifier
-                            ),
-                        contentAlignment = Alignment.BottomEnd
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (hasMyStories) {
-                                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .padding(if (hasMyStories) 2.dp else 0.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (decodedBitmap != null) {
-                                Image(
-                                    bitmap = decodedBitmap.asImageBitmap(),
-                                    contentDescription = strings.profilePhotoDesc,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                val initialsSource = currentAccount.nickname.ifBlank {
-                                    currentAccount.username.ifBlank {
-                                        currentAccount.jid.substringBefore("@")
-                                    }
-                                }
-                                Text(
-                                    text = initialsSource.take(2).uppercase(Locale.getDefault()),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(if (isConnected) presenceColor else OfflineGray)
-                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { showAccountSwitcher = !showAccountSwitcher }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = currentAccount.nickname.ifBlank { currentAccount.username },
+                            text = strings.accountsButtonLabel,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1
                         )
-                        Text(
-                            text = currentAccount.jid.ifBlank { strings.noActiveAccount },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (savedAccounts.size > 1) {
-                            Text(
-                                text = String.format(strings.accountsOnlineSummaryFormat, onlineAccountsCount, savedAccounts.size),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (onlineAccountsCount > 0) OnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = { showAccountSwitcher = !showAccountSwitcher },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("drawer_switch_account_btn")
-                    ) {
                         Icon(
                             imageVector = if (showAccountSwitcher) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                             contentDescription = strings.manageAccountsLabel,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -484,6 +397,16 @@ fun DrawerAccountHeader(
                                     )
 
                                     var showDrawerAccMenu by remember(acc.jid) { mutableStateOf(false) }
+                                    val runAfterMenuDismiss: (Boolean, () -> Unit) -> Unit = { collapseSwitcher, action ->
+                                        showDrawerAccMenu = false
+                                        drawerMenuScope.launch {
+                                            delay(90L)
+                                            if (collapseSwitcher) {
+                                                showAccountSwitcher = false
+                                            }
+                                            action()
+                                        }
+                                    }
                                     Box {
                                         IconButton(
                                             onClick = { showDrawerAccMenu = true },
@@ -510,9 +433,7 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showDrawerAccMenu = false
-                                                    showAccountSwitcher = false
-                                                    onCreateStory(acc.jid)
+                                                    runAfterMenuDismiss(true) { onCreateStory(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("drawer_create_story_${acc.jid}")
                                             )
@@ -526,9 +447,7 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showDrawerAccMenu = false
-                                                    showAccountSwitcher = false
-                                                    onSetStatus(acc.jid)
+                                                    runAfterMenuDismiss(true) { onSetStatus(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("drawer_set_status_${acc.jid}")
                                             )
@@ -542,11 +461,23 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showDrawerAccMenu = false
-                                                    showAccountSwitcher = false
-                                                    onEditProfile(acc.jid)
+                                                    runAfterMenuDismiss(true) { onEditProfile(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("drawer_edit_profile_${acc.jid}")
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(strings.editCredentialsAction) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Edit,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                },
+                                                onClick = {
+                                                    runAfterMenuDismiss(true) { onEditAccount(acc.jid) }
+                                                },
+                                                modifier = Modifier.testTag("drawer_edit_account_${acc.jid}")
                                             )
                                             if (acc.isActive && (accStatus == ConnectionStatus.ERROR || accStatus == ConnectionStatus.DISCONNECTED)) {
                                                 DropdownMenuItem(
@@ -559,8 +490,7 @@ fun DrawerAccountHeader(
                                                         )
                                                     },
                                                     onClick = {
-                                                        showDrawerAccMenu = false
-                                                        onReconnectAccount(acc.jid)
+                                                        runAfterMenuDismiss(false) { onReconnectAccount(acc.jid) }
                                                     },
                                                     modifier = Modifier.testTag("drawer_reconnect_account_${acc.jid}")
                                                 )
@@ -581,8 +511,7 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showDrawerAccMenu = false
-                                                    accountToRemove = acc
+                                                    runAfterMenuDismiss(false) { accountToRemove = acc }
                                                 },
                                                 modifier = Modifier.testTag("drawer_remove_account_${acc.jid}")
                                             )
