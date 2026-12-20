@@ -379,6 +379,7 @@ class XmppRepository(
     private var lastUserActivityMs: Long = System.currentTimeMillis()
     private val autoStatusApplied = ConcurrentHashMap<String, UserPresence>()
     private val autoStatusRestorePresence = ConcurrentHashMap<String, UserPresence>()
+    private val autoStatusRestoreMessage = ConcurrentHashMap<String, String>()
 
     private val _blockedJidsByAccount = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val blockedJidsByAccount: StateFlow<Map<String, Set<String>>> = _blockedJidsByAccount.asStateFlow()
@@ -10182,9 +10183,11 @@ class XmppRepository(
         if (cleanTarget.isNotBlank()) {
             autoStatusApplied.remove(cleanTarget)
             autoStatusRestorePresence.remove(cleanTarget)
+            autoStatusRestoreMessage.remove(cleanTarget)
         } else {
             autoStatusApplied.clear()
             autoStatusRestorePresence.clear()
+            autoStatusRestoreMessage.clear()
         }
         refreshAggregateConnectionStates()
     }
@@ -10258,15 +10261,33 @@ class XmppRepository(
     private suspend fun restoreAutoStatusForJid(cleanJid: String) {
         val applied = autoStatusApplied.remove(cleanJid) ?: return
         val restoreTo = autoStatusRestorePresence.remove(cleanJid) ?: UserPresence.ONLINE
+        val restoreMsg = autoStatusRestoreMessage.remove(cleanJid)
         val session = sessions[cleanJid] ?: return
         if (session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED) return
         if (session.userPresence.value != applied) return
-        applyLiveAutoPresence(session, restoreTo)
+        applyLiveAutoPresence(session, restoreTo, restoreMsg ?: session.userStatusMessage.value)
     }
 
-    private suspend fun applyLiveAutoPresence(session: XmppAccountSession, presence: UserPresence) {
-        val statusMsg = session.userStatusMessage.value
+    private fun formatAutoStatusMessage(presence: UserPresence, sinceMs: Long): String {
+        val label = when (presence) {
+            UserPresence.AWAY -> "Away"
+            UserPresence.XA -> "XA"
+            UserPresence.DND -> "DND"
+            else -> presence.name
+        }
+        val timeStr = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(sinceMs))
+        return "Autostatus $label since: $timeStr"
+    }
+
+    private suspend fun applyLiveAutoPresence(
+        session: XmppAccountSession,
+        presence: UserPresence,
+        statusMessageOverride: String? = null
+    ) {
+        val statusMsg = statusMessageOverride ?: session.userStatusMessage.value
         session.userPresence.value = presence
+        session.userStatusMessage.value = statusMsg
         try {
             session.smackConnectionManager.updatePresence(presence, statusMsg)
         } catch (_: Exception) {
@@ -10278,6 +10299,7 @@ class XmppRepository(
         val focusedJid = focusedSessionOrNull()?.accountJid
         if (focusedJid != null && normalizeBareJid(session.accountJid).equals(focusedJid, ignoreCase = true)) {
             _userPresence.value = presence
+            _userStatusMessage.value = statusMsg
         }
         refreshAggregateConnectionStates()
     }
@@ -10288,7 +10310,8 @@ class XmppRepository(
                 kotlinx.coroutines.delay(15_000L)
                 val configs = _autoStatusConfigs.value
                 if (configs.isEmpty()) continue
-                val idleMinutes = (System.currentTimeMillis() - lastUserActivityMs).coerceAtLeast(0L) / 60_000L
+                val activitySnapshotMs = lastUserActivityMs
+                val idleMinutes = (System.currentTimeMillis() - activitySnapshotMs).coerceAtLeast(0L) / 60_000L
                 for ((cleanJid, config) in configs) {
                     if (!config.enabled) continue
                     val session = sessions[cleanJid] ?: continue
@@ -10307,9 +10330,14 @@ class XmppRepository(
                     if (target != null && target != current) {
                         if (alreadyApplied == null) {
                             autoStatusRestorePresence[cleanJid] = current
+                            autoStatusRestoreMessage[cleanJid] = session.userStatusMessage.value
                         }
                         autoStatusApplied[cleanJid] = target
-                        applyLiveAutoPresence(session, target)
+                        applyLiveAutoPresence(
+                            session,
+                            target,
+                            formatAutoStatusMessage(target, activitySnapshotMs)
+                        )
                     }
                 }
             }

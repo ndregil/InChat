@@ -269,4 +269,5 @@
     <string name="confirm_block_message">You will no longer receive messages or calls from %1$s.</string>
     <string name="blocked_status_label">Blocked</string>
     <string name="blocked_contacts_subtitle">Manage blocked contacts list</string>
+    <string name="drawer_accounts_button">Accounts</string>
 </resources>

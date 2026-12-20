@@ -1095,7 +1095,8 @@ fun RosterContactListItem(
 
                         ClientCapsBadge(
                             clientCaps = contact.clientCaps,
-                            onClick = onCapsClick
+                            onClick = onCapsClick,
+                            showFallbackForUnknown = contact.presence != UserPresence.OFFLINE
                         )
                     }
 
@@ -1277,7 +1278,8 @@ fun RosterContactListItem(
                                     ClientCapsIcon(
                                         platform = contact.clientCaps.platform,
                                         clientCaps = contact.clientCaps,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(18.dp),
+                                        showFallbackForUnknown = true
                                     )
                                 },
                                 onClick = {

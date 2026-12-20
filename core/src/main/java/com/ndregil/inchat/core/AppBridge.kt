@@ -89,6 +89,7 @@ interface ClientRegistryProvider {
         type: String = "",
         softwareName: String = ""
     ): ClientPlatform
+    fun inferPlatformFromResource(jid: String): ClientPlatform = ClientPlatform.UNKNOWN
     fun isKnownNodeOrName(node: String): Boolean = false
 }
 

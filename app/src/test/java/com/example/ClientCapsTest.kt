@@ -1232,4 +1232,28 @@ class ClientCapsTest {
         assertEquals(ClientPlatform.ANDROID, cheogramAndroidNode.platform)
         assertEquals(com.ndregil.inchat.xmppdata.R.drawable.ic_client_cheogram, cheogramAndroidNode.iconResId)
     }
+
+    @Test
+    fun testUnregisteredGenericResourcesDoNotFakeClientIcons() {
+        val mgr = com.ndregil.inchat.data.network.ClientRegistryManager
+
+        val desktopGeneric = ClientCaps.resolveFor(name = "", jid = "user@xmpp.today/desktop", node = "")
+        assertEquals(null, desktopGeneric.iconResId)
+        assertEquals("", desktopGeneric.clientName)
+        assertEquals(ClientPlatform.DESKTOP, mgr.inferPlatformFromResource("user@xmpp.today/desktop"))
+
+        val androidGeneric = ClientCaps.resolveFor(name = "", jid = "user@xmpp.today/android", node = "")
+        assertEquals(null, androidGeneric.iconResId)
+        assertEquals("", androidGeneric.clientName)
+        assertEquals(ClientPlatform.ANDROID, mgr.inferPlatformFromResource("user@xmpp.today/android"))
+
+        val iosGeneric = ClientCaps.resolveFor(name = "", jid = "user@xmpp.today/iPhone", node = "")
+        assertEquals(null, iosGeneric.iconResId)
+        assertEquals("", iosGeneric.clientName)
+        assertEquals(ClientPlatform.IOS, mgr.inferPlatformFromResource("user@xmpp.today/iPhone"))
+
+        // MUC nickname must never be treated as a device resource
+        assertEquals(ClientPlatform.UNKNOWN, mgr.inferPlatformFromResource("room@conference.xmpp.today/desktop"))
+        assertEquals(ClientPlatform.UNKNOWN, mgr.inferPlatformFromResource("room@conference.xmpp.today/android"))
+    }
 }

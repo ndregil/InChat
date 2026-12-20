@@ -674,14 +674,13 @@ fun OccupantItemRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // Client Caps Badge (Clickable to view XEP-0115 info)
-                if (occupant.clientCaps.isIdentified() || occupant.clientCaps.clientName.isNotBlank() || occupant.clientCaps.platform != com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN) {
-                    ClientCapsBadge(
-                        clientCaps = occupant.clientCaps,
-                        onClick = onViewCaps,
-                        showLabel = true
-                    )
-                }
+                // Client Caps Badge (Clickable to view XEP-0115 info; falls back to Computer/Mobile icon if unregistered/rejected)
+                ClientCapsBadge(
+                    clientCaps = occupant.clientCaps,
+                    onClick = onViewCaps,
+                    showLabel = true,
+                    showFallbackForUnknown = true
+                )
 
                 val displayStatus = remember(occupant.statusText, occupant.nickname, occupant.presence, strings) {
                     val raw = occupant.statusText.ifBlank {

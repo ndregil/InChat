@@ -1198,6 +1198,7 @@ interface AppStrings {
     val removeAccountConfirmDesc: String get() = "Account %1\$s and its local chat history, contacts, and settings will be removed from this device."
     val noSavedPasswordHint: String get() = "Password not saved — enter manually to connect"
     val manageAccountsLabel: String get() = "Manage Accounts"
+    val accountsButtonLabel: String get() = "Accounts"
     val accountCountFormat: String get() = "%1\$d saved accounts"
     val addNewAccountTitle: String get() = "Add New Account"
     val addNewAccountDesc: String get() = "Sign in or register another XMPP account without removing existing ones."

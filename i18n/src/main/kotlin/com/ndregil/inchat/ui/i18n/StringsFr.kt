@@ -1159,6 +1159,8 @@ object FrenchStrings : AppStrings {
     override val removeAccountConfirmDesc = "Le compte %1\$s ainsi que son historique de discussion, ses contacts et ses paramètres locaux seront supprimés de cet appareil."
     override val noSavedPasswordHint = "Mot de passe non enregistré — saisir manuellement pour se connecter"
     override val manageAccountsLabel = "Gérer les comptes"
+    override val accountsButtonLabel = "Comptes"
+    override val editCredentialsAction = "Modifier le compte / serveur"
     override val accountCountFormat = "%1\$d comptes enregistrés"
     override val addNewAccountTitle = "Ajouter un nouveau compte"
     override val addNewAccountDesc = "Connectez ou créez un autre compte XMPP sans supprimer les comptes existants."

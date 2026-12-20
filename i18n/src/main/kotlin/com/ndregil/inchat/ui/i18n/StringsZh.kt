@@ -1159,6 +1159,8 @@ object ChineseStrings : AppStrings {
     override val removeAccountConfirmDesc = "账号 %1\$s 及其本地聊天记录、联系人和设置将从此设备删除。"
     override val noSavedPasswordHint = "未保存密码 — 连接时需手动输入"
     override val manageAccountsLabel = "管理账号"
+    override val accountsButtonLabel = "账号"
+    override val editCredentialsAction = "编辑账号 / 服务器"
     override val accountCountFormat = "已保存 %1\$d 个账号"
     override val addNewAccountTitle = "添加新账号"
     override val addNewAccountDesc = "在不移除现有账号的情况下登录或注册另一个 XMPP 账号。"

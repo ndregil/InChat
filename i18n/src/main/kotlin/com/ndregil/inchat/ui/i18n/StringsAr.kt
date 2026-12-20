@@ -1159,6 +1159,8 @@ object ArabicStrings : AppStrings {
     override val removeAccountConfirmDesc = "سيتم حذف الحساب %1\$s وسجل الدردشة وجهات الاتصال والإعدادات المحلية الخاصة به من هذا الجهاز."
     override val noSavedPasswordHint = "كلمة المرور غير محفوظة — أدخلها يدوياً للاتصال"
     override val manageAccountsLabel = "إدارة الحسابات"
+    override val accountsButtonLabel = "الحسابات"
+    override val editCredentialsAction = "تعديل الحساب / الخادم"
     override val accountCountFormat = "%1\$d حسابات محفوظة"
     override val addNewAccountTitle = "إضافة حساب جديد"
     override val addNewAccountDesc = "سجّل الدخول أو أنشئ حساب XMPP آخر دون إزالة الحسابات الحالية."

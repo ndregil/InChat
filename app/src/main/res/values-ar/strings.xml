@@ -130,4 +130,5 @@
     <string name="confirm_block_message">لن تتلقى بعد الآن رسائل أو مكالمات من %1$s.</string>
     <string name="blocked_status_label">مححظور</string>
     <string name="blocked_contacts_subtitle">إدارة قائمة جهات الاتصال المححظورة</string>
+    <string name="drawer_accounts_button">الحسابات</string>
 </resources>

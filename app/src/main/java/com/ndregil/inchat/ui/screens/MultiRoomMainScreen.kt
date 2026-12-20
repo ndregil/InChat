@@ -763,74 +763,7 @@ fun MultiRoomMainScreen(
                     val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
                     val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
                     val stories by viewModel.stories.collectAsStateWithLifecycle()
-                    DrawerAccountHeader(
-                        currentAccount = currentAccount,
-                        connectionStatus = focusedConnectionStatus,
-                        myAvatar = myAvatar,
-                        onUpdateAvatar = {
-                            profileAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        myPresence = myPresence,
-                        myStatusMessage = myStatusMessage,
-                        stories = stories,
-                        onPresenceChange = {
-                            viewModel.updateMyPresence(
-                                it,
-                                myStatusMessage,
-                                accountJid = currentAccount.jid.ifBlank { null }
-                            )
-                        },
-                        onOpenStories = {
-                            rosterSubTabRequest = 0
-                            rosterSubTabToken++
-                            activeNavIndex = 2
-                            showAccountSettingsDirectly = false
-                            showBookmarksScreen = false
-                            showCustomThemeScreen = false
-                            viewModel.refreshRoster()
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        onAddStory = {
-                            viewModel.openTextStoryComposer(currentAccount.jid.ifBlank { null })
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        savedAccounts = savedAccounts,
-                        onSwitchAccount = { jid ->
-                            viewModel.switchToSavedAccount(jid)
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        onAddAccount = {
-                            viewModel.resetRegistrationState()
-                            showAddAccountDialog = true
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        onRemoveAccount = { jid ->
-                            viewModel.removeSavedAccount(jid)
-                        },
-                        accountConnectionStatuses = accountConnectionStatuses,
-                        accountConnectionErrors = accountConnectionErrors,
-                        onSetAccountEnabled = { jid, enabled ->
-                            viewModel.setAccountEnabled(jid, enabled)
-                        },
-                        onReconnectAccount = { jid ->
-                            viewModel.reconnectAccount(jid)
-                        },
-                        onCreateStory = { jid ->
-                            createStoryAccountJid = jid
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        onSetStatus = { jid ->
-                            setStatusAccountJid = jid
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        onEditProfile = { jid ->
-                            editVCardAccountJid = jid
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        getAccountAvatar = { jid ->
-                            viewModel.getAccountAvatar(jid)
-                        }
-                    )
+                    DrawerBrandHeader()
                     HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
 
                     NavigationDrawerItem(
@@ -1013,6 +946,87 @@ fun MultiRoomMainScreen(
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
                             .testTag("nav_tab_settings")
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    DrawerAccountHeader(
+                        currentAccount = currentAccount,
+                        connectionStatus = focusedConnectionStatus,
+                        myAvatar = myAvatar,
+                        onUpdateAvatar = {
+                            profileAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        myPresence = myPresence,
+                        myStatusMessage = myStatusMessage,
+                        stories = stories,
+                        onPresenceChange = {
+                            viewModel.updateMyPresence(
+                                it,
+                                myStatusMessage,
+                                accountJid = currentAccount.jid.ifBlank { null }
+                            )
+                        },
+                        onOpenStories = {
+                            rosterSubTabRequest = 0
+                            rosterSubTabToken++
+                            activeNavIndex = 2
+                            showAccountSettingsDirectly = false
+                            showBookmarksScreen = false
+                            showCustomThemeScreen = false
+                            viewModel.refreshRoster()
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onAddStory = {
+                            viewModel.openTextStoryComposer(currentAccount.jid.ifBlank { null })
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        savedAccounts = savedAccounts,
+                        onSwitchAccount = { jid ->
+                            viewModel.switchToSavedAccount(jid)
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onAddAccount = {
+                            viewModel.resetRegistrationState()
+                            showAddAccountDialog = true
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onRemoveAccount = { jid ->
+                            viewModel.removeSavedAccount(jid)
+                        },
+                        accountConnectionStatuses = accountConnectionStatuses,
+                        accountConnectionErrors = accountConnectionErrors,
+                        onSetAccountEnabled = { jid, enabled ->
+                            viewModel.setAccountEnabled(jid, enabled)
+                        },
+                        onReconnectAccount = { jid ->
+                            viewModel.reconnectAccount(jid)
+                        },
+                        onCreateStory = { jid ->
+                            createStoryAccountJid = jid
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onSetStatus = { jid ->
+                            setStatusAccountJid = jid
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onEditProfile = { jid ->
+                            editVCardAccountJid = jid
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onEditAccount = { jid ->
+                            viewModel.focusAccount(jid)
+                            activeNavIndex = 4
+                            showBookmarksScreen = false
+                            showCustomThemeScreen = false
+                            initialAccountTabSet = 1
+                            showAccountSettingsDirectly = true
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        getAccountAvatar = { jid ->
+                            viewModel.getAccountAvatar(jid)
+                        },
+                        showLogo = false
                     )
                 }
             }
@@ -3391,6 +3405,9 @@ fun MultiRoomMainScreen(
                             onReconnectAccount = { jid -> viewModel.reconnectAccount(jid) },
                             onEditAccount = { jid ->
                                 viewModel.focusAccount(jid)
+                                activeNavIndex = 4
+                                showBookmarksScreen = false
+                                showCustomThemeScreen = false
                                 initialAccountTabSet = 1
                                 showAccountSettingsDirectly = true
                             },
@@ -5103,15 +5120,14 @@ fun RoomOccupantsCapsBar(
                                 maxLines = 1
                             )
 
-                            // Client icon only if identified
-                            if (occupant.clientCaps.isIdentified() || occupant.clientCaps.clientName.isNotBlank() || occupant.clientCaps.platform != com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN) {
-                                ClientCapsIcon(
-                                    platform = occupant.clientCaps.platform,
-                                    clientCaps = occupant.clientCaps,
-                                    modifier = Modifier.size(13.dp),
-                                    tint = platformColor
-                                )
-                            }
+                            // Client icon (registered client logo or Computer/Mobile/Devices fallback)
+                            ClientCapsIcon(
+                                platform = occupant.clientCaps.platform,
+                                clientCaps = occupant.clientCaps,
+                                modifier = Modifier.size(13.dp),
+                                tint = platformColor,
+                                showFallbackForUnknown = true
+                            )
                         }
                     }
                 }

@@ -102,7 +102,8 @@ fun ClientCapsIcon(
     clientCaps: ClientCaps? = null,
     modifier: Modifier = Modifier,
     tint: Color? = null,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    showFallbackForUnknown: Boolean = false
 ) {
     val iconRes = clientCaps?.iconResId
     val effectivePlatform = if (platform != ClientPlatform.UNKNOWN) platform else (clientCaps?.platform ?: ClientPlatform.UNKNOWN)
@@ -127,7 +128,7 @@ fun ClientCapsIcon(
             contentDescription = contentDescription ?: clientCaps?.clientName?.takeIf { it.isNotBlank() } ?: "Client Caps Icon",
             modifier = modifier
         )
-    } else if (effectivePlatform != ClientPlatform.UNKNOWN || (clientCaps != null && clientCaps.clientName.isNotBlank())) {
+    } else if (effectivePlatform != ClientPlatform.UNKNOWN || (clientCaps != null && clientCaps.clientName.isNotBlank()) || showFallbackForUnknown) {
         val icon = getClientPlatformIcon(effectivePlatform)
         val color = tint ?: getClientPlatformColor(effectivePlatform)
         Icon(
@@ -142,18 +143,28 @@ fun ClientCapsIcon(
 }
 
 /**
- * Clickable Badge/Chip showing the client icon and name, tapping it opens client caps details.
+ * Clickable Badge/Chip showing the client icon (registered logo or Computer/Mobile/Devices fallback)
+ * and the client/software name when detected (from registry, disco#info, or XEP-0092).
  */
 @Composable
 fun ClientCapsBadge(
     clientCaps: ClientCaps,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    showLabel: Boolean = true
+    showLabel: Boolean = true,
+    showFallbackForUnknown: Boolean = false
 ) {
-    // If no identification info, don't show the badge at all
-    if (clientCaps.clientName.isBlank() && clientCaps.platform == ClientPlatform.UNKNOWN && clientCaps.iconResId == null) {
+    // If no identification info and fallback is not requested, don't show the badge at all
+    if (!showFallbackForUnknown && clientCaps.clientName.isBlank() && clientCaps.platform == ClientPlatform.UNKNOWN && clientCaps.iconResId == null) {
         return
+    }
+
+    val displayClientName = remember(clientCaps.clientName) {
+        clientCaps.clientName.trim().takeIf { name ->
+            name.isNotBlank() &&
+                !name.equals("Unknown", ignoreCase = true) &&
+                !name.equals("Tidak diketahui", ignoreCase = true)
+        }
     }
 
     val platformColor = getClientPlatformColor(clientCaps.platform)
@@ -168,7 +179,7 @@ fun ClientCapsBadge(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .then(clickableModifier)
-            .testTag("client_caps_badge_${clientCaps.clientName}")
+            .testTag("client_caps_badge_${displayClientName ?: clientCaps.platform.name.lowercase()}")
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -179,12 +190,13 @@ fun ClientCapsBadge(
                 platform = clientCaps.platform,
                 clientCaps = clientCaps,
                 modifier = Modifier.size(15.dp),
-                tint = platformColor
+                tint = platformColor,
+                showFallbackForUnknown = showFallbackForUnknown
             )
 
-            if (showLabel && clientCaps.clientName.isNotBlank()) {
+            if (showLabel && displayClientName != null) {
                 Text(
-                    text = clientCaps.clientName,
+                    text = displayClientName,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = platformColor,
@@ -299,7 +311,8 @@ fun ClientCapsDialog(
                             platform = effectiveCaps.platform,
                             clientCaps = effectiveCaps,
                             modifier = Modifier.size(24.dp),
-                            tint = platformColor
+                            tint = platformColor,
+                            showFallbackForUnknown = true
                         )
                     }
 
@@ -408,7 +421,16 @@ fun ClientCapsDialog(
                 // Live Version or Verified Disco/Registry Fallback Card
                 liveVersionResult?.let { ver ->
                     val showAsValidVersion = ver.source == ClientCapsSource.VERSION
-                    val softwareNameText = if (showAsValidVersion) ver.softwareName.ifBlank { strings.unknownLabel } else strings.unknownLabel
+                    val detectedFallbackName = ver.clientName.trim().takeIf { name ->
+                        name.isNotBlank() &&
+                            !name.equals("Unknown", ignoreCase = true) &&
+                            !name.equals("Tidak diketahui", ignoreCase = true)
+                    }
+                    val softwareNameText = if (showAsValidVersion) {
+                        ver.softwareName.ifBlank { detectedFallbackName.orEmpty() }.ifBlank { strings.unknownLabel }
+                    } else {
+                        detectedFallbackName ?: strings.unknownLabel
+                    }
                     val versionValueText = if (showAsValidVersion) {
                         ver.version.ifBlank { strings.unknownLabel }
                     } else {

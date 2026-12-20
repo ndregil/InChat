@@ -130,4 +130,5 @@
     <string name="confirm_block_message">你将不再收到来自 %1$s 的消息或通话。</string>
     <string name="blocked_status_label">已屏蔽</string>
     <string name="blocked_contacts_subtitle">管理已屏蔽联系人列表</string>
+    <string name="drawer_accounts_button">账号</string>
 </resources>

@@ -1159,6 +1159,8 @@ object RussianStrings : AppStrings {
     override val removeAccountConfirmDesc = "Аккаунт %1\$s и его локальная история чатов, контакты и настройки будут удалены с этого устройства."
     override val noSavedPasswordHint = "Пароль не сохранён — введите вручную для входа"
     override val manageAccountsLabel = "Управление аккаунтами"
+    override val accountsButtonLabel = "Аккаунты"
+    override val editCredentialsAction = "Изменить аккаунт / сервер"
     override val accountCountFormat = "Сохранённых аккаунтов: %1\$d"
     override val addNewAccountTitle = "Добавить новый аккаунт"
     override val addNewAccountDesc = "Войдите или зарегистрируйте ещё один XMPP-аккаунт без удаления текущих."
