@@ -104,6 +104,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         repository.accountConnectionErrorTypes
     val accountPresences: StateFlow<Map<String, UserPresence>> = repository.accountPresences
     val accountStatusMessages: StateFlow<Map<String, String>> = repository.accountStatusMessages
+    val autoStatusConfigs: StateFlow<Map<String, com.ndregil.inchat.data.model.AutoStatusConfig>> =
+        repository.autoStatusConfigs
     val blockedJidsByAccount: StateFlow<Map<String, Set<String>>> = repository.blockedJidsByAccount
 
     private fun normalizeAccountKey(jid: String?): String =
@@ -2525,7 +2527,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                             host = cleanHost,
                             port = port,
                             useTls = useTls,
-                            statusMessage = "Aktif di InChat"
+                            statusMessage = ""
                         )
                         connectAndRedirectIfAuthenticated(newAccount, password)
                     } else {
@@ -2587,7 +2589,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                             host = challenge.host,
                             port = challenge.port,
                             useTls = challenge.useTls,
-                            statusMessage = "Aktif di InChat"
+                            statusMessage = ""
                         )
                         connectAndRedirectIfAuthenticated(newAccount, challenge.password)
                     } else {
@@ -2727,6 +2729,36 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             }
             avatarUpdateStatus.value = statusMsg
             isAvatarUpdating.value = false
+        }
+    }
+
+    suspend fun loadOwnVCardProfile(accountJid: String): Result<com.ndregil.inchat.data.model.XmppVCardProfile> =
+        withContext(Dispatchers.IO) {
+            repository.loadOwnVCardProfile(accountJid)
+        }
+
+    suspend fun saveOwnVCardProfile(
+        accountJid: String,
+        profile: com.ndregil.inchat.data.model.XmppVCardProfile,
+        newAvatarUri: android.net.Uri? = null,
+        removeAvatar: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val avatarBytes = if (newAvatarUri != null) {
+                processAvatarUri(getApplication<Application>(), newAvatarUri)
+                    ?: return@withContext Result.failure(IllegalStateException("Failed to read selected image"))
+            } else {
+                null
+            }
+            repository.saveOwnVCardProfile(
+                accountJid = accountJid,
+                profile = profile,
+                newAvatarBytes = avatarBytes,
+                removeAvatar = removeAvatar
+            )
+        } catch (e: Exception) {
+            Log.e("XmppViewModel", "Failed saving vCard profile for $accountJid", e)
+            Result.failure(e)
         }
     }
 
@@ -3112,6 +3144,14 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val msg = statusMessage ?: (cleanAcct?.let { accountStatusMessages.value[it] } ?: myStatusMessage.value)
             repository.updateUserPresence(presence, msg, cleanAcct)
         }
+    }
+
+    fun setAutoStatusConfig(accountJid: String, config: com.ndregil.inchat.data.model.AutoStatusConfig) {
+        repository.setAutoStatusConfig(accountJid, config)
+    }
+
+    fun notifyUserActivity() {
+        repository.notifyUserActivity()
     }
 
     /**

@@ -65,6 +65,7 @@ class XmppConnectionService(
             val isNewNetwork = previousNetwork == null || previousNetwork != network
             Log.i(TAG, "Network available: $network (isNewNetwork=$isNewNetwork, wasUnavailable=$wasUnavailable)")
             if (isNewNetwork || wasUnavailable) {
+                HybridAndroidDnsResolver.clearCache()
                 scheduleDebouncedNetworkProbe(network, isNew = isNewNetwork || wasUnavailable)
             }
         }

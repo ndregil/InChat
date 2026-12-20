@@ -91,7 +91,13 @@ class XmppAccountSession(
 
     val userPresence = MutableStateFlow(UserPresence.ONLINE)
     val userStatusMessage = MutableStateFlow(
-        initialAccount.statusMessage.ifBlank { "Active on InChat" }
+        initialAccount.statusMessage
+            .trim()
+            .takeUnless {
+                it.equals("Active on InChat", ignoreCase = true) ||
+                    it.equals("Aktif di InChat", ignoreCase = true)
+            }
+            .orEmpty()
     )
 
     @Volatile

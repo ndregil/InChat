@@ -81,4 +81,73 @@ class OwnAvatarResolutionTest {
             targets
         )
     }
+
+    @Test
+    fun `own avatar is not cleared on empty PEP metadata or transient refresh failures`() {
+        assertFalse(XmppAvatarManager.shouldClearAvatarOnEmptyMetadata(isOwnEvent = true))
+        assertTrue(XmppAvatarManager.shouldClearAvatarOnEmptyMetadata(isOwnEvent = false))
+
+        assertFalse(
+            XmppAvatarManager.shouldClearOwnAvatarAfterRefresh(
+                hasCachedAvatar = true,
+                outcomeConfirmedMissing = true,
+                isAuthenticated = true
+            )
+        )
+        assertFalse(
+            XmppAvatarManager.shouldClearOwnAvatarAfterRefresh(
+                hasCachedAvatar = false,
+                outcomeConfirmedMissing = false,
+                isAuthenticated = true
+            )
+        )
+        assertTrue(
+            XmppAvatarManager.shouldClearOwnAvatarAfterRefresh(
+                hasCachedAvatar = false,
+                outcomeConfirmedMissing = true,
+                isAuthenticated = true
+            )
+        )
+    }
+
+    @Test
+    fun `computeConfirmedMissing rejects transient errors and advertised hashes`() {
+        assertFalse(XmppAvatarManager.computeConfirmedMissing(sawTimeoutOrTransientError = true, advertisedHash = null))
+        assertFalse(XmppAvatarManager.computeConfirmedMissing(sawTimeoutOrTransientError = false, advertisedHash = "abc123"))
+        assertTrue(XmppAvatarManager.computeConfirmedMissing(sawTimeoutOrTransientError = false, advertisedHash = null))
+    }
+
+    @Test
+    fun `isDefinitiveNotFoundError only matches item_not_found and feature_not_implemented`() {
+        val itemNotFound = org.jivesoftware.smack.XMPPException.XMPPErrorException(
+            null,
+            org.jivesoftware.smack.packet.StanzaError.getBuilder(
+                org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found
+            ).build()
+        )
+        val notImplemented = org.jivesoftware.smack.XMPPException.XMPPErrorException(
+            null,
+            org.jivesoftware.smack.packet.StanzaError.getBuilder(
+                org.jivesoftware.smack.packet.StanzaError.Condition.feature_not_implemented
+            ).build()
+        )
+        val timeoutError = org.jivesoftware.smack.XMPPException.XMPPErrorException(
+            null,
+            org.jivesoftware.smack.packet.StanzaError.getBuilder(
+                org.jivesoftware.smack.packet.StanzaError.Condition.remote_server_timeout
+            ).build()
+        )
+        val serviceUnavailable = org.jivesoftware.smack.XMPPException.XMPPErrorException(
+            null,
+            org.jivesoftware.smack.packet.StanzaError.getBuilder(
+                org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable
+            ).build()
+        )
+
+        assertTrue(XmppAvatarManager.isDefinitiveNotFoundError(itemNotFound))
+        assertTrue(XmppAvatarManager.isDefinitiveNotFoundError(notImplemented))
+        assertFalse(XmppAvatarManager.isDefinitiveNotFoundError(timeoutError))
+        assertFalse(XmppAvatarManager.isDefinitiveNotFoundError(serviceUnavailable))
+        assertFalse(XmppAvatarManager.isDefinitiveNotFoundError(IllegalStateException("parse error")))
+    }
 }

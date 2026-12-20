@@ -62,6 +62,8 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.automirrored.filled.Login
@@ -431,6 +433,20 @@ fun MultiRoomMainScreen(
         uri?.let { viewModel.updateAvatar(it) }
     }
 
+    var editVCardAccountJid by remember { mutableStateOf<String?>(null) }
+    var setStatusAccountJid by remember { mutableStateOf<String?>(null) }
+    var createStoryAccountJid by remember { mutableStateOf<String?>(null) }
+    var pendingStoryMediaAccountJid by remember { mutableStateOf<String?>(null) }
+    val accountStoryMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val targetJid = pendingStoryMediaAccountJid
+        pendingStoryMediaAccountJid = null
+        if (uri != null) {
+            viewModel.openMediaStoryComposer(uri, targetJid)
+        }
+    }
+
     val roomMessages = remember(messages, themePrefs.showRoomPresenceMessages) {
         messages.filter {
             it.messageType != com.ndregil.inchat.data.model.MessageType.WHISPER &&
@@ -710,7 +726,25 @@ fun MultiRoomMainScreen(
     }
     val roomUnread = remember(activeGroupRooms) { activeGroupRooms.sumOf { it.unreadCount } }
     val directUnread = remember(directChatsList) { directChatsList.sumOf { it.unreadCount } }
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                var lastNotifiedMs = 0L
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        if (event.changes.any { it.pressed }) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotifiedMs >= 3_000L) {
+                                lastNotifiedMs = now
+                                viewModel.notifyUserActivity()
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !hasActiveCall,
@@ -780,6 +814,18 @@ fun MultiRoomMainScreen(
                         },
                         onReconnectAccount = { jid ->
                             viewModel.reconnectAccount(jid)
+                        },
+                        onCreateStory = { jid ->
+                            createStoryAccountJid = jid
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onSetStatus = { jid ->
+                            setStatusAccountJid = jid
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        onEditProfile = { jid ->
+                            editVCardAccountJid = jid
+                            coroutineScope.launch { drawerState.close() }
                         },
                         getAccountAvatar = { jid ->
                             viewModel.getAccountAvatar(jid)
@@ -3348,6 +3394,15 @@ fun MultiRoomMainScreen(
                                 initialAccountTabSet = 1
                                 showAccountSettingsDirectly = true
                             },
+                            onCreateStory = { jid ->
+                                createStoryAccountJid = jid
+                            },
+                            onSetStatus = { jid ->
+                                setStatusAccountJid = jid
+                            },
+                            onEditProfile = { jid ->
+                                editVCardAccountJid = jid
+                            },
                             getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
                             blockedJidsByAccount = blockedJidsByAccount,
                             onUnblockContactWithAccount = { blockedJid, acctJid ->
@@ -3549,6 +3604,184 @@ fun MultiRoomMainScreen(
                 }
             },
             confirmButton = {}
+        )
+    }
+
+    // Create Story Choice Dialog (per JID)
+    createStoryAccountJid?.let { targetJid ->
+        AlertDialog(
+            onDismissRequest = { createStoryAccountJid = null },
+            title = {
+                Column {
+                    Text(
+                        text = strings.createStoryDialogTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = targetJid,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        onClick = {
+                            val jid = targetJid
+                            createStoryAccountJid = null
+                            viewModel.openTextStoryComposer(jid)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("create_story_text_option")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TextFields,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.createTextStoryOption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.createTextStoryDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            pendingStoryMediaAccountJid = targetJid
+                            createStoryAccountJid = null
+                            accountStoryMediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("create_story_photo_option")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.createPhotoStoryOption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.createPhotoStoryDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { createStoryAccountJid = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    // Set Account Status Dialog (per JID)
+    setStatusAccountJid?.let { targetJid ->
+        val cleanKey = targetJid.trim().substringBefore("/").lowercase()
+        val accountPresences by viewModel.accountPresences.collectAsStateWithLifecycle()
+        val accountStatusMessages by viewModel.accountStatusMessages.collectAsStateWithLifecycle()
+        val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
+        val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
+        val targetStatus = accountConnectionStatuses[cleanKey]
+            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) focusedConnectionStatus else ConnectionStatus.DISCONNECTED
+        val initialPresence = accountPresences[cleanKey]
+            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) myPresence else com.ndregil.inchat.data.model.UserPresence.ONLINE
+        val savedStatusFallback = savedAccounts.firstOrNull {
+            it.jid.trim().substringBefore("/").equals(cleanKey, ignoreCase = true)
+        }?.statusMessage.orEmpty()
+        val rawInitialMessage = accountStatusMessages[cleanKey]
+            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) myStatusMessage else savedStatusFallback
+        val initialMessage = rawInitialMessage
+            .trim()
+            .takeUnless {
+                it.equals("Active on InChat", ignoreCase = true) ||
+                    it.equals("Aktif di InChat", ignoreCase = true)
+            }
+            .orEmpty()
+        val autoStatusConfigs by viewModel.autoStatusConfigs.collectAsStateWithLifecycle()
+        val initialAutoStatusConfig = autoStatusConfigs[cleanKey]
+            ?: com.ndregil.inchat.data.model.AutoStatusConfig()
+        com.ndregil.inchat.ui.components.SetAccountStatusDialog(
+            accountJid = targetJid,
+            isConnected = targetStatus == ConnectionStatus.CONNECTED,
+            initialPresence = initialPresence,
+            initialStatusMessage = initialMessage,
+            initialAutoStatusConfig = initialAutoStatusConfig,
+            onSaveStatus = { presence, message, autoConfig ->
+                viewModel.setAutoStatusConfig(targetJid, autoConfig)
+                viewModel.updateMyPresence(
+                    presence = presence,
+                    statusMessage = message,
+                    accountJid = targetJid
+                )
+            },
+            onDismiss = { setStatusAccountJid = null }
+        )
+    }
+
+    // Edit Own vCard Profile Dialog (XEP-0054)
+    editVCardAccountJid?.let { targetJid ->
+        val cleanKey = targetJid.trim().substringBefore("/").lowercase()
+        val targetStatus = accountConnectionStatuses[cleanKey]
+            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) focusedConnectionStatus else ConnectionStatus.DISCONNECTED
+        com.ndregil.inchat.ui.components.EditVCardProfileDialog(
+            accountJid = targetJid,
+            isConnected = targetStatus == ConnectionStatus.CONNECTED,
+            initialAvatarBytes = remember(targetJid) { viewModel.getAccountAvatar(targetJid) },
+            onLoadVCard = { viewModel.loadOwnVCardProfile(targetJid) },
+            onSaveVCard = { profile, newAvatarUri, removeAvatar ->
+                viewModel.saveOwnVCardProfile(
+                    accountJid = targetJid,
+                    profile = profile,
+                    newAvatarUri = newAvatarUri,
+                    removeAvatar = removeAvatar
+                )
+            },
+            onDismiss = { editVCardAccountJid = null }
         )
     }
 

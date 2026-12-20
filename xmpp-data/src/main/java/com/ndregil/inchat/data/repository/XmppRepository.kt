@@ -220,9 +220,9 @@ class XmppRepository(
             Log.w("XmppRepository", "AndroidSmackInitializer note: ${t.message}")
         }
         try {
-            org.jivesoftware.smack.util.dns.minidns.MiniDnsResolver.setup()
+            com.ndregil.inchat.data.network.HybridAndroidDnsResolver.setup()
         } catch (t: Throwable) {
-            Log.w("XmppRepository", "MiniDnsResolver setup note: ${t.message}")
+            Log.w("XmppRepository", "HybridAndroidDnsResolver setup note: ${t.message}")
         }
     }
 
@@ -370,6 +370,15 @@ class XmppRepository(
 
     private val _accountStatusMessages = MutableStateFlow<Map<String, String>>(emptyMap())
     val accountStatusMessages: StateFlow<Map<String, String>> = _accountStatusMessages.asStateFlow()
+
+    private val _autoStatusConfigs = MutableStateFlow<Map<String, com.ndregil.inchat.data.model.AutoStatusConfig>>(emptyMap())
+    val autoStatusConfigs: StateFlow<Map<String, com.ndregil.inchat.data.model.AutoStatusConfig>> =
+        _autoStatusConfigs.asStateFlow()
+
+    @Volatile
+    private var lastUserActivityMs: Long = System.currentTimeMillis()
+    private val autoStatusApplied = ConcurrentHashMap<String, UserPresence>()
+    private val autoStatusRestorePresence = ConcurrentHashMap<String, UserPresence>()
 
     private val _blockedJidsByAccount = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val blockedJidsByAccount: StateFlow<Map<String, Set<String>>> = _blockedJidsByAccount.asStateFlow()
@@ -638,7 +647,7 @@ class XmppRepository(
     private val _userPresence = MutableStateFlow(UserPresence.ONLINE)
     val userPresence: StateFlow<UserPresence> = _userPresence.asStateFlow()
 
-    private val _userStatusMessage = MutableStateFlow("Active on InChat")
+    private val _userStatusMessage = MutableStateFlow("")
     val userStatusMessage: StateFlow<String> = _userStatusMessage.asStateFlow()
 
     private val _autoJoinEvents = MutableSharedFlow<String>(extraBufferCapacity = 5)
@@ -1265,6 +1274,8 @@ class XmppRepository(
         initCurrentUserBanObserver()
         ClientRegistryManager.attachCapabilityDao(database.clientCapabilityDao(), scope)
         startCapsRevisionObserver()
+        loadAutoStatusConfigs()
+        startAutoStatusMonitor()
 
         scope.launch(Dispatchers.IO) {
             FcmPushManager.ensureInitialized(context)
@@ -6663,6 +6674,60 @@ class XmppRepository(
         return resolveSession(accountJid, targetJid).smackConnectionManager.loadVCard(targetJid)
     }
 
+    suspend fun loadOwnVCardProfile(accountJid: String): Result<com.ndregil.inchat.data.model.XmppVCardProfile> {
+        val cleanJid = normalizeBareJid(accountJid)
+        val session = sessions[cleanJid]
+            ?: return Result.failure(IllegalStateException("Account $cleanJid is not connected"))
+        return session.smackConnectionManager.loadOwnVCardProfile()
+    }
+
+    suspend fun saveOwnVCardProfile(
+        accountJid: String,
+        profile: com.ndregil.inchat.data.model.XmppVCardProfile,
+        newAvatarBytes: ByteArray? = null,
+        removeAvatar: Boolean = false
+    ): Result<Unit> {
+        val cleanJid = normalizeBareJid(accountJid)
+        val session = sessions[cleanJid]
+            ?: return Result.failure(IllegalStateException("Account $cleanJid is not connected"))
+
+        val vCardResult = session.smackConnectionManager.saveOwnVCardProfile(
+            profile = profile,
+            avatarBytesOverride = null,
+            removeAvatar = removeAvatar && newAvatarBytes == null
+        )
+        if (vCardResult.isFailure) {
+            return vCardResult
+        }
+
+        if (newAvatarBytes != null && newAvatarBytes.isNotEmpty()) {
+            val avatarResult = session.smackAvatarManager.publishAvatar(newAvatarBytes)
+            if (avatarResult.isFailure) {
+                return avatarResult
+            }
+        } else if (removeAvatar) {
+            session.smackAvatarManager.removeOwnAvatar(skipVCardSave = true)
+        }
+
+        val newNick = profile.nickname.trim()
+        if (newNick.isNotBlank()) {
+            try {
+                val existing = database.accountDao().getAccountByJidSync(cleanJid)
+                if (existing != null && existing.nickname != newNick) {
+                    database.accountDao().saveAccount(existing.copy(nickname = newNick))
+                }
+                session.accountModel = session.accountModel.copy(nickname = newNick)
+                if (normalizeBareJid(_currentAccount.value.jid) == cleanJid) {
+                    _currentAccount.value = _currentAccount.value.copy(nickname = newNick)
+                }
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "[$cleanJid] Failed updating cached nickname after vCard save: ${e.message}")
+            }
+        }
+
+        return Result.success(Unit)
+    }
+
     suspend fun sendWhisper(
         roomJid: String,
         targetNickname: String,
@@ -10069,14 +10134,31 @@ class XmppRepository(
     }
 
     suspend fun updateUserPresence(presence: UserPresence, statusMessage: String, accountJid: String? = null) {
-        val targets = if (!accountJid.isNullOrBlank()) {
-            listOf(resolveSession(accountJid))
+        val cleanTarget = normalizeBareJid(accountJid)
+        val targets = if (cleanTarget.isNotBlank()) {
+            listOfNotNull(sessions[cleanTarget])
         } else {
             sessions.values.toList().ifEmpty { listOf(focusedSession()) }
+        }
+        val persistedJids = if (cleanTarget.isNotBlank()) {
+            listOf(cleanTarget)
+        } else {
+            targets.map { normalizeBareJid(it.accountJid) }.filter { it.isNotBlank() }
+        }
+        persistedJids.forEach { jid ->
+            try {
+                val existing = database.accountDao().getAccountByJidSync(jid)
+                if (existing != null && existing.statusMessage != statusMessage) {
+                    database.accountDao().saveAccount(existing.copy(statusMessage = statusMessage))
+                }
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "[$jid] Failed persisting status message: ${e.message}")
+            }
         }
         targets.forEach { session ->
             session.userPresence.value = presence
             session.userStatusMessage.value = statusMessage
+            session.accountModel = session.accountModel.copy(statusMessage = statusMessage)
             try {
                 session.smackConnectionManager.updatePresence(presence, statusMessage)
             } catch (_: Exception) {
@@ -10087,11 +10169,151 @@ class XmppRepository(
             }
         }
         val focusedJid = focusedSessionOrNull()?.accountJid
-        if (accountJid.isNullOrBlank() || focusedJid == null || normalizeBareJid(accountJid).equals(focusedJid, ignoreCase = true)) {
+        if (cleanTarget.isBlank() || focusedJid == null || cleanTarget.equals(focusedJid, ignoreCase = true)) {
             _userPresence.value = presence
             _userStatusMessage.value = statusMessage
+            if (_currentAccount.value.jid.isNotBlank() &&
+                (cleanTarget.isBlank() || normalizeBareJid(_currentAccount.value.jid).equals(cleanTarget, ignoreCase = true))
+            ) {
+                _currentAccount.value = _currentAccount.value.copy(statusMessage = statusMessage)
+            }
+        }
+        lastUserActivityMs = System.currentTimeMillis()
+        if (cleanTarget.isNotBlank()) {
+            autoStatusApplied.remove(cleanTarget)
+            autoStatusRestorePresence.remove(cleanTarget)
+        } else {
+            autoStatusApplied.clear()
+            autoStatusRestorePresence.clear()
         }
         refreshAggregateConnectionStates()
+    }
+
+    private fun autoStatusPrefs() =
+        context.getSharedPreferences("inchat_auto_status_prefs", android.content.Context.MODE_PRIVATE)
+
+    private fun loadAutoStatusConfigs() {
+        try {
+            val all = autoStatusPrefs().all
+            val loaded = mutableMapOf<String, com.ndregil.inchat.data.model.AutoStatusConfig>()
+            for ((key, raw) in all) {
+                val cleanKey = normalizeBareJid(key)
+                if (cleanKey.isBlank()) continue
+                val parts = (raw as? String)?.split("|") ?: continue
+                if (parts.size != 4) continue
+                val parsed = com.ndregil.inchat.data.model.AutoStatusConfig(
+                    enabled = parts[0] == "1" || parts[0].equals("true", ignoreCase = true),
+                    awayMinutes = parts[1].toIntOrNull() ?: 5,
+                    xaMinutes = parts[2].toIntOrNull() ?: 15,
+                    dndMinutes = parts[3].toIntOrNull() ?: 30
+                ).normalized()
+                loaded[cleanKey] = parsed
+            }
+            _autoStatusConfigs.value = loaded
+        } catch (e: Exception) {
+            Log.w("XmppRepository", "Failed loading auto-status configs: ${e.message}")
+        }
+    }
+
+    fun getAutoStatusConfig(accountJid: String): com.ndregil.inchat.data.model.AutoStatusConfig {
+        val clean = normalizeBareJid(accountJid)
+        return _autoStatusConfigs.value[clean] ?: com.ndregil.inchat.data.model.AutoStatusConfig()
+    }
+
+    fun setAutoStatusConfig(accountJid: String, config: com.ndregil.inchat.data.model.AutoStatusConfig) {
+        val clean = normalizeBareJid(accountJid)
+        if (clean.isBlank()) return
+        val normalized = config.normalized()
+        try {
+            autoStatusPrefs().edit()
+                .putString(
+                    clean,
+                    "${if (normalized.enabled) "1" else "0"}|${normalized.awayMinutes}|${normalized.xaMinutes}|${normalized.dndMinutes}"
+                )
+                .apply()
+        } catch (e: Exception) {
+            Log.w("XmppRepository", "[$clean] Failed saving auto-status config: ${e.message}")
+        }
+        _autoStatusConfigs.value = _autoStatusConfigs.value.toMutableMap().apply {
+            put(clean, normalized)
+        }
+        if (!normalized.enabled && autoStatusApplied.containsKey(clean)) {
+            scope.launch(Dispatchers.IO) {
+                restoreAutoStatusForJid(clean)
+            }
+        }
+    }
+
+    fun notifyUserActivity() {
+        lastUserActivityMs = System.currentTimeMillis()
+        if (autoStatusApplied.isEmpty()) return
+        val activeIdleJids = autoStatusApplied.keys.toList()
+        scope.launch(Dispatchers.IO) {
+            activeIdleJids.forEach { jid ->
+                restoreAutoStatusForJid(jid)
+            }
+        }
+    }
+
+    private suspend fun restoreAutoStatusForJid(cleanJid: String) {
+        val applied = autoStatusApplied.remove(cleanJid) ?: return
+        val restoreTo = autoStatusRestorePresence.remove(cleanJid) ?: UserPresence.ONLINE
+        val session = sessions[cleanJid] ?: return
+        if (session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED) return
+        if (session.userPresence.value != applied) return
+        applyLiveAutoPresence(session, restoreTo)
+    }
+
+    private suspend fun applyLiveAutoPresence(session: XmppAccountSession, presence: UserPresence) {
+        val statusMsg = session.userStatusMessage.value
+        session.userPresence.value = presence
+        try {
+            session.smackConnectionManager.updatePresence(presence, statusMsg)
+        } catch (_: Exception) {
+        }
+        try {
+            session.smackMucManager.updatePresenceInRooms(presence, statusMsg)
+        } catch (_: Exception) {
+        }
+        val focusedJid = focusedSessionOrNull()?.accountJid
+        if (focusedJid != null && normalizeBareJid(session.accountJid).equals(focusedJid, ignoreCase = true)) {
+            _userPresence.value = presence
+        }
+        refreshAggregateConnectionStates()
+    }
+
+    private fun startAutoStatusMonitor() {
+        scope.launch(Dispatchers.IO) {
+            while (true) {
+                kotlinx.coroutines.delay(15_000L)
+                val configs = _autoStatusConfigs.value
+                if (configs.isEmpty()) continue
+                val idleMinutes = (System.currentTimeMillis() - lastUserActivityMs).coerceAtLeast(0L) / 60_000L
+                for ((cleanJid, config) in configs) {
+                    if (!config.enabled) continue
+                    val session = sessions[cleanJid] ?: continue
+                    if (session.smackConnectionManager.connectionStatus.value != ConnectionStatus.CONNECTED) continue
+                    val current = session.userPresence.value
+                    val alreadyApplied = autoStatusApplied[cleanJid]
+                    if (alreadyApplied == null && current != UserPresence.ONLINE && current != UserPresence.CHAT) {
+                        continue
+                    }
+                    val target = when {
+                        idleMinutes >= config.dndMinutes -> UserPresence.DND
+                        idleMinutes >= config.xaMinutes -> UserPresence.XA
+                        idleMinutes >= config.awayMinutes -> UserPresence.AWAY
+                        else -> null
+                    }
+                    if (target != null && target != current) {
+                        if (alreadyApplied == null) {
+                            autoStatusRestorePresence[cleanJid] = current
+                        }
+                        autoStatusApplied[cleanJid] = target
+                        applyLiveAutoPresence(session, target)
+                    }
+                }
+            }
+        }
     }
 
     fun sendRawStanza(xml: String, accountJid: String? = null) {

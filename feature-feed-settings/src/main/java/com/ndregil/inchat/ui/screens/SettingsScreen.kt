@@ -206,6 +206,9 @@ fun SettingsScreen(
     onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onReconnectAccount: (String) -> Unit = {},
     onEditAccount: (String) -> Unit = {},
+    onCreateStory: (String) -> Unit = {},
+    onSetStatus: (String) -> Unit = {},
+    onEditProfile: (String) -> Unit = {},
     getAccountAvatar: (String) -> ByteArray? = { null },
     blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
     onUnblockContactWithAccount: ((String, String) -> Unit)? = null
@@ -299,6 +302,9 @@ fun SettingsScreen(
                 onSetAccountEnabled = onSetAccountEnabled,
                 onReconnectAccount = onReconnectAccount,
                 onEditAccount = onEditAccount,
+                onCreateStory = onCreateStory,
+                onSetStatus = onSetStatus,
+                onEditProfile = onEditProfile,
                 getAccountAvatar = getAccountAvatar,
                 blockedJidsByAccount = blockedJidsByAccount,
                 onUnblockContactWithAccount = onUnblockContactWithAccount
@@ -683,6 +689,9 @@ fun SubSettingDetailScreen(
     onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onReconnectAccount: (String) -> Unit = {},
     onEditAccount: (String) -> Unit = {},
+    onCreateStory: (String) -> Unit = {},
+    onSetStatus: (String) -> Unit = {},
+    onEditProfile: (String) -> Unit = {},
     getAccountAvatar: (String) -> ByteArray? = { null },
     blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
     onUnblockContactWithAccount: ((String, String) -> Unit)? = null
@@ -753,6 +762,9 @@ fun SubSettingDetailScreen(
                     onSetAccountEnabled = onSetAccountEnabled,
                     onReconnectAccount = onReconnectAccount,
                     onEditAccount = onEditAccount,
+                    onCreateStory = onCreateStory,
+                    onSetStatus = onSetStatus,
+                    onEditProfile = onEditProfile,
                     getAccountAvatar = getAccountAvatar
                 )
                 SubSettingCategory.INCHAT_ACCOUNT -> InChatAccountSubSettings(
@@ -1136,6 +1148,9 @@ fun AccountSubSettings(
     onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onReconnectAccount: (String) -> Unit = {},
     onEditAccount: (String) -> Unit = {},
+    onCreateStory: (String) -> Unit = {},
+    onSetStatus: (String) -> Unit = {},
+    onEditProfile: (String) -> Unit = {},
     getAccountAvatar: (String) -> ByteArray? = { null }
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -1354,51 +1369,126 @@ fun AccountSubSettings(
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (acc.isActive && (accStatus == ConnectionStatus.ERROR || accStatus == ConnectionStatus.DISCONNECTED)) {
-                                        IconButton(
-                                            onClick = { onReconnectAccount(acc.jid) },
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .testTag("settings_reconnect_account_${acc.jid}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = strings.reconnectAccountAction,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { onEditAccount(acc.jid) },
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .testTag("settings_edit_account_${acc.jid}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Edit,
-                                            contentDescription = strings.editAccountAction,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
                                     Switch(
                                         checked = acc.isActive,
                                         onCheckedChange = { enabled -> onSetAccountEnabled(acc.jid, enabled) },
                                         modifier = Modifier.testTag("settings_switch_account_${acc.jid}")
                                     )
-                                    IconButton(
-                                        onClick = { accountToRemove = acc },
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .testTag("settings_remove_account_${acc.jid}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.DeleteOutline,
-                                            contentDescription = strings.removeAccountAction,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    var showAccountMenu by remember(acc.jid) { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(
+                                            onClick = { showAccountMenu = true },
+                                            modifier = Modifier.testTag("settings_account_menu_${acc.jid}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MoreVert,
+                                                contentDescription = strings.accountActionsDesc,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showAccountMenu,
+                                            onDismissRequest = { showAccountMenu = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(strings.createStoryAction) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.AddCircleOutline,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showAccountMenu = false
+                                                    onCreateStory(acc.jid)
+                                                },
+                                                modifier = Modifier.testTag("settings_create_story_${acc.jid}")
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(strings.setStatusAction) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.RadioButtonChecked,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showAccountMenu = false
+                                                    onSetStatus(acc.jid)
+                                                },
+                                                modifier = Modifier.testTag("settings_set_status_${acc.jid}")
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(strings.editProfileVCardAction) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Badge,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showAccountMenu = false
+                                                    onEditProfile(acc.jid)
+                                                },
+                                                modifier = Modifier.testTag("settings_edit_profile_${acc.jid}")
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(strings.editCredentialsAction) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Edit,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showAccountMenu = false
+                                                    onEditAccount(acc.jid)
+                                                },
+                                                modifier = Modifier.testTag("settings_edit_account_${acc.jid}")
+                                            )
+                                            if (acc.isActive && (accStatus == ConnectionStatus.ERROR || accStatus == ConnectionStatus.DISCONNECTED)) {
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.reconnectAccountAction) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Refresh,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showAccountMenu = false
+                                                        onReconnectAccount(acc.jid)
+                                                    },
+                                                    modifier = Modifier.testTag("settings_reconnect_account_${acc.jid}")
+                                                )
+                                            }
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = strings.removeAccountAction,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showAccountMenu = false
+                                                    accountToRemove = acc
+                                                },
+                                                modifier = Modifier.testTag("settings_remove_account_${acc.jid}")
+                                            )
+                                        }
                                     }
                                 }
                             }

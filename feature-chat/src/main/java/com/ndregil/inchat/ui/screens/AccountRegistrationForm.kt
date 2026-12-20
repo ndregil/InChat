@@ -122,8 +122,8 @@ fun AccountRegistrationForm(
     val keyboardController = LocalSoftwareKeyboardController.current
 
     var regUsername by rememberSaveable { mutableStateOf("") }
-    var regDomain by rememberSaveable { mutableStateOf("jabber.de") }
-    var isCustomServerMode by rememberSaveable { mutableStateOf(false) }
+    var regDomain by rememberSaveable { mutableStateOf("") }
+    var isCustomServerMode by rememberSaveable { mutableStateOf(true) }
     var regPassword by rememberSaveable { mutableStateOf("") }
     var regConfirmPassword by rememberSaveable { mutableStateOf("") }
     var regPasswordVisible by rememberSaveable { mutableStateOf(false) }
@@ -215,6 +215,9 @@ fun AccountRegistrationForm(
                         Surface(
                             onClick = {
                                 keyboardController?.hide()
+                                if (!isCustomServerMode) {
+                                    regDomain = ""
+                                }
                                 isCustomServerMode = true
                                 regValidationError = null
                                 isServerPickerOpen = false
@@ -422,6 +425,9 @@ fun AccountRegistrationForm(
                                 }
                             },
                             onClick = {
+                                if (!isCustomServerMode) {
+                                    regDomain = ""
+                                }
                                 isCustomServerMode = true
                                 regValidationError = null
                                 isServerPickerOpen = false

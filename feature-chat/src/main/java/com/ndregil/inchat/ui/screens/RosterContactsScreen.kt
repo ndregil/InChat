@@ -168,11 +168,7 @@ fun RosterContactsScreen(
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
     val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
-    val accountPresences by viewModel.accountPresences.collectAsStateWithLifecycle()
-    val accountStatusMessages by viewModel.accountStatusMessages.collectAsStateWithLifecycle()
     val avatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
-    val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
-    val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
     val stories by viewModel.stories.collectAsStateWithLifecycle()
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val storyPublishError by viewModel.storyPublishError.collectAsStateWithLifecycle()
@@ -552,48 +548,11 @@ fun RosterContactsScreen(
                             .padding(paddingValues)
                             .padding(horizontal = 10.dp)
                     ) {
-                        var selectedAvatarTargetAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
-                        val avatarPickerLauncher = rememberLauncherForActivityResult(
-                            contract = ActivityResultContracts.GetContent()
-                        ) { uri: Uri? ->
-                            uri?.let { viewModel.updateAvatar(it, selectedAvatarTargetAccountJid) }
-                        }
-
-                        // User Presence Status & Broadcast Card
-                        UserPresenceControlCard(
-                            currentPresence = myPresence,
-                            statusMessage = myStatusMessage,
-                            currentAccount = currentAccount,
-                            myAvatar = myAvatar,
-                            onUpdateAvatarClick = {
-                                selectedAvatarTargetAccountJid = currentAccount.jid.ifBlank { null }
-                                avatarPickerLauncher.launch("image/*")
-                            },
-                            onPresenceChange = { newPresence, newStatusMsg ->
-                                viewModel.updateMyPresence(newPresence, newStatusMsg)
-                            },
-                            savedAccounts = savedAccounts,
-                            accountPresences = accountPresences,
-                            accountStatusMessages = accountStatusMessages,
-                            accountConnectionStatuses = accountConnectionStatuses,
-                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
-                            onUpdateAvatarForAccount = { targetJid ->
-                                selectedAvatarTargetAccountJid = targetJid
-                                avatarPickerLauncher.launch("image/*")
-                            },
-                            onPresenceChangeForAccount = { newPresence, newStatusMsg, targetJid ->
-                                viewModel.updateMyPresence(newPresence, newStatusMsg, targetJid)
-                            },
-                            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
                         // Granular Presence Filter Chips
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 8.dp),
+                                .padding(top = 4.dp, bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item {
@@ -803,6 +762,7 @@ fun RosterContactsScreen(
             },
             availableAccounts = savedAccounts,
             selectedAccountJid = currentAccount.jid,
+            accountConnectionStatuses = accountConnectionStatuses,
             onConfirmWithAccount = { jid, name, group, acct ->
                 viewModel.addRosterContact(jid, name, group, accountJid = acct) {
                     showAddDialog = false
@@ -1397,6 +1357,7 @@ fun AddContactDialog(
     onConfirm: (jid: String, name: String, group: String?) -> Unit,
     availableAccounts: List<XmppAccount> = emptyList(),
     selectedAccountJid: String = "",
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     onConfirmWithAccount: ((jid: String, name: String, group: String?, accountJid: String?) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -1431,33 +1392,15 @@ fun AddContactDialog(
                 )
 
                 if (availableAccounts.size > 1) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = strings.selectAccountLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(
-                                items = availableAccounts.distinctBy { it.jid.trim().lowercase() },
-                                key = { it.jid.trim().lowercase() }
-                            ) { acc ->
-                                FilterChip(
-                                    selected = acc.jid.equals(chosenAccountJid, ignoreCase = true),
-                                    onClick = { chosenAccountJid = acc.jid },
-                                    label = {
-                                        Text(
-                                            text = acc.jid,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
+                    com.ndregil.inchat.ui.components.AccountDropdownSelector(
+                        label = strings.selectAccountLabel,
+                        accounts = availableAccounts,
+                        selectedAccountJid = chosenAccountJid,
+                        onSelectAccountJid = { chosenAccountJid = it },
+                        accountConnectionStatuses = accountConnectionStatuses,
+                        testTagPrefix = "add_contact_account",
+                        enabled = !isLoading
+                    )
                 }
 
                 OutlinedTextField(
