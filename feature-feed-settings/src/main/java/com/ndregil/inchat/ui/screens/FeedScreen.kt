@@ -2695,55 +2695,15 @@ private fun FeedAccountSelectorRow(
     modifier: Modifier = Modifier
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    if (savedAccounts.size <= 1) return
-
-    LazyRow(
+    com.ndregil.inchat.ui.components.AccountDropdownSelector(
+        label = strings.postAsAccountPrefix,
+        accounts = savedAccounts,
+        selectedAccountJid = selectedAccountJid,
+        onSelectAccountJid = onSelectAccountJid,
+        accountConnectionStatuses = accountConnectionStatuses,
+        testTagPrefix = testTagPrefix,
         modifier = modifier
-            .fillMaxWidth()
-            .testTag("${testTagPrefix}_row"),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        item(key = "${testTagPrefix}_label") {
-            Text(
-                text = strings.postAsAccountPrefix,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(end = 2.dp)
-            )
-        }
-        items(
-            items = savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() },
-            key = { it.jid.trim().substringBefore("/").lowercase() }
-        ) { acc ->
-            val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
-            val isSelected = selectedAccountJid.equals(cleanJid, ignoreCase = true)
-            val isConnected = accountConnectionStatuses[cleanJid] == ConnectionStatus.CONNECTED
-            FilterChip(
-                selected = isSelected,
-                onClick = { onSelectAccountJid(cleanJid) },
-                leadingIcon = {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (isConnected) Color(0xFF22C55E) else Color(0xFF9CA3AF))
-                    )
-                },
-                label = {
-                    Text(
-                        text = cleanJid,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                },
-                modifier = Modifier.testTag("${testTagPrefix}_$cleanJid")
-            )
-        }
-    }
+    )
 }
 
 @Composable

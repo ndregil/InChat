@@ -762,6 +762,7 @@ fun RosterContactsScreen(
             },
             availableAccounts = savedAccounts,
             selectedAccountJid = currentAccount.jid,
+            accountConnectionStatuses = accountConnectionStatuses,
             onConfirmWithAccount = { jid, name, group, acct ->
                 viewModel.addRosterContact(jid, name, group, accountJid = acct) {
                     showAddDialog = false
@@ -1356,6 +1357,7 @@ fun AddContactDialog(
     onConfirm: (jid: String, name: String, group: String?) -> Unit,
     availableAccounts: List<XmppAccount> = emptyList(),
     selectedAccountJid: String = "",
+    accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     onConfirmWithAccount: ((jid: String, name: String, group: String?, accountJid: String?) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
@@ -1390,33 +1392,15 @@ fun AddContactDialog(
                 )
 
                 if (availableAccounts.size > 1) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = strings.selectAccountLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(
-                                items = availableAccounts.distinctBy { it.jid.trim().lowercase() },
-                                key = { it.jid.trim().lowercase() }
-                            ) { acc ->
-                                FilterChip(
-                                    selected = acc.jid.equals(chosenAccountJid, ignoreCase = true),
-                                    onClick = { chosenAccountJid = acc.jid },
-                                    label = {
-                                        Text(
-                                            text = acc.jid,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
+                    com.ndregil.inchat.ui.components.AccountDropdownSelector(
+                        label = strings.selectAccountLabel,
+                        accounts = availableAccounts,
+                        selectedAccountJid = chosenAccountJid,
+                        onSelectAccountJid = { chosenAccountJid = it },
+                        accountConnectionStatuses = accountConnectionStatuses,
+                        testTagPrefix = "add_contact_account",
+                        enabled = !isLoading
+                    )
                 }
 
                 OutlinedTextField(

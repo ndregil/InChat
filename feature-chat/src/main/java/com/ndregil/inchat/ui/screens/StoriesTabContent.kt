@@ -996,67 +996,20 @@ private fun StoryAccountSelectorRow(
     modifier: Modifier = Modifier
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    if (savedAccounts.size <= 1) return
-
-    LazyRow(
+    com.ndregil.inchat.ui.components.AccountDropdownSelector(
+        label = strings.postAsAccountPrefix,
+        accounts = savedAccounts,
+        selectedAccountJid = selectedAccountJid,
+        onSelectAccountJid = onSelectAccountJid,
+        accountConnectionStatuses = accountConnectionStatuses,
+        testTagPrefix = "story_composer_account",
+        labelColor = Color.White.copy(alpha = 0.9f),
+        containerColor = Color.Black.copy(alpha = 0.35f),
+        contentColor = Color.White,
+        borderColor = Color.White.copy(alpha = 0.4f),
+        iconTint = Color.White,
         modifier = modifier
-            .fillMaxWidth()
-            .testTag("story_composer_account_row"),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        item(key = "story_post_as_label") {
-            Text(
-                text = strings.postAsAccountPrefix,
-                color = Color.White.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(end = 2.dp)
-            )
-        }
-        items(
-            items = savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() },
-            key = { it.jid.trim().substringBefore("/").lowercase() }
-        ) { acc ->
-            val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
-            val isSelected = selectedAccountJid.equals(cleanJid, ignoreCase = true)
-            val isConnected = accountConnectionStatuses[cleanJid] == ConnectionStatus.CONNECTED
-            FilterChip(
-                selected = isSelected,
-                onClick = { onSelectAccountJid(cleanJid) },
-                leadingIcon = {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (isConnected) Color(0xFF22C55E) else Color(0xFF9CA3AF))
-                    )
-                },
-                label = {
-                    Text(
-                        text = cleanJid,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = Color.Black.copy(alpha = 0.35f),
-                    labelColor = Color.White,
-                    selectedContainerColor = Color.White,
-                    selectedLabelColor = Color(0xFF0F172A)
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    borderColor = Color.White.copy(alpha = 0.35f),
-                    selectedBorderColor = Color.White
-                ),
-                modifier = Modifier.testTag("story_account_chip_$cleanJid")
-            )
-        }
-    }
+    )
 }
 
 /**
