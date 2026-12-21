@@ -162,9 +162,10 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun focusAccount(jid: String) {
+    fun focusAccount(jid: String, onFocused: (() -> Unit)? = null) {
         viewModelScope.launch {
             repository.focusAccount(jid)
+            onFocused?.invoke()
         }
     }
 

@@ -296,9 +296,21 @@ fun MultiRoomMainScreen(
     val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
     val accountConnectionErrors by viewModel.accountConnectionErrors.collectAsStateWithLifecycle()
     val blockedJidsByAccount by viewModel.blockedJidsByAccount.collectAsStateWithLifecycle()
-    val focusedConnectionStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
+    val focusedConnectionStatus = remember(
+        currentAccount.jid,
+        currentAccount.isActive,
+        accountConnectionStatuses,
+        connectionStatus,
+        savedAccounts.size
+    ) {
         val key = currentAccount.jid.trim().substringBefore("/").lowercase()
-        if (key.isNotBlank()) accountConnectionStatuses[key] ?: connectionStatus else connectionStatus
+        when {
+            !currentAccount.isActive -> ConnectionStatus.DISCONNECTED
+            key.isNotBlank() && accountConnectionStatuses.containsKey(key) ->
+                accountConnectionStatuses[key] ?: ConnectionStatus.DISCONNECTED
+            savedAccounts.size <= 1 -> connectionStatus
+            else -> ConnectionStatus.DISCONNECTED
+        }
     }
     val registrationState by viewModel.registrationState.collectAsStateWithLifecycle()
     val allRooms by viewModel.allRooms.collectAsStateWithLifecycle()
@@ -863,7 +875,7 @@ fun MultiRoomMainScreen(
         gesturesEnabled = !hasActiveCall,
         drawerContent = {
             ModalDrawerSheet(
-                modifier = Modifier.width(280.dp)
+                modifier = Modifier.width(300.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -1119,35 +1131,12 @@ fun MultiRoomMainScreen(
                         currentAccount = currentAccount,
                         connectionStatus = focusedConnectionStatus,
                         myAvatar = myAvatar,
-                        onUpdateAvatar = {
-                            profileAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        myPresence = myPresence,
-                        myStatusMessage = myStatusMessage,
-                        stories = stories,
-                        onPresenceChange = {
-                            viewModel.updateMyPresence(
-                                it,
-                                myStatusMessage,
-                                accountJid = currentAccount.jid.ifBlank { null }
-                            )
-                        },
-                        onOpenStories = {
-                            rosterSubTabRequest = 0
-                            rosterSubTabToken++
-                            activeNavIndex = 2
+                        savedAccounts = savedAccounts,
+                        onSwitchAccount = { jid ->
+                            isDirectConversationOpen = false
                             showAccountSettingsDirectly = false
                             showBookmarksScreen = false
                             showCustomThemeScreen = false
-                            viewModel.refreshRoster()
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        onAddStory = {
-                            viewModel.openTextStoryComposer(currentAccount.jid.ifBlank { null })
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        savedAccounts = savedAccounts,
-                        onSwitchAccount = { jid ->
                             viewModel.switchToSavedAccount(jid)
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -1157,6 +1146,7 @@ fun MultiRoomMainScreen(
                             coroutineScope.launch { drawerState.close() }
                         },
                         onRemoveAccount = { jid ->
+                            coroutineScope.launch { drawerState.close() }
                             viewModel.removeSavedAccount(jid)
                         },
                         accountConnectionStatuses = accountConnectionStatuses,
@@ -1180,17 +1170,19 @@ fun MultiRoomMainScreen(
                             coroutineScope.launch { drawerState.close() }
                         },
                         onEditAccount = { jid ->
-                            viewModel.focusAccount(jid)
-                            activeNavIndex = 4
-                            showBookmarksScreen = false
-                            showCustomThemeScreen = false
-                            initialAccountTabSet = 1
-                            showAccountSettingsDirectly = true
-                            coroutineScope.launch { drawerState.close() }
+                            viewModel.focusAccount(jid) {
+                                activeNavIndex = 4
+                                showBookmarksScreen = false
+                                showCustomThemeScreen = false
+                                initialAccountTabSet = 1
+                                showAccountSettingsDirectly = true
+                                coroutineScope.launch { drawerState.close() }
+                            }
                         },
                         getAccountAvatar = { jid ->
                             viewModel.getAccountAvatar(jid)
                         },
+                        avatarRevision = drawerAvatarRev,
                         showLogo = false
                     )
                 }
@@ -4227,19 +4219,26 @@ fun MultiRoomMainScreen(
     // Set Account Status Dialog (per JID)
     setStatusAccountJid?.let { targetJid ->
         val cleanKey = targetJid.trim().substringBefore("/").lowercase()
+        val currentKey = currentAccount.jid.trim().substringBefore("/").lowercase()
+        val isTargetCurrent = cleanKey.isNotBlank() && cleanKey == currentKey
         val accountPresences by viewModel.accountPresences.collectAsStateWithLifecycle()
         val accountStatusMessages by viewModel.accountStatusMessages.collectAsStateWithLifecycle()
         val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
         val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
-        val targetStatus = accountConnectionStatuses[cleanKey]
-            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) focusedConnectionStatus else ConnectionStatus.DISCONNECTED
-        val initialPresence = accountPresences[cleanKey]
-            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) myPresence else com.ndregil.inchat.data.model.UserPresence.ONLINE
-        val savedStatusFallback = savedAccounts.firstOrNull {
+        val targetAccObj = savedAccounts.firstOrNull {
             it.jid.trim().substringBefore("/").equals(cleanKey, ignoreCase = true)
-        }?.statusMessage.orEmpty()
+        }
+        val targetStatus = when {
+            targetAccObj != null && !targetAccObj.isActive -> ConnectionStatus.DISCONNECTED
+            accountConnectionStatuses.containsKey(cleanKey) -> accountConnectionStatuses[cleanKey] ?: ConnectionStatus.DISCONNECTED
+            isTargetCurrent -> focusedConnectionStatus
+            else -> ConnectionStatus.DISCONNECTED
+        }
+        val initialPresence = accountPresences[cleanKey]
+            ?: if (isTargetCurrent) myPresence else com.ndregil.inchat.data.model.UserPresence.ONLINE
+        val savedStatusFallback = targetAccObj?.statusMessage.orEmpty()
         val rawInitialMessage = accountStatusMessages[cleanKey]
-            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) myStatusMessage else savedStatusFallback
+            ?: if (isTargetCurrent) myStatusMessage else savedStatusFallback
         val initialMessage = rawInitialMessage
             .trim()
             .takeUnless {
@@ -4271,12 +4270,22 @@ fun MultiRoomMainScreen(
     // Edit Own vCard Profile Dialog (XEP-0054)
     editVCardAccountJid?.let { targetJid ->
         val cleanKey = targetJid.trim().substringBefore("/").lowercase()
-        val targetStatus = accountConnectionStatuses[cleanKey]
-            ?: if (targetJid.equals(currentAccount.jid, ignoreCase = true)) focusedConnectionStatus else ConnectionStatus.DISCONNECTED
+        val currentKey = currentAccount.jid.trim().substringBefore("/").lowercase()
+        val isTargetCurrent = cleanKey.isNotBlank() && cleanKey == currentKey
+        val targetAccObj = savedAccounts.firstOrNull {
+            it.jid.trim().substringBefore("/").equals(cleanKey, ignoreCase = true)
+        }
+        val targetStatus = when {
+            targetAccObj != null && !targetAccObj.isActive -> ConnectionStatus.DISCONNECTED
+            accountConnectionStatuses.containsKey(cleanKey) -> accountConnectionStatuses[cleanKey] ?: ConnectionStatus.DISCONNECTED
+            isTargetCurrent -> focusedConnectionStatus
+            else -> ConnectionStatus.DISCONNECTED
+        }
+        val vCardAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
         com.ndregil.inchat.ui.components.EditVCardProfileDialog(
             accountJid = targetJid,
             isConnected = targetStatus == ConnectionStatus.CONNECTED,
-            initialAvatarBytes = remember(targetJid) { viewModel.getAccountAvatar(targetJid) },
+            initialAvatarBytes = remember(targetJid, vCardAvatarRev) { viewModel.getAccountAvatar(targetJid) },
             onLoadVCard = { viewModel.loadOwnVCardProfile(targetJid) },
             onSaveVCard = { profile, newAvatarUri, removeAvatar ->
                 viewModel.saveOwnVCardProfile(

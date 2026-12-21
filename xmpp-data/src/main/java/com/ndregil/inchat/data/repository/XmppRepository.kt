@@ -2980,6 +2980,9 @@ class XmppRepository(
         Log.i("XmppRepository", "Focusing saved account (preserving other active sessions): $cleanJid")
         database.accountDao().setAccountEnabled(cleanJid, true, System.currentTimeMillis())
         focusAccount(cleanJid)
+        if (targetEntity.password.isNotBlank()) {
+            sessions[cleanJid]?.smackConnectionManager?.clearLastError()
+        }
         connectAccountInternal(
             account = targetEntity.toModel().copy(isActive = true),
             password = targetEntity.password,
@@ -3020,6 +3023,19 @@ class XmppRepository(
         omemoEncryptionManager.cleanupAccount(cleanTarget)
         omemoEncryptionManager.clearAccountData(cleanTarget)
 
+        val remainingBeforeDelete = database.accountDao().getAllAccountsList()
+            .filter { !normalizeBareJid(it.jid).equals(cleanTarget, ignoreCase = true) }
+        val nextEnabled = if (isFocusedAccount) {
+            remainingBeforeDelete.firstOrNull { it.isActive } ?: remainingBeforeDelete.firstOrNull()
+        } else null
+        if (isFocusedAccount) {
+            if (nextEnabled != null) {
+                focusAccount(nextEnabled.jid)
+            } else {
+                _currentAccount.value = XmppAccount()
+            }
+        }
+
         database.accountDao().deleteAccountByJid(cleanTarget)
         database.roomDao().clearRoomsForAccount(cleanTarget)
         database.messageDao().clearMessagesForAccount(cleanTarget)
@@ -3031,26 +3047,17 @@ class XmppRepository(
         roomGroupChatCache.keys.removeAll { it.startsWith("$cleanTarget|") }
         roomConfigGroupChatCache.keys.removeAll { it.startsWith("$cleanTarget|") }
 
-        val remaining = database.accountDao().getAllAccountsList()
-        if (isFocusedAccount) {
-            val nextEnabled = remaining.firstOrNull { it.isActive } ?: remaining.firstOrNull()
-            if (nextEnabled != null) {
-                focusAccount(nextEnabled.jid)
-                if (nextEnabled.isActive) {
-                    scope.launch(Dispatchers.IO) {
-                        connectAccountInternal(
-                            account = nextEnabled.toModel(),
-                            password = nextEnabled.password,
-                            focusIfUnset = true,
-                            setExplicitFocus = true
-                        )
-                    }
-                }
-            } else {
-                _currentAccount.value = XmppAccount()
+        if (isFocusedAccount && nextEnabled != null && nextEnabled.isActive) {
+            scope.launch(Dispatchers.IO) {
+                connectAccountInternal(
+                    account = nextEnabled.toModel(),
+                    password = nextEnabled.password,
+                    focusIfUnset = true,
+                    setExplicitFocus = true
+                )
             }
         }
-        if (remaining.none { it.isActive }) {
+        if (remainingBeforeDelete.none { it.isActive }) {
             runCatching { connectionService.release() }
         }
         refreshAggregateConnectionStates()
