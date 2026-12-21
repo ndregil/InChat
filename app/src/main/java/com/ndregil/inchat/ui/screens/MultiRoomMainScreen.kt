@@ -436,7 +436,11 @@ fun MultiRoomMainScreen(
     var editVCardAccountJid by remember { mutableStateOf<String?>(null) }
     var setStatusAccountJid by remember { mutableStateOf<String?>(null) }
     var createStoryAccountJid by remember { mutableStateOf<String?>(null) }
-    var pendingStoryMediaAccountJid by remember { mutableStateOf<String?>(null) }
+    var drawerViewingStoryGroup by remember { mutableStateOf<com.ndregil.inchat.data.model.ContactStoryGroup?>(null) }
+    var pendingStoryMediaAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingStoryCameraPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingStoryCameraVideoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingStoryCameraAction by rememberSaveable { mutableStateOf<String?>(null) }
     val accountStoryMediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -444,6 +448,112 @@ fun MultiRoomMainScreen(
         pendingStoryMediaAccountJid = null
         if (uri != null) {
             viewModel.openMediaStoryComposer(uri, targetJid)
+        }
+    }
+    val accountStoryTakePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val filePath = pendingStoryCameraPhotoPath
+        val targetJid = pendingStoryMediaAccountJid
+        pendingStoryCameraPhotoPath = null
+        pendingStoryMediaAccountJid = null
+        val capturedFile = filePath?.let { java.io.File(it) }
+        if (success && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
+            val contentUri = try {
+                androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    capturedFile
+                )
+            } catch (_: Exception) {
+                Uri.fromFile(capturedFile)
+            }
+            viewModel.openMediaStoryComposer(contentUri, targetJid)
+        } else if (capturedFile != null && capturedFile.exists() && capturedFile.length() == 0L) {
+            runCatching { capturedFile.delete() }
+        }
+    }
+    val accountStoryCaptureVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val filePath = pendingStoryCameraVideoPath
+        val targetJid = pendingStoryMediaAccountJid
+        pendingStoryCameraVideoPath = null
+        pendingStoryMediaAccountJid = null
+        val capturedFile = filePath?.let { java.io.File(it) }
+        if (success && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
+            val contentUri = try {
+                androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    capturedFile
+                )
+            } catch (_: Exception) {
+                Uri.fromFile(capturedFile)
+            }
+            viewModel.openMediaStoryComposer(contentUri, targetJid)
+        } else if (capturedFile != null && capturedFile.exists() && capturedFile.length() == 0L) {
+            runCatching { capturedFile.delete() }
+        }
+    }
+    fun launchStoryCameraPhoto() {
+        try {
+            val photoFile = java.io.File(context.cacheDir, "story_cam_${System.currentTimeMillis()}.jpg")
+            val photoUri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photoFile
+            )
+            pendingStoryCameraPhotoPath = photoFile.absolutePath
+            accountStoryTakePictureLauncher.launch(photoUri)
+        } catch (_: Exception) {
+            pendingStoryCameraPhotoPath?.let { path -> runCatching { java.io.File(path).delete() } }
+            pendingStoryCameraPhotoPath = null
+            pendingStoryMediaAccountJid = null
+            Toast.makeText(context, strings.cameraUnavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun launchStoryCameraVideo() {
+        try {
+            val videoFile = java.io.File(context.cacheDir, "story_vid_${System.currentTimeMillis()}.mp4")
+            val videoUri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                videoFile
+            )
+            pendingStoryCameraVideoPath = videoFile.absolutePath
+            accountStoryCaptureVideoLauncher.launch(videoUri)
+        } catch (_: Exception) {
+            pendingStoryCameraVideoPath?.let { path -> runCatching { java.io.File(path).delete() } }
+            pendingStoryCameraVideoPath = null
+            pendingStoryMediaAccountJid = null
+            Toast.makeText(context, strings.cameraUnavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+    val accountStoryCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        val action = pendingStoryCameraAction
+        pendingStoryCameraAction = null
+        if (isGranted) {
+            if (action == "VIDEO") launchStoryCameraVideo() else launchStoryCameraPhoto()
+        } else {
+            pendingStoryMediaAccountJid = null
+            Toast.makeText(context, strings.cameraPermissionRequiredToast, Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun requestStoryCamera(mode: String, targetJid: String) {
+        pendingStoryMediaAccountJid = targetJid
+        pendingStoryCameraAction = mode
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            pendingStoryCameraAction = null
+            if (mode == "VIDEO") launchStoryCameraVideo() else launchStoryCameraPhoto()
+        } else {
+            accountStoryCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -763,7 +873,38 @@ fun MultiRoomMainScreen(
                     val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
                     val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
                     val stories by viewModel.stories.collectAsStateWithLifecycle()
+                    val drawerOwnJids = remember(currentAccount.jid, savedAccounts) {
+                        buildSet {
+                            currentAccount.jid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() }?.let(::add)
+                            savedAccounts.forEach { acc ->
+                                acc.jid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                    }
                     DrawerBrandHeader()
+                    DrawerStoriesSlider(
+                        stories = stories,
+                        rosterContacts = rosterContactsList,
+                        ownJids = drawerOwnJids,
+                        myJid = currentAccount.jid.trim().substringBefore("/").lowercase(),
+                        myName = currentAccount.nickname.ifBlank { currentAccount.username.ifBlank { currentAccount.jid.substringBefore("@") } },
+                        myAvatar = myAvatar,
+                        onAddStory = {
+                            val targetJid = currentAccount.jid.ifBlank { null }
+                            coroutineScope.launch {
+                                drawerState.close()
+                                kotlinx.coroutines.delay(90L)
+                                createStoryAccountJid = targetJid
+                            }
+                        },
+                        onOpenStoryGroup = { group ->
+                            coroutineScope.launch {
+                                drawerState.close()
+                                kotlinx.coroutines.delay(90L)
+                                drawerViewingStoryGroup = group
+                            }
+                        }
+                    )
                     HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
 
                     NavigationDrawerItem(
@@ -3624,6 +3765,25 @@ fun MultiRoomMainScreen(
         )
     }
 
+    // Story viewer triggered from the navigation drawer slider
+    drawerViewingStoryGroup?.let { group ->
+        StoryViewerDialog(
+            storyGroup = group,
+            onDismiss = { drawerViewingStoryGroup = null },
+            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            onDeleteStory = { storyId ->
+                viewModel.deleteStory(storyId)
+                val remaining = group.stories.filterNot { it.id == storyId }
+                drawerViewingStoryGroup = if (remaining.isEmpty()) null else group.copy(stories = remaining)
+            },
+            onReplyClick = { jid, name ->
+                drawerViewingStoryGroup = null
+                viewModel.startDirectChat(jid, name)
+                activeNavIndex = 1
+            }
+        )
+    }
+
     // Create Story Choice Dialog (per JID)
     createStoryAccountJid?.let { targetJid ->
         AlertDialog(
@@ -3635,17 +3795,32 @@ fun MultiRoomMainScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = targetJid,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }.size <= 1) {
+                        Text(
+                            text = targetJid,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    com.ndregil.inchat.ui.components.AccountDropdownSelector(
+                        label = strings.postAsAccountPrefix,
+                        accounts = savedAccounts,
+                        selectedAccountJid = targetJid,
+                        onSelectAccountJid = { selectedJid ->
+                            createStoryAccountJid = selectedJid
+                        },
+                        accountConnectionStatuses = accountConnectionStatuses,
+                        testTagPrefix = "create_story_dialog_account"
+                    )
                     Surface(
                         onClick = {
                             val jid = targetJid
@@ -3719,6 +3894,125 @@ fun MultiRoomMainScreen(
                                 )
                                 Text(
                                     text = strings.createPhotoStoryDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            pendingStoryMediaAccountJid = targetJid
+                            createStoryAccountJid = null
+                            accountStoryMediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("create_story_video_option")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VideoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.createVideoStoryOption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.createVideoStoryDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            val jid = targetJid
+                            createStoryAccountJid = null
+                            requestStoryCamera("PHOTO", jid)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("create_story_camera_photo_option")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.createCameraPhotoOption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.createCameraPhotoDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            val jid = targetJid
+                            createStoryAccountJid = null
+                            requestStoryCamera("VIDEO", jid)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("create_story_camera_video_option")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.createCameraVideoOption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = strings.createCameraVideoDesc,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -4187,6 +4481,10 @@ fun MultiRoomMainScreen(
                 }
             }
             val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+            val discoParticipants by viewModel.discoParticipants.collectAsStateWithLifecycle()
+            val discoParticipantsCount by viewModel.discoParticipantsCount.collectAsStateWithLifecycle()
+            val discoParticipantsError by viewModel.discoParticipantsError.collectAsStateWithLifecycle()
+            val isLoadingDiscoParticipants by viewModel.isLoadingDiscoParticipants.collectAsStateWithLifecycle()
             com.ndregil.inchat.ui.components.RoomAdminPanel(
                 roomJid = roomJid,
                 roomName = adminRoom.name,
@@ -4202,6 +4500,11 @@ fun MultiRoomMainScreen(
                 membersList = membersList,
                 outcastsList = outcastsList,
                 isLoadingAffiliations = isLoadingAffiliations,
+                discoParticipants = discoParticipants,
+                discoParticipantsCount = discoParticipantsCount,
+                discoParticipantsError = discoParticipantsError,
+                isLoadingDiscoParticipants = isLoadingDiscoParticipants,
+                onLoadDiscoParticipants = { viewModel.loadRoomDiscoParticipants(roomJid, adminAccountJid) },
                 onDismiss = {
                     viewModel.isAdminPanelOpen.value = false
                     viewModel.clearTargetManagementRoom()

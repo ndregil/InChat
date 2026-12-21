@@ -1032,7 +1032,7 @@ class MultiUserChatManager(
                         isPublic = true,
                         isMembersOnly = info.isMembersOnly,
                         isModerated = info.isModerated,
-                        allowSubjectChange = info.isSubjectModifiable,
+                        allowSubjectChange = info.isSubjectModifiable ?: true,
                         isPasswordProtected = info.isPasswordProtected,
                         password = "",
                         maxUsers = 0,
