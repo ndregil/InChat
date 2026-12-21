@@ -131,4 +131,14 @@
     <string name="blocked_status_label">ブロック中</string>
     <string name="blocked_contacts_subtitle">ブロックされた連絡先リストの管理</string>
     <string name="drawer_accounts_button">アカウント</string>
+    <string name="room_action_clear_history">履歴を消去</string>
+    <string name="room_action_change_nick">ニックネーム変更</string>
+    <string name="room_action_leave_room">ルームから退出</string>
+    <string name="room_change_nick_dialog_title">ニックネームを変更</string>
+    <string name="room_change_nick_label">ニックネーム</string>
+    <string name="room_change_nick_placeholder">新しいニックネームを入力</string>
+    <string name="room_change_nick_save">保存</string>
+    <string name="room_change_nick_cancel">キャンセル</string>
+    <string name="room_change_nick_empty_error">ニックネームを入力してください</string>
+    <string name="room_change_nick_updated_toast">ニックネームを更新しました</string>
 </resources>

@@ -131,4 +131,14 @@
     <string name="blocked_status_label">Bloqué</string>
     <string name="blocked_contacts_subtitle">Gérer la liste des contacts bloqués</string>
     <string name="drawer_accounts_button">Comptes</string>
+    <string name="room_action_clear_history">Effacer l\'historique</string>
+    <string name="room_action_change_nick">Changer de pseudo</string>
+    <string name="room_action_leave_room">Quitter le salon</string>
+    <string name="room_change_nick_dialog_title">Changer de pseudo</string>
+    <string name="room_change_nick_label">Pseudo</string>
+    <string name="room_change_nick_placeholder">Entrez un nouveau pseudo</string>
+    <string name="room_change_nick_save">Enregistrer</string>
+    <string name="room_change_nick_cancel">Annuler</string>
+    <string name="room_change_nick_empty_error">Le pseudo ne peut pas être vide</string>
+    <string name="room_change_nick_updated_toast">Pseudo mis à jour</string>
 </resources>

@@ -131,4 +131,14 @@
     <string name="blocked_status_label">Заблокирован</string>
     <string name="blocked_contacts_subtitle">Управление списком заблокированных контактов</string>
     <string name="drawer_accounts_button">Аккаунты</string>
+    <string name="room_action_clear_history">Очистить историю</string>
+    <string name="room_action_change_nick">Сменить ник</string>
+    <string name="room_action_leave_room">Покинуть комнату</string>
+    <string name="room_change_nick_dialog_title">Сменить никнейм</string>
+    <string name="room_change_nick_label">Никнейм</string>
+    <string name="room_change_nick_placeholder">Введите новый никнейм</string>
+    <string name="room_change_nick_save">Сохранить</string>
+    <string name="room_change_nick_cancel">Отмена</string>
+    <string name="room_change_nick_empty_error">Никнейм не может быть пустым</string>
+    <string name="room_change_nick_updated_toast">Никнейм обновлён</string>
 </resources>

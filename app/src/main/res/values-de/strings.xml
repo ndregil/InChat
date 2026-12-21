@@ -131,4 +131,14 @@
     <string name="blocked_status_label">Blockiert</string>
     <string name="blocked_contacts_subtitle">Blockierte Kontakte verwalten</string>
     <string name="drawer_accounts_button">Konten</string>
+    <string name="room_action_clear_history">Verlauf löschen</string>
+    <string name="room_action_change_nick">Spitzname ändern</string>
+    <string name="room_action_leave_room">Raum verlassen</string>
+    <string name="room_change_nick_dialog_title">Spitzname ändern</string>
+    <string name="room_change_nick_label">Spitzname</string>
+    <string name="room_change_nick_placeholder">Neuen Spitznamen eingeben</string>
+    <string name="room_change_nick_save">Speichern</string>
+    <string name="room_change_nick_cancel">Abbrechen</string>
+    <string name="room_change_nick_empty_error">Spitzname darf nicht leer sein</string>
+    <string name="room_change_nick_updated_toast">Spitzname aktualisiert</string>
 </resources>

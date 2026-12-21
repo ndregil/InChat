@@ -131,4 +131,14 @@
     <string name="blocked_status_label">Bloqueado</string>
     <string name="blocked_contacts_subtitle">Administrar lista de contactos bloqueados</string>
     <string name="drawer_accounts_button">Cuentas</string>
+    <string name="room_action_clear_history">Borrar historial</string>
+    <string name="room_action_change_nick">Cambiar apodo</string>
+    <string name="room_action_leave_room">Salir de la sala</string>
+    <string name="room_change_nick_dialog_title">Cambiar apodo</string>
+    <string name="room_change_nick_label">Apodo</string>
+    <string name="room_change_nick_placeholder">Ingresa un nuevo apodo</string>
+    <string name="room_change_nick_save">Guardar</string>
+    <string name="room_change_nick_cancel">Cancelar</string>
+    <string name="room_change_nick_empty_error">El apodo no puede estar vacío</string>
+    <string name="room_change_nick_updated_toast">Apodo actualizado</string>
 </resources>

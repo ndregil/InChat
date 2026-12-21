@@ -286,4 +286,14 @@
     <string name="blocked_contacts_subtitle">Kelola daftar kontak yang diblokir</string>
     <string name="room_loading_in_progress">Daftar room sedang di muat, mohon tunggu…</string>
     <string name="drawer_accounts_button">Akun</string>
+    <string name="room_action_clear_history">Hapus riwayat</string>
+    <string name="room_action_change_nick">Ganti Nick</string>
+    <string name="room_action_leave_room">Keluar dari room</string>
+    <string name="room_change_nick_dialog_title">Ganti Nickname</string>
+    <string name="room_change_nick_label">Nickname</string>
+    <string name="room_change_nick_placeholder">Masukkan nickname baru</string>
+    <string name="room_change_nick_save">Simpan</string>
+    <string name="room_change_nick_cancel">Batal</string>
+    <string name="room_change_nick_empty_error">Nickname tidak boleh kosong</string>
+    <string name="room_change_nick_updated_toast">Nickname diperbarui</string>
 </resources>

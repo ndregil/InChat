@@ -287,4 +287,14 @@
     <string name="blocked_contacts_subtitle">Manage blocked contacts list</string>
     <string name="room_loading_in_progress">Loading rooms, please wait…</string>
     <string name="drawer_accounts_button">Accounts</string>
+    <string name="room_action_clear_history">Clear history</string>
+    <string name="room_action_change_nick">Change Nick</string>
+    <string name="room_action_leave_room">Leave room</string>
+    <string name="room_change_nick_dialog_title">Change Nickname</string>
+    <string name="room_change_nick_label">Nickname</string>
+    <string name="room_change_nick_placeholder">Enter new nickname</string>
+    <string name="room_change_nick_save">Save</string>
+    <string name="room_change_nick_cancel">Cancel</string>
+    <string name="room_change_nick_empty_error">Nickname cannot be empty</string>
+    <string name="room_change_nick_updated_toast">Nickname updated</string>
 </resources>

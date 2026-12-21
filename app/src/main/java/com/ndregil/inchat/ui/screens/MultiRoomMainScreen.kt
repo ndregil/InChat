@@ -286,6 +286,8 @@ fun MultiRoomMainScreen(
     var pendingConfirmRoomAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomName by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomIsGroup by rememberSaveable { mutableStateOf(false) }
+    var roomLongPressMenuKey by remember { mutableStateOf<String?>(null) }
+    var changeNickTargetRoom by remember { mutableStateOf<XmppRoom?>(null) }
 
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
     val connectionError by viewModel.connectionError.collectAsStateWithLifecycle()
@@ -1909,18 +1911,76 @@ fun MultiRoomMainScreen(
                                             val roomAvatar = remember(room.jid, room.accountJid, roomListAvatarRevision) {
                                                 viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
                                             }
+                                            val roomLongPressKey = "${room.accountJid.trim().substringBefore("/").lowercase()}|${room.jid.lowercase()}"
                                             val isSelectedRoom = activeRoom?.jid.equals(room.jid, ignoreCase = true) &&
                                                 (activeRoom?.accountJid.isNullOrBlank() || room.accountJid.isBlank() || activeRoom?.accountJid.equals(room.accountJid, ignoreCase = true))
-                                            RoomItemCard(
-                                                room = room,
-                                                isSelected = isSelectedRoom,
-                                                onClick = {
-                                                    viewModel.selectRoom(room.jid, room.accountJid.ifBlank { null })
-                                                },
-                                                roomAvatar = roomAvatar,
-                                                themePrefs = themePrefs,
-                                                showAccountBadge = false
-                                            )
+                                            Box(modifier = Modifier.fillMaxWidth()) {
+                                                RoomItemCard(
+                                                    room = room,
+                                                    isSelected = isSelectedRoom,
+                                                    onClick = {
+                                                        viewModel.selectRoom(room.jid, room.accountJid.ifBlank { null })
+                                                    },
+                                                    onLongClick = {
+                                                        roomLongPressMenuKey = roomLongPressKey
+                                                    },
+                                                    roomAvatar = roomAvatar,
+                                                    themePrefs = themePrefs,
+                                                    showAccountBadge = false
+                                                )
+                                                DropdownMenu(
+                                                    expanded = roomLongPressMenuKey == roomLongPressKey,
+                                                    onDismissRequest = { roomLongPressMenuKey = null },
+                                                    modifier = Modifier.testTag("room_long_press_menu_${room.jid}")
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.room_action_clear_history)) },
+                                                        leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null) },
+                                                        onClick = {
+                                                            roomLongPressMenuKey = null
+                                                            pendingConfirmActionType = RoomActionConfirmationType.CLEAR_CHAT_HISTORY.name
+                                                            pendingConfirmRoomJid = room.jid
+                                                            pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
+                                                            pendingConfirmRoomName = room.name
+                                                            pendingConfirmRoomIsGroup = room.isGroupChat
+                                                        },
+                                                        modifier = Modifier.testTag("room_menu_clear_history_${room.jid}")
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.room_action_change_nick)) },
+                                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                                        onClick = {
+                                                            roomLongPressMenuKey = null
+                                                            changeNickTargetRoom = room
+                                                        },
+                                                        modifier = Modifier.testTag("room_menu_change_nick_${room.jid}")
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                text = stringResource(R.string.room_action_leave_room),
+                                                                color = MaterialTheme.colorScheme.error
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.error
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            roomLongPressMenuKey = null
+                                                            pendingConfirmActionType = RoomActionConfirmationType.LEAVE_ROOM.name
+                                                            pendingConfirmRoomJid = room.jid
+                                                            pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
+                                                            pendingConfirmRoomName = room.name
+                                                            pendingConfirmRoomIsGroup = room.isGroupChat
+                                                        },
+                                                        modifier = Modifier.testTag("room_menu_leave_room_${room.jid}")
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -4811,6 +4871,85 @@ fun MultiRoomMainScreen(
                     modifier = Modifier.testTag("btn_cancel_room_action")
                 ) {
                     Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    changeNickTargetRoom?.let { targetRoom ->
+        val initialNick = remember(targetRoom.jid, targetRoom.accountJid, targetRoom.myNickname) {
+            targetRoom.myNickname.ifBlank {
+                currentAccount.nickname.ifBlank { currentAccount.username }
+            }
+        }
+        var nickInput by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(initialNick) }
+        var showEmptyNickError by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
+        val nickUpdatedToast = stringResource(R.string.room_change_nick_updated_toast)
+        AlertDialog(
+            onDismissRequest = { changeNickTargetRoom = null },
+            title = {
+                Text(
+                    text = stringResource(R.string.room_change_nick_dialog_title),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = targetRoom.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    OutlinedTextField(
+                        value = nickInput,
+                        onValueChange = {
+                            nickInput = it
+                            if (showEmptyNickError && it.isNotBlank()) {
+                                showEmptyNickError = false
+                            }
+                        },
+                        label = { Text(stringResource(R.string.room_change_nick_label)) },
+                        placeholder = { Text(stringResource(R.string.room_change_nick_placeholder)) },
+                        singleLine = true,
+                        isError = showEmptyNickError,
+                        supportingText = if (showEmptyNickError) {
+                            { Text(stringResource(R.string.room_change_nick_empty_error)) }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("room_change_nick_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = nickInput.trim()
+                        if (trimmed.isBlank()) {
+                            showEmptyNickError = true
+                            return@Button
+                        }
+                        viewModel.updateRoomNickname(
+                            roomJid = targetRoom.jid,
+                            nickname = trimmed,
+                            accountJid = targetRoom.accountJid.ifBlank { null }
+                        )
+                        Toast.makeText(context, nickUpdatedToast, Toast.LENGTH_SHORT).show()
+                        changeNickTargetRoom = null
+                    },
+                    modifier = Modifier.testTag("btn_save_room_nick")
+                ) {
+                    Text(stringResource(R.string.room_change_nick_save))
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { changeNickTargetRoom = null },
+                    modifier = Modifier.testTag("btn_cancel_room_nick")
+                ) {
+                    Text(stringResource(R.string.room_change_nick_cancel))
                 }
             }
         )
