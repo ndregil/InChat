@@ -141,4 +141,5 @@
     <string name="room_change_nick_cancel">Отмена</string>
     <string name="room_change_nick_empty_error">Никнейм не может быть пустым</string>
     <string name="room_change_nick_updated_toast">Никнейм обновлён</string>
+    <string name="room_change_nick_failed_toast">Не удалось обновить никнейм</string>
 </resources>

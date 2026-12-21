@@ -141,4 +141,5 @@
     <string name="room_change_nick_cancel">キャンセル</string>
     <string name="room_change_nick_empty_error">ニックネームを入力してください</string>
     <string name="room_change_nick_updated_toast">ニックネームを更新しました</string>
+    <string name="room_change_nick_failed_toast">ニックネームの更新に失敗しました</string>
 </resources>

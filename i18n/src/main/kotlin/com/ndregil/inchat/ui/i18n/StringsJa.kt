@@ -1181,4 +1181,7 @@ object JapaneseStrings : AppStrings {
     override val omemoBtbvDesc = "Blind Trust Before Verification: メッセージ送信が中断されないよう、相手の新しいデバイス鍵を自動的に信頼します。"
     override val omemoCompatibilityTitle = "OMEMO と OpenPGP の互換性"
     override val omemoCompatibilityDesc = "• OMEMO (XEP-0384): 前方秘匿性 (PFS) を備えた Signal Protocol アルゴリズムを使用し、Conversations、Dino、Gajim、Monocles、Siskin IM などの XMPP クライアントと互換性があります。\n• OpenPGP (XEP-0027 / XEP-0373): デスクトップクライアントからの OpenPGP 暗号化メッセージもチャット履歴で自動検出されます。\n• 使い方: 1対1のダイレクトチャットで、上部バーまたは入力欄横の鍵アイコンをタップして暗号化を有効/無効にします。"
+    override val bookmarkNameEmptyError = "ルーム名を空にすることはできません。"
+    override val bookmarkNickEmptyError = "ニックネームを空にすることはできません。"
+    override val bookmarkSaveFailedPrefix = "ブックマークの保存に失敗しました:"
 }

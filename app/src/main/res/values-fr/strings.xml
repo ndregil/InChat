@@ -141,4 +141,5 @@
     <string name="room_change_nick_cancel">Annuler</string>
     <string name="room_change_nick_empty_error">Le pseudo ne peut pas être vide</string>
     <string name="room_change_nick_updated_toast">Pseudo mis à jour</string>
+    <string name="room_change_nick_failed_toast">Échec de la mise à jour du pseudo</string>
 </resources>

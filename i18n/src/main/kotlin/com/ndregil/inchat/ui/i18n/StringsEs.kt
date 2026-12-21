@@ -1181,4 +1181,7 @@ object SpanishStrings : AppStrings {
     override val omemoBtbvDesc = "Blind Trust Before Verification: Confía automáticamente en las nuevas claves de dispositivo de tus contactos para evitar interrupciones al enviar mensajes."
     override val omemoCompatibilityTitle = "Compatibilidad con OMEMO y OpenPGP"
     override val omemoCompatibilityDesc = "• OMEMO (XEP-0384): Utiliza el algoritmo Signal Protocol con secreto perfecto hacia adelante (PFS), compatible con clientes XMPP como Conversations, Dino, Gajim, Monocles y Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): Los mensajes cifrados con OpenPGP desde clientes de escritorio también se detectan automáticamente en el historial.\n• Cómo usar: En un chat directo (1 a 1), toca el icono del candado en la barra superior o junto al campo de texto para activar o desactivar el cifrado."
+    override val bookmarkNameEmptyError = "El nombre de la sala no puede estar vacío."
+    override val bookmarkNickEmptyError = "El apodo no puede estar vacío."
+    override val bookmarkSaveFailedPrefix = "No se pudo guardar el marcador:"
 }

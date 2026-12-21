@@ -141,4 +141,5 @@
     <string name="room_change_nick_cancel">Abbrechen</string>
     <string name="room_change_nick_empty_error">Spitzname darf nicht leer sein</string>
     <string name="room_change_nick_updated_toast">Spitzname aktualisiert</string>
+    <string name="room_change_nick_failed_toast">Spitzname konnte nicht aktualisiert werden</string>
 </resources>

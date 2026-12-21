@@ -56,35 +56,29 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.scale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.xmppdata.R as XmppDataR
 import com.ndregil.inchat.data.model.ConnectionStatus
-import com.ndregil.inchat.data.model.UserPresence
-import com.ndregil.inchat.data.model.UserStory
 import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.util.Locale
 
 @Composable
@@ -133,13 +127,6 @@ fun DrawerAccountHeader(
     currentAccount: XmppAccount,
     connectionStatus: ConnectionStatus,
     myAvatar: ByteArray?,
-    myPresence: UserPresence,
-    myStatusMessage: String,
-    stories: List<UserStory>,
-    onPresenceChange: (UserPresence) -> Unit,
-    onOpenStories: () -> Unit,
-    onAddStory: () -> Unit,
-    onUpdateAvatar: (() -> Unit)? = null,
     savedAccounts: List<XmppAccount> = emptyList(),
     onSwitchAccount: (String) -> Unit = {},
     onAddAccount: () -> Unit = {},
@@ -154,27 +141,32 @@ fun DrawerAccountHeader(
     onEditProfile: (String) -> Unit = {},
     onEditAccount: (String) -> Unit = {},
     getAccountAvatar: (String) -> ByteArray? = { null },
+    avatarRevision: Int = 0,
     showLogo: Boolean = true
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
-        val key = currentAccount.jid.trim().substringBefore("/").lowercase()
-        if (key.isNotBlank()) accountConnectionStatuses[key] ?: connectionStatus else connectionStatus
+    val currentKey = currentAccount.jid.trim().substringBefore("/").lowercase()
+    val focusedStatus = remember(currentKey, currentAccount.isActive, accountConnectionStatuses, connectionStatus, savedAccounts.size) {
+        when {
+            !currentAccount.isActive -> ConnectionStatus.DISCONNECTED
+            currentKey.isNotBlank() && accountConnectionStatuses.containsKey(currentKey) ->
+                accountConnectionStatuses[currentKey] ?: ConnectionStatus.DISCONNECTED
+            savedAccounts.size <= 1 -> connectionStatus
+            else -> ConnectionStatus.DISCONNECTED
+        }
     }
-    val onlineAccountsCount = remember(savedAccounts, accountConnectionStatuses, currentAccount.jid, focusedStatus) {
+    val onlineAccountsCount = remember(savedAccounts, accountConnectionStatuses, currentKey, focusedStatus) {
         savedAccounts.count { acc ->
+            if (!acc.isActive) return@count false
             val key = acc.jid.trim().substringBefore("/").lowercase()
             val st = accountConnectionStatuses[key]
-                ?: if (acc.jid.equals(currentAccount.jid, ignoreCase = true)) focusedStatus else ConnectionStatus.DISCONNECTED
+                ?: if (key.isNotBlank() && key == currentKey) focusedStatus else ConnectionStatus.DISCONNECTED
             st == ConnectionStatus.CONNECTED
         }
     }
 
-    val isConnected = focusedStatus == ConnectionStatus.CONNECTED
-
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var accountToRemove by remember { mutableStateOf<XmppAccount?>(null) }
-    val drawerMenuScope = rememberCoroutineScope()
 
     Column(modifier = modifier.fillMaxWidth()) {
         // A. Baris Logo
@@ -186,7 +178,7 @@ fun DrawerAccountHeader(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
                 .testTag("drawer_account_card"),
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(
@@ -197,7 +189,7 @@ fun DrawerAccountHeader(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(10.dp)
+                    .padding(8.dp)
             ) {
                 TextButton(
                     onClick = { showAccountSwitcher = !showAccountSwitcher },
@@ -232,10 +224,10 @@ fun DrawerAccountHeader(
                 }
 
                 AnimatedVisibility(visible = showAccountSwitcher) {
-                    Column(
+                        Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp)
+                            .padding(top = 6.dp)
                             .background(
                                 MaterialTheme.colorScheme.surface,
                                 RoundedCornerShape(10.dp)
@@ -245,7 +237,7 @@ fun DrawerAccountHeader(
                                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                 RoundedCornerShape(10.dp)
                             )
-                            .padding(8.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -276,12 +268,17 @@ fun DrawerAccountHeader(
                         Spacer(modifier = Modifier.height(4.dp))
 
                         savedAccounts.forEach { acc ->
-                            val isFocused = acc.jid.equals(currentAccount.jid, ignoreCase = true)
                             val accKey = acc.jid.trim().substringBefore("/").lowercase()
-                            val accStatus = accountConnectionStatuses[accKey]
-                                ?: if (isFocused) focusedStatus else ConnectionStatus.DISCONNECTED
+                            key(accKey.ifBlank { acc.jid }) {
+                            val isFocused = accKey.isNotBlank() && accKey == currentKey
+                            val accStatus = if (!acc.isActive) {
+                                ConnectionStatus.DISCONNECTED
+                            } else {
+                                accountConnectionStatuses[accKey]
+                                    ?: if (isFocused) focusedStatus else ConnectionStatus.DISCONNECTED
+                            }
                             val accError = accountConnectionErrors[accKey]
-                            val accAvatarBytes = remember(acc.jid, myAvatar) {
+                            val accAvatarBytes = remember(acc.jid, myAvatar, avatarRevision, isFocused) {
                                 getAccountAvatar(acc.jid) ?: if (isFocused) myAvatar else null
                             }
                             val accBitmap = remember(accAvatarBytes) {
@@ -318,7 +315,7 @@ fun DrawerAccountHeader(
                                     .testTag("drawer_account_item_${acc.jid}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(contentAlignment = Alignment.BottomEnd) {
@@ -361,7 +358,7 @@ fun DrawerAccountHeader(
                                         )
                                     }
 
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
 
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -396,11 +393,10 @@ fun DrawerAccountHeader(
                                             .testTag("drawer_switch_account_${acc.jid}")
                                     )
 
-                                    var showDrawerAccMenu by remember(acc.jid) { mutableStateOf(false) }
+                                    var showDrawerAccMenu by remember(accKey) { mutableStateOf(false) }
                                     val runAfterMenuDismiss: (Boolean, () -> Unit) -> Unit = { collapseSwitcher, action ->
-                                        showDrawerAccMenu = false
-                                        drawerMenuScope.launch {
-                                            delay(90L)
+                                        if (showDrawerAccMenu) {
+                                            showDrawerAccMenu = false
                                             if (collapseSwitcher) {
                                                 showAccountSwitcher = false
                                             }
@@ -519,6 +515,7 @@ fun DrawerAccountHeader(
                                     }
                                 }
                             }
+                            }
                         }
 
                         HorizontalDivider(
@@ -579,15 +576,20 @@ fun DrawerAccountHeader(
                                 onClick = {
                                     val jid = targetAcc.jid
                                     accountToRemove = null
+                                    showAccountSwitcher = false
                                     onRemoveAccount(jid)
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.testTag("btn_confirm_remove_account")
                             ) {
                                 Text(strings.removeAccountAction)
                             }
                         },
                         dismissButton = {
-                            TextButton(onClick = { accountToRemove = null }) {
+                            TextButton(
+                                onClick = { accountToRemove = null },
+                                modifier = Modifier.testTag("btn_cancel_remove_account")
+                            ) {
                                 Text(strings.cancel)
                             }
                         }

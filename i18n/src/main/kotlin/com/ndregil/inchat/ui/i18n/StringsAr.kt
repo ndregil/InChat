@@ -1181,4 +1181,7 @@ object ArabicStrings : AppStrings {
     override val omemoBtbvDesc = "الوثوق المبدئي قبل التحقق: الوثوق تلقائياً بمفاتيح الأجهزة الجديدة لجهات الاتصال حتى لا ينقطع إرسال الرسائل."
     override val omemoCompatibilityTitle = "توافق OMEMO وOpenPGP"
     override val omemoCompatibilityDesc = "• OMEMO (XEP-0384): يستخدم خوارزمية Signal Protocol مع السرية الأمامية التامة (PFS)، وهو متوافق مع عملاء XMPP مثل Conversations وDino وGajim وMonocles وSiskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): يتم أيضاً اكتشاف الرسائل المشفرة بـ OpenPGP من عملاء سطح المكتب تلقائياً في سجل الدردشة.\n• طريقة الاستخدام: في المحادثة المباشرة (1-on-1)، اضغط على أيقونة القفل في الشريط العلوي أو بجانب حقل الإدخال لتفعيل التشفير أو تعطيله."
+    override val bookmarkNameEmptyError = "لا يمكن أن يكون اسم الغرفة فارغاً."
+    override val bookmarkNickEmptyError = "لا يمكن أن يكون الاسم المستعار فارغاً."
+    override val bookmarkSaveFailedPrefix = "فشل حفظ الإشارة المرجعية:"
 }

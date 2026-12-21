@@ -97,12 +97,12 @@ fun AccountConnectionScreen(
             lastErrorMessage
         }
     }
-    var activeTabMode by remember(initialTab) {
+    var activeTabMode by remember(initialTab, focusedKey) {
         mutableIntStateOf(if (initialTab == 2) 2 else 1)
     }
 
     var jidInput by remember(currentAccount) { mutableStateOf(currentAccount.jid) }
-    var passwordInput by remember { mutableStateOf("") }
+    var passwordInput by remember(focusedKey) { mutableStateOf("") }
     var nicknameInput by remember(currentAccount) { mutableStateOf(currentAccount.nickname) }
     var hostInput by remember(currentAccount) { mutableStateOf(currentAccount.host) }
     var portInput by remember(currentAccount) { mutableStateOf(currentAccount.port.toString()) }
@@ -111,7 +111,7 @@ fun AccountConnectionScreen(
     var showLoginAdvancedOptions by remember(currentAccount) {
         mutableStateOf(currentAccount.host.isNotBlank() || currentAccount.port != 5222 || !currentAccount.useTls)
     }
-    var loginValidationError by remember { mutableStateOf<String?>(null) }
+    var loginValidationError by remember(focusedKey) { mutableStateOf<String?>(null) }
 
     var backupPassphrase by remember { mutableStateOf("") }
     var backupValidationError by remember { mutableStateOf<String?>(null) }

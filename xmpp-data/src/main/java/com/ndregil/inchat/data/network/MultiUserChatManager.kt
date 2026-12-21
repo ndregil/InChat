@@ -192,14 +192,18 @@ class MultiUserChatManager(
     private val _topicUpdates = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
     val topicUpdates: SharedFlow<Pair<String, String>> = _topicUpdates.asSharedFlow()
 
+    // Flow of our own nickname changes confirmed by server (XEP-0045 303 / changeNickname): Pair(roomJid, newNickname)
+    private val _selfNicknameUpdates = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
+    val selfNicknameUpdates: SharedFlow<Pair<String, String>> = _selfNicknameUpdates.asSharedFlow()
+
     // State flow of bookmarks from the server (XEP-0048)
     private val _serverBookmarks = MutableStateFlow<List<BookmarkedConference>>(emptyList())
     val serverBookmarks: StateFlow<List<BookmarkedConference>> = _serverBookmarks.asStateFlow()
 
-    // Cache of occupant presence states per room: roomJid -> (nickname -> Pair(UserPresence, statusText))
-    private val roomOccupantPresenceCache = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<com.ndregil.inchat.data.model.UserPresence, String>>>()
+    // Cache of occupant presence states per room: normalizedRoomJid -> (lowercaseNickname -> Pair(UserPresence, statusText))
+    private val roomOccupantPresenceCache = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Pair<com.ndregil.inchat.data.model.UserPresence, String>>>()
 
-    // Real-time occupant client caps cache per room: roomJid -> (nickname -> ClientCaps)
+    // Real-time occupant client caps cache per room: normalizedRoomJid -> (nickname -> ClientCaps)
     private val roomOccupantCapsCache = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, com.ndregil.inchat.data.model.ClientCaps>>()
 
     private val updateJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
@@ -780,21 +784,48 @@ class MultiUserChatManager(
     }
 
     /**
-     * Changes user nickname in a joined MUC room (XEP-0045 7.6).
+     * Returns the live confirmed nickname for a joined room, if available.
      */
-    suspend fun changeNickname(roomJid: String, newNickname: String): Result<Unit> = withContext(Dispatchers.IO) {
+    fun getRoomNickname(roomJid: String): String? {
+        val norm = roomJid.trim().lowercase()
+        val muc = getMultiUserChat(roomJid)
+        return muc?.nickname?.toString()?.takeIf { it.isNotBlank() }
+            ?: roomNicknames[norm]?.takeIf { it.isNotBlank() }
+            ?: roomNicknames[roomJid]?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Changes user nickname in a joined MUC room (XEP-0045 7.6).
+     * Returns the confirmed nickname from the server on success.
+     */
+    suspend fun changeNickname(roomJid: String, newNickname: String): Result<String> = withContext(Dispatchers.IO) {
+        val cleanNick = newNickname.trim()
+        if (cleanNick.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Nickname cannot be empty."))
+        }
         val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(
             IllegalStateException("Room $roomJid is not joined.")
         )
         try {
-            val nick = Resourcepart.from(newNickname.trim())
-            muc.changeNickname(nick)
             val norm = roomJid.trim().lowercase()
-            roomNicknames[roomJid] = nick.toString()
-            roomNicknames[norm] = nick.toString()
-            Result.success(Unit)
+            val oldNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
+                ?: roomNicknames[norm]
+                ?: roomNicknames[roomJid]
+            val nick = Resourcepart.from(cleanNick)
+            muc.changeNickname(nick)
+            val actualNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() } ?: nick.toString()
+            roomNicknames[roomJid] = actualNick
+            roomNicknames[norm] = actualNick
+            if (!oldNick.isNullOrBlank() && !oldNick.equals(actualNick, ignoreCase = true)) {
+                roomOccupantPresenceCache[norm]?.let { cache ->
+                    cache.remove(oldNick.lowercase())?.let { prev ->
+                        cache[actualNick.lowercase()] = prev
+                    }
+                }
+            }
+            Result.success(actualNick)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to change nickname in $roomJid to '$newNickname': ${e.message}", e)
+            Log.e(TAG, "Failed to change nickname in $roomJid to '$cleanNick': ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -1762,9 +1793,15 @@ class MultiUserChatManager(
         onMessageReceived: (XmppMessage) -> Unit
     ): MucMessageListener? {
         val muc = getMultiUserChat(roomJid) ?: return null
+        val norm = roomJid.trim().lowercase()
         val listener = MucMessageListener(
             roomJid = roomJid,
-            myNicknameProvider = { roomNicknames[roomJid] ?: roomNicknames[roomJid.trim().lowercase()] ?: "" },
+            myNicknameProvider = {
+                muc.nickname?.toString()?.takeIf { it.isNotBlank() }
+                    ?: roomNicknames[norm]
+                    ?: roomNicknames[roomJid]
+                    ?: ""
+            },
             onMessageProcessed = { msg ->
                 val resolvedSenderJid = resolveRealSenderJid(roomJid, muc, msg)
                 avatarManager.getAvatar(resolvedSenderJid)
@@ -1914,6 +1951,8 @@ class MultiUserChatManager(
                 
                 val strings = getCurrentStrings()
                 val nick = participant?.resourceOrNull?.toString() ?: strings.personFallback
+                roomOccupantPresenceCache[norm]?.remove(nick.lowercase())
+                roomOccupantPresenceCache[roomJid]?.remove(nick.lowercase())
                 roomOccupantPresenceCache[roomJid]?.remove(nick)
                 val body = String.format(strings.sysLeftRoom, nick)
                 val systemMsg = XmppMessage(
@@ -2137,10 +2176,50 @@ class MultiUserChatManager(
             }
 
             override fun nicknameChanged(participant: EntityFullJid?, newNickname: Resourcepart?) {
-                updateOccupantsForRoom(roomJid, muc)
                 val strings = getCurrentStrings()
-                val oldNick = participant?.resourceOrNull?.toString() ?: strings.personFallback
-                val newNick = newNickname?.toString() ?: strings.nicknamePlaceholder
+                val rawOldNick = participant?.resourceOrNull?.toString()?.takeIf { it.isNotBlank() }
+                val rawNewNick = newNickname?.toString()?.takeIf { it.isNotBlank() }
+                val oldNick = rawOldNick ?: strings.personFallback
+                val newNick = rawNewNick ?: strings.nicknamePlaceholder
+
+                if (rawOldNick != null && rawNewNick != null) {
+                    val effectiveMyNick = roomNicknames[norm]?.takeIf { it.isNotBlank() }
+                        ?: roomNicknames[roomJid]?.takeIf { it.isNotBlank() }
+                        ?: myNickname
+                    val mucLiveNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
+                    val isSelfRename = rawOldNick.equals(effectiveMyNick, ignoreCase = true) ||
+                        (mucLiveNick != null && rawNewNick.equals(mucLiveNick, ignoreCase = true) && !rawOldNick.equals(rawNewNick, ignoreCase = true))
+                    if (isSelfRename) {
+                        roomNicknames[roomJid] = rawNewNick
+                        roomNicknames[norm] = rawNewNick
+                        _selfNicknameUpdates.tryEmit(Pair(roomJid, rawNewNick))
+                    }
+
+                    roomOccupantPresenceCache[norm]?.let { presenceCache ->
+                        val prevPresence = presenceCache.remove(rawOldNick.lowercase())
+                            ?: presenceCache.remove(rawOldNick)
+                        if (prevPresence != null) {
+                            presenceCache[rawNewNick.lowercase()] = prevPresence
+                        }
+                    }
+
+                    roomOccupantCapsCache[norm]?.let { capsCache ->
+                        val oldKey = if (capsCache.containsKey(rawOldNick)) {
+                            rawOldNick
+                        } else {
+                            capsCache.keys.firstOrNull { it.equals(rawOldNick, ignoreCase = true) }
+                        }
+                        if (oldKey != null) {
+                            capsCache.remove(oldKey)?.let { cachedCaps ->
+                                capsCache[rawNewNick] = cachedCaps
+                            }
+                        }
+                    }
+                } else if (rawOldNick != null) {
+                    roomOccupantPresenceCache[norm]?.remove(rawOldNick.lowercase())
+                }
+
+                updateOccupantsForRoom(roomJid, muc)
                 val body = String.format(strings.sysNicknameChanged, oldNick, newNick)
                 val msg = XmppMessage(
                     id = java.util.UUID.randomUUID().toString(),
@@ -2257,8 +2336,9 @@ class MultiUserChatManager(
                 val userPresence = presence.toUserPresence()
                 val customStatus = presence.status ?: ""
 
-                val roomCache = roomOccupantPresenceCache.getOrPut(roomJid) { mutableMapOf() }
-                val prev = roomCache[nick]
+                val roomCache = roomOccupantPresenceCache.computeIfAbsent(norm) { java.util.concurrent.ConcurrentHashMap() }
+                val nickCacheKey = nick.lowercase()
+                val prev = roomCache[nickCacheKey]
                 val currentPair = Pair(userPresence, customStatus)
                 val presenceChanged = prev != currentPair
 
@@ -2268,7 +2348,7 @@ class MultiUserChatManager(
                 }
 
                 if (presenceChanged) {
-                    roomCache[nick] = currentPair
+                    roomCache[nickCacheKey] = currentPair
 
                     // Only emit status message if this is a subsequent change (avoid initial spam on join)
                     val effectiveMyNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
@@ -2356,7 +2436,9 @@ class MultiUserChatManager(
      */
     fun getOccupantCaps(roomJid: String, nickname: String): com.ndregil.inchat.data.model.ClientCaps? {
         val norm = roomJid.trim().lowercase()
-        val roomCached = roomOccupantCapsCache[norm]?.get(nickname) ?: roomOccupantCapsCache[roomJid]?.get(nickname)
+        val roomMap = roomOccupantCapsCache[norm] ?: roomOccupantCapsCache[roomJid]
+        val roomCached = roomMap?.get(nickname)
+            ?: roomMap?.entries?.firstOrNull { it.key.equals(nickname, ignoreCase = true) }?.value
         if (roomCached != null) return roomCached
         val occupants = getOccupants(roomJid)
         val occupant = occupants.firstOrNull { it.nickname.equals(nickname, ignoreCase = true) }

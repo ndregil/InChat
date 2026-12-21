@@ -1298,6 +1298,9 @@ interface AppStrings {
     val omemoBtbvDesc: String get() = "Blind Trust Before Verification: Automatically trusts new device keys from contacts so messaging is not interrupted."
     val omemoCompatibilityTitle: String get() = "OMEMO & OpenPGP Compatibility"
     val omemoCompatibilityDesc: String get() = "• OMEMO (XEP-0384): Uses the Signal Protocol algorithm with Perfect Forward Secrecy (PFS), compatible with XMPP clients such as Conversations, Dino, Gajim, Monocles, and Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): OpenPGP encrypted messages from desktop clients are also automatically detected in chat history.\n• How to Use: In a direct (1-on-1) chat, tap the Lock icon in the top bar or next to the input field to enable/disable encryption."
+    val bookmarkNameEmptyError: String get() = "Room name cannot be empty."
+    val bookmarkNickEmptyError: String get() = "Nickname cannot be empty."
+    val bookmarkSaveFailedPrefix: String get() = "Failed to save bookmark:"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

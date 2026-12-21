@@ -141,4 +141,5 @@
     <string name="room_change_nick_cancel">إلغاء</string>
     <string name="room_change_nick_empty_error">لا يمكن أن يكون اللقب فارغاً</string>
     <string name="room_change_nick_updated_toast">تم تحديث اللقب</string>
+    <string name="room_change_nick_failed_toast">فشل تحديث اللقب</string>
 </resources>

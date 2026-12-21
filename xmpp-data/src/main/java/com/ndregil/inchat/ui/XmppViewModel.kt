@@ -162,9 +162,10 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun focusAccount(jid: String) {
+    fun focusAccount(jid: String, onFocused: (() -> Unit)? = null) {
         viewModelScope.launch {
             repository.focusAccount(jid)
+            onFocused?.invoke()
         }
     }
 
@@ -642,8 +643,17 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             isSyncingBookmarks.value = true
             try {
-                repository.syncServerBookmarks(accountJid)
-                autoJoinToastStatus.value = "Favorit berhasil disinkronkan dari server."
+                val result = repository.syncServerBookmarks(accountJid)
+                result.fold(
+                    onSuccess = {
+                        autoJoinToastStatus.value = "Favorit berhasil disinkronkan dari server."
+                    },
+                    onFailure = { err ->
+                        val msg = err.localizedMessage ?: err.message ?: "Terjadi kesalahan"
+                        Log.e("XmppViewModel", "Gagal sinkronisasi favorit: $msg", err)
+                        autoJoinToastStatus.value = "Gagal sinkronisasi: $msg"
+                    }
+                )
             } catch (e: Exception) {
                 Log.e("XmppViewModel", "Gagal sinkronisasi favorit: ${e.message}")
                 autoJoinToastStatus.value = "Gagal sinkronisasi: ${e.message}"
@@ -2279,12 +2289,34 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val validNick = if (nickname.isNotBlank()) nickname.trim() else accModel.nickname
-            val result = repository.joinRoom(validJid, roomName.trim(), validNick, topic.trim(), password, accountJid = acctArg)
+            val cleanPassword = password.trim()
+            val result = repository.joinRoom(
+                roomJid = validJid,
+                name = roomName.trim(),
+                nickname = validNick,
+                topic = topic.trim(),
+                password = cleanPassword,
+                accountJid = acctArg,
+                saveToBookmarks = saveToBookmarks
+            )
 
             result.fold(
                 onSuccess = {
                     if (saveToBookmarks) {
-                        repository.saveRoom(validJid, roomName.trim(), validNick, topic.trim(), password, accountJid = acctArg)
+                        val saveRes = repository.saveRoom(
+                            roomJid = validJid,
+                            roomName = roomName.trim(),
+                            nickname = validNick,
+                            topic = topic.trim(),
+                            password = cleanPassword.ifBlank { null },
+                            accountJid = acctArg,
+                            assumeGroupChat = true
+                        )
+                        if (saveRes.isFailure) {
+                            autoJoinToastStatus.value = saveRes.exceptionOrNull()?.localizedMessage
+                                ?: saveRes.exceptionOrNull()?.message
+                                ?: "Gagal menyimpan bookmark ke server."
+                        }
                     }
                     if (selectOnSuccess) {
                         val matched = allRooms.value.find {
@@ -2321,12 +2353,13 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 (acct.isBlank() || it.accountJid.equals(acct, ignoreCase = true))
         } ?: allRooms.value.find { it.jid.equals(roomJid, ignoreCase = true) }
         val roomName = room?.name ?: roomJid.substringBefore("@")
-        val save = room?.isBookmarked ?: true
+        val save = room == null
         joinOrCreateRoom(
             roomJid = roomJid,
             roomName = roomName,
             nickname = nickname,
-            password = password ?: (room?.password ?: ""),
+            topic = room?.topic.orEmpty(),
+            password = password?.trim()?.takeIf { it.isNotEmpty() } ?: room?.password.orEmpty(),
             saveToBookmarks = save,
             accountJid = acct.ifBlank { null }
         )
@@ -2346,20 +2379,39 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         topic: String = "",
         password: String? = null,
         accountJid: String? = null,
-        isAutoJoin: Boolean? = null
+        isAutoJoin: Boolean? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
     ) {
         val acct = normalizeAccountKey(accountJid ?: currentAccount.value.jid)
         val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
         viewModelScope.launch {
-            val validJid = if (roomJid.contains("@")) {
-                roomJid
+            val cleanInput = roomJid.trim().substringBefore("/")
+            val validJid = if (cleanInput.contains("@")) {
+                cleanInput
             } else {
                 val accountDomain = accModel.domain.trim()
                 val fallbackMucDomain = if (accountDomain.isNotBlank()) "conference.$accountDomain" else "conference.conversations.im"
-                "$roomJid@$fallbackMucDomain"
+                "$cleanInput@$fallbackMucDomain"
             }
-            val validNick = if (nickname.isNotBlank()) nickname else accModel.nickname
-            repository.saveRoom(validJid, roomName, validNick, topic, password, accountJid = acct.ifBlank { null }, isAutoJoin = isAutoJoin)
+            val validNick = if (nickname.isNotBlank()) nickname.trim() else accModel.nickname
+            val res = repository.saveRoom(
+                roomJid = validJid,
+                roomName = roomName.trim(),
+                nickname = validNick,
+                topic = topic.trim(),
+                password = password?.trim()?.takeIf { it.isNotEmpty() },
+                accountJid = acct.ifBlank { null },
+                isAutoJoin = isAutoJoin,
+                assumeGroupChat = true
+            )
+            if (res.isFailure) {
+                val msg = res.exceptionOrNull()?.localizedMessage ?: res.exceptionOrNull()?.message ?: "Gagal menyimpan bookmark"
+                Log.e("XmppViewModel", "Gagal menyimpan bookmark $validJid: $msg")
+                if (onResult == null) {
+                    roomConfigStatus.value = msg
+                }
+            }
+            onResult?.invoke(res)
         }
     }
 
@@ -3249,13 +3301,23 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateRoomNickname(roomJid: String, nickname: String, accountJid: String? = null) {
+    fun updateRoomNickname(
+        roomJid: String,
+        nickname: String,
+        accountJid: String? = null,
+        onResult: ((Result<String>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         viewModelScope.launch {
             val result = repository.updateRoomNickname(roomJid, nickname, acct.ifBlank { null })
             if (result.isFailure) {
-                Log.e("XmppViewModel", "Gagal mengganti nickname di room $roomJid: ${result.exceptionOrNull()?.message}")
+                val msg = result.exceptionOrNull()?.localizedMessage ?: result.exceptionOrNull()?.message
+                Log.e("XmppViewModel", "Gagal mengganti nickname di room $roomJid: $msg")
+                if (onResult == null) {
+                    roomConfigStatus.value = msg?.takeIf { it.isNotBlank() } ?: "Gagal mengganti nickname"
+                }
             }
+            onResult?.invoke(result)
         }
     }
 
@@ -3279,10 +3341,24 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateBookmarkDetails(roomJid: String, newName: String, newNick: String, accountJid: String? = null) {
+    fun updateBookmarkDetails(
+        roomJid: String,
+        newName: String,
+        newNick: String,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         viewModelScope.launch {
-            repository.updateBookmarkRoomNameAndNick(roomJid, newName, newNick, acct.ifBlank { null })
+            val result = repository.updateBookmarkRoomNameAndNick(roomJid, newName, newNick, acct.ifBlank { null })
+            if (result.isFailure) {
+                val msg = result.exceptionOrNull()?.localizedMessage ?: result.exceptionOrNull()?.message
+                Log.e("XmppViewModel", "Gagal memperbarui nickname bookmark $roomJid: $msg")
+                if (onResult == null) {
+                    roomConfigStatus.value = msg?.takeIf { it.isNotBlank() } ?: "Gagal mengganti nickname"
+                }
+            }
+            onResult?.invoke(result)
         }
     }
 

@@ -227,6 +227,26 @@ private data class VideoThumbnailResult(
     val durationMs: Long
 )
 
+private object VideoThumbnailCache {
+    private val cache = object : android.util.LruCache<String, VideoThumbnailResult>(48) {}
+
+    fun get(key: String): VideoThumbnailResult? {
+        val entry = cache.get(key) ?: return null
+        val bmp = entry.bitmap
+        if (bmp != null && bmp.isRecycled) {
+            cache.remove(key)
+            return null
+        }
+        return entry
+    }
+
+    fun put(key: String, value: VideoThumbnailResult) {
+        if (value.bitmap != null && !value.bitmap.isRecycled) {
+            cache.put(key, value)
+        }
+    }
+}
+
 @Composable
 fun VideoFrameThumbnail(
     source: Any?,
@@ -234,15 +254,26 @@ fun VideoFrameThumbnail(
     showPlayBadge: Boolean = true,
     showDurationBadge: Boolean = false,
     badgeSize: Dp = 22.dp,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    maxThumbSizePx: Int = 720
 ) {
     val context = LocalContext.current
+    val cacheKey = remember(source, maxThumbSizePx) {
+        if (source == null) null else "${source}|$maxThumbSizePx"
+    }
     val thumbResult by produceState(
-        initialValue = VideoThumbnailResult(null, 0L),
-        key1 = source
+        initialValue = cacheKey?.let { VideoThumbnailCache.get(it) } ?: VideoThumbnailResult(null, 0L),
+        key1 = cacheKey
     ) {
+        if (source == null || cacheKey == null) {
+            value = VideoThumbnailResult(null, 0L)
+            return@produceState
+        }
+        VideoThumbnailCache.get(cacheKey)?.let { cached ->
+            value = cached
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
-            if (source == null) return@withContext VideoThumbnailResult(null, 0L)
             val retriever = MediaMetadataRetriever()
             try {
                 when (source) {
@@ -275,17 +306,18 @@ fun VideoFrameThumbnail(
                     ?.coerceAtLeast(0L)
                     ?: 0L
 
+                val targetDim = maxThumbSizePx.coerceIn(128, 1280)
                 val rawBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     retriever.getScaledFrameAtTime(
                         0L,
                         MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                        720,
-                        720
+                        targetDim,
+                        targetDim
                     ) ?: retriever.getScaledFrameAtTime(
                         500_000L,
                         MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                        720,
-                        720
+                        targetDim,
+                        targetDim
                     ) ?: retriever.frameAtTime
                 } else {
                     retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
@@ -295,8 +327,8 @@ fun VideoFrameThumbnail(
 
                 val safeBitmap = rawBitmap?.let { bmp ->
                     val maxDim = maxOf(bmp.width, bmp.height)
-                    if (maxDim > 960) {
-                        val scale = 960f / maxDim.toFloat()
+                    if (maxDim > targetDim) {
+                        val scale = targetDim.toFloat() / maxDim.toFloat()
                         val w = (bmp.width * scale).toInt().coerceAtLeast(1)
                         val h = (bmp.height * scale).toInt().coerceAtLeast(1)
                         Bitmap.createScaledBitmap(bmp, w, h, true).also {
@@ -306,7 +338,9 @@ fun VideoFrameThumbnail(
                         bmp
                     }
                 }
-                VideoThumbnailResult(safeBitmap, durationMs)
+                VideoThumbnailResult(safeBitmap, durationMs).also { res ->
+                    VideoThumbnailCache.put(cacheKey, res)
+                }
             } catch (_: Exception) {
                 VideoThumbnailResult(null, 0L)
             } finally {
