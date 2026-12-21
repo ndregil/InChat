@@ -420,6 +420,14 @@ fun RoomConfigurationContent(
     var showPassword by remember { mutableStateOf(false) }
     var notificationMode by remember(initialNotificationMode) { mutableIntStateOf(initialNotificationMode) }
     var myNickname by remember { mutableStateOf("") }
+    var lastSubmittedNickname by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(fallbackMyNickname) {
+        val pending = lastSubmittedNickname
+        if (pending != null && fallbackMyNickname.trim().equals(pending, ignoreCase = false)) {
+            myNickname = ""
+            lastSubmittedNickname = null
+        }
+    }
 
     val avatarLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -507,9 +515,15 @@ fun RoomConfigurationContent(
 
                     Button(
                         onClick = {
-                            if (myNickname.isNotBlank()) {
-                                onUpdateNickname(myNickname)
-                                myNickname = ""
+                            val trimmed = myNickname.trim()
+                            if (trimmed.isNotBlank()) {
+                                if (trimmed == fallbackMyNickname.trim()) {
+                                    myNickname = ""
+                                    lastSubmittedNickname = null
+                                } else {
+                                    lastSubmittedNickname = trimmed
+                                    onUpdateNickname(trimmed)
+                                }
                             }
                         },
                         shape = RoundedCornerShape(8.dp),

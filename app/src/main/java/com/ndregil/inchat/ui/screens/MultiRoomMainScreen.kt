@@ -438,7 +438,8 @@ fun MultiRoomMainScreen(
     var editVCardAccountJid by remember { mutableStateOf<String?>(null) }
     var setStatusAccountJid by remember { mutableStateOf<String?>(null) }
     var createStoryAccountJid by remember { mutableStateOf<String?>(null) }
-    var drawerViewingStoryGroup by remember { mutableStateOf<com.ndregil.inchat.data.model.ContactStoryGroup?>(null) }
+    var drawerViewingStoryTarget by remember { mutableStateOf<Triple<String, Boolean, String>?>(null) }
+    var pendingDrawerStoryActionJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var pendingStoryMediaAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingStoryCameraPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingStoryCameraVideoPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -883,6 +884,19 @@ fun MultiRoomMainScreen(
                             }
                         }
                     }
+                    val drawerAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+                    val drawerAccountAvatars = remember(savedAccounts, currentAccount.jid, myAvatar, drawerAvatarRev) {
+                        buildMap<String, ByteArray?> {
+                            val normCurrent = currentAccount.jid.trim().substringBefore("/").lowercase()
+                            if (normCurrent.isNotBlank()) put(normCurrent, myAvatar)
+                            savedAccounts.forEach { acc ->
+                                val key = acc.jid.trim().substringBefore("/").lowercase()
+                                if (key.isNotBlank()) {
+                                    put(key, viewModel.getAccountAvatar(acc.jid) ?: if (key == normCurrent) myAvatar else null)
+                                }
+                            }
+                        }
+                    }
                     DrawerBrandHeader()
                     DrawerStoriesSlider(
                         stories = stories,
@@ -891,19 +905,27 @@ fun MultiRoomMainScreen(
                         myJid = currentAccount.jid.trim().substringBefore("/").lowercase(),
                         myName = currentAccount.nickname.ifBlank { currentAccount.username.ifBlank { currentAccount.jid.substringBefore("@") } },
                         myAvatar = myAvatar,
+                        accountAvatars = drawerAccountAvatars,
                         onAddStory = {
                             val targetJid = currentAccount.jid.ifBlank { null }
-                            coroutineScope.launch {
+                            pendingDrawerStoryActionJob?.cancel()
+                            pendingDrawerStoryActionJob = coroutineScope.launch {
                                 drawerState.close()
-                                kotlinx.coroutines.delay(90L)
                                 createStoryAccountJid = targetJid
                             }
                         },
                         onOpenStoryGroup = { group ->
-                            coroutineScope.launch {
+                            pendingDrawerStoryActionJob?.cancel()
+                            pendingDrawerStoryActionJob = coroutineScope.launch {
                                 drawerState.close()
-                                kotlinx.coroutines.delay(90L)
-                                drawerViewingStoryGroup = group
+                                drawerViewingStoryTarget = Triple(group.jid, false, group.stories.lastOrNull()?.accountJid.orEmpty())
+                            }
+                        },
+                        onOpenStoryTarget = { jid, isMine, accountJid ->
+                            pendingDrawerStoryActionJob?.cancel()
+                            pendingDrawerStoryActionJob = coroutineScope.launch {
+                                drawerState.close()
+                                drawerViewingStoryTarget = Triple(jid, isMine, accountJid)
                             }
                         }
                     )
@@ -1641,7 +1663,11 @@ fun MultiRoomMainScreen(
                                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                         onClick = {
                                                             showRoomMenu = false
-                                                            val nick = menuRoom.myNickname.ifBlank { currentAccount.nickname.ifBlank { currentAccount.username } }
+                                                            val menuAcctBare = menuRoom.accountJid.trim().substringBefore("/").lowercase()
+                                                            val menuAcct = savedAccounts.find {
+                                                                it.jid.trim().substringBefore("/").lowercase().equals(menuAcctBare, ignoreCase = true)
+                                                            } ?: currentAccount
+                                                            val nick = menuRoom.myNickname.ifBlank { menuAcct.nickname.ifBlank { menuAcct.username } }
                                                             viewModel.joinRoom(
                                                                 roomJid = menuRoom.jid,
                                                                 nickname = nick,
@@ -2084,9 +2110,13 @@ fun MultiRoomMainScreen(
                                                     }
                                                 }
                                                 items(paneMessages, key = { msg -> msg.id }, contentType = { msg -> msg.messageType }) { msg ->
+                                                    val bubbleAcctBare = room.accountJid.trim().substringBefore("/").lowercase()
+                                                    val bubbleAcct = savedAccounts.find {
+                                                        it.jid.trim().substringBefore("/").lowercase().equals(bubbleAcctBare, ignoreCase = true)
+                                                    } ?: currentAccount
                                                     MessageBubble(
                                                         message = msg,
-                                                        myNickname = room.myNickname ?: currentAccount.nickname,
+                                                        myNickname = room.myNickname.ifBlank { bubbleAcct.nickname },
                                                         onSenderClick = { senderNick ->
                                                             val found = viewModel.activeRoomOccupants.value.find { it.nickname == senderNick }
                                                             viewModel.setWhisperTarget(found)
@@ -2184,7 +2214,11 @@ fun MultiRoomMainScreen(
                                                 Spacer(Modifier.width(8.dp))
                                                 Button(
                                                     onClick = {
-                                                        val nick = room.myNickname.ifBlank { currentAccount.nickname.ifBlank { currentAccount.username } }
+                                                        val rejoinAcctBare = room.accountJid.trim().substringBefore("/").lowercase()
+                                                        val rejoinAcct = savedAccounts.find {
+                                                            it.jid.trim().substringBefore("/").lowercase().equals(rejoinAcctBare, ignoreCase = true)
+                                                        } ?: currentAccount
+                                                        val nick = room.myNickname.ifBlank { rejoinAcct.nickname.ifBlank { rejoinAcct.username } }
                                                         viewModel.joinRoom(
                                                             roomJid = room.jid,
                                                             nickname = nick,
@@ -2867,7 +2901,7 @@ fun MultiRoomMainScreen(
                                                     },
                                                     onClick = {
                                                         showDirectMenu = false
-                                                        activeRoom?.let { viewModel.toggleSaveRoom(it.jid) }
+                                                        activeRoom?.let { viewModel.toggleSaveRoom(it.jid, it.accountJid.ifBlank { null }) }
                                                     }
                                                 )
                                                 DropdownMenuItem(
@@ -3080,9 +3114,13 @@ fun MultiRoomMainScreen(
                                                 }
                                             }
                                             items(directMessages, key = { msg -> msg.id }, contentType = { msg -> msg.messageType }) { msg ->
+                                                val directBubbleAcctBare = activeRoom?.accountJid?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                                                val directBubbleAcct = savedAccounts.find {
+                                                    it.jid.trim().substringBefore("/").lowercase().equals(directBubbleAcctBare, ignoreCase = true)
+                                                } ?: currentAccount
                                                 MessageBubble(
                                                     message = msg,
-                                                    myNickname = activeRoom?.myNickname ?: currentAccount.nickname,
+                                                    myNickname = activeRoom?.myNickname?.ifBlank { directBubbleAcct.nickname } ?: directBubbleAcct.nickname,
                                                     onSenderClick = { },
                                                     onReplyClick = { replyMsg -> viewModel.setReplyMessage(replyMsg) },
                                                     onQuoteClick = { quoteMsg -> viewModel.quoteMessage(quoteMsg) },
@@ -3441,8 +3479,11 @@ fun MultiRoomMainScreen(
                             onUpdateRoomColor = { jid, color -> viewModel.updateRoomColor(jid, color) },
                             onJoinRoom = { room ->
                                 val acctArg = room.accountJid.ifBlank { null }
-                                val acctObj = savedAccounts.find { it.jid.equals(room.accountJid, ignoreCase = true) } ?: currentAccount
-                                val nick = room.myNickname.ifBlank { acctObj.nickname }
+                                val cleanRoomAcct = room.accountJid.trim().substringBefore("/")
+                                val acctObj = savedAccounts.find {
+                                    cleanRoomAcct.isNotBlank() && it.jid.trim().substringBefore("/").equals(cleanRoomAcct, ignoreCase = true)
+                                } ?: currentAccount
+                                val nick = room.myNickname.ifBlank { acctObj.nickname.ifBlank { acctObj.username } }
                                 viewModel.joinOrCreateRoom(
                                     roomJid = room.jid,
                                     roomName = room.name,
@@ -3457,7 +3498,8 @@ fun MultiRoomMainScreen(
                                 viewModel.selectRoom(room.jid, acctArg)
                             },
                             onUpdateBookmarkDetails = { jid, name, nick ->
-                                viewModel.updateBookmarkDetails(jid, name, nick)
+                                val targetRoom = savedRooms.find { it.jid.equals(jid, ignoreCase = true) }
+                                viewModel.updateBookmarkDetails(jid, name, nick, targetRoom?.accountJid?.ifBlank { null })
                             },
                             onOpenRoomConfig = { jid -> viewModel.openRoomManagementForBookmark(jid, "config") },
                             onAddBookmark = { jid, name, nick, password, autoJoin ->
@@ -3518,7 +3560,21 @@ fun MultiRoomMainScreen(
                             },
                             currentAccountJid = currentAccount.jid,
                             accountConnectionStatuses = accountConnectionStatuses,
-                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) }
+                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                            onUpdateBookmarkDetailsWithResult = { room, name, nick, onResult ->
+                                viewModel.updateBookmarkDetails(room.jid, name, nick, room.accountJid.ifBlank { null }, onResult)
+                            },
+                            onAddBookmarkWithResult = { jid, name, nick, password, acct, autoJoin, onResult ->
+                                viewModel.saveRoom(
+                                    roomJid = jid,
+                                    roomName = name,
+                                    nickname = nick,
+                                    password = password,
+                                    accountJid = acct,
+                                    isAutoJoin = autoJoin,
+                                    onResult = onResult
+                                )
+                            }
                         )
                     } else if (showCustomThemeScreen) {
                         CustomThemeScreen(
@@ -3825,20 +3881,98 @@ fun MultiRoomMainScreen(
         )
     }
 
-    // Story viewer triggered from the navigation drawer slider
-    drawerViewingStoryGroup?.let { group ->
+    // Story viewer triggered from the navigation drawer slider (reactive to live updates)
+    val drawerViewerStories by viewModel.stories.collectAsStateWithLifecycle()
+    val drawerViewerAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+    val drawerViewerMyAvatar by viewModel.myAvatar.collectAsStateWithLifecycle()
+    val liveDrawerViewingGroup = remember(
+        drawerViewingStoryTarget,
+        drawerViewerStories,
+        rosterContactsList,
+        savedAccounts,
+        currentAccount.jid,
+        drawerViewerMyAvatar,
+        drawerViewerAvatarRev,
+        strings.myStatus
+    ) {
+        val target = drawerViewingStoryTarget ?: return@remember null
+        val (targetJidRaw, isMineTarget, targetAccountRaw) = target
+        val targetJid = targetJidRaw.trim().substringBefore("/").lowercase()
+        val targetAccount = targetAccountRaw.trim().substringBefore("/").lowercase()
+        val ownJids = buildSet {
+            currentAccount.jid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() }?.let(::add)
+            savedAccounts.forEach { acc ->
+                acc.jid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+        if (isMineTarget) {
+            val ownList = drawerViewerStories.filter {
+                val senderClean = it.senderJid.trim().substringBefore("/").lowercase()
+                val acctClean = it.accountJid.trim().substringBefore("/").lowercase()
+                (it.isMine || ownJids.contains(senderClean)) &&
+                    (targetAccount.isBlank() || acctClean == targetAccount || senderClean == targetAccount)
+            }
+                .sortedByDescending { it.isMine }
+                .distinctBy { it.id }
+                .sortedBy { it.timestamp }
+            if (ownList.isEmpty()) null
+            else {
+                val resolvedAvatar = viewModel.getAccountAvatar(targetAccount.ifBlank { currentAccount.jid })
+                    ?: drawerViewerMyAvatar
+                    ?: ownList.lastOrNull()?.senderAvatar
+                val label = if (targetAccount.isNotBlank() && savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }.size > 1) {
+                    targetAccount.substringBefore("@")
+                } else {
+                    strings.myStatus
+                }
+                com.ndregil.inchat.data.model.ContactStoryGroup(
+                    jid = targetAccount.ifBlank { currentAccount.jid.trim().substringBefore("/").lowercase() },
+                    name = label,
+                    avatar = resolvedAvatar,
+                    stories = ownList
+                )
+            }
+        } else {
+            val contactList = drawerViewerStories.filter {
+                val senderClean = it.senderJid.trim().substringBefore("/").lowercase()
+                !it.isMine && !ownJids.contains(senderClean) && senderClean == targetJid
+            }
+                .sortedBy { it.timestamp }
+            if (contactList.isEmpty()) null
+            else {
+                val contact = rosterContactsList.find {
+                    it.jid.trim().substringBefore("/").equals(targetJid, ignoreCase = true)
+                }
+                val name = contact?.displayName?.takeIf { it.isNotBlank() }
+                    ?: contactList.lastOrNull()?.senderName?.ifBlank { targetJid.substringBefore("@") }
+                    ?: targetJid.substringBefore("@")
+                com.ndregil.inchat.data.model.ContactStoryGroup(
+                    jid = targetJid,
+                    name = name,
+                    avatar = contact?.avatar ?: contactList.lastOrNull()?.senderAvatar,
+                    stories = contactList
+                )
+            }
+        }
+    }
+    LaunchedEffect(drawerViewingStoryTarget, liveDrawerViewingGroup) {
+        if (drawerViewingStoryTarget != null && liveDrawerViewingGroup == null) {
+            drawerViewingStoryTarget = null
+        }
+    }
+    liveDrawerViewingGroup?.let { group ->
+        val replyAccountJid = drawerViewingStoryTarget?.third?.takeIf { it.isNotBlank() }
+            ?: group.stories.lastOrNull()?.accountJid?.takeIf { it.isNotBlank() }
         StoryViewerDialog(
             storyGroup = group,
-            onDismiss = { drawerViewingStoryGroup = null },
+            onDismiss = { drawerViewingStoryTarget = null },
             onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
             onDeleteStory = { storyId ->
                 viewModel.deleteStory(storyId)
-                val remaining = group.stories.filterNot { it.id == storyId }
-                drawerViewingStoryGroup = if (remaining.isEmpty()) null else group.copy(stories = remaining)
             },
             onReplyClick = { jid, name ->
-                drawerViewingStoryGroup = null
-                viewModel.startDirectChat(jid, name)
+                drawerViewingStoryTarget = null
+                viewModel.startDirectChat(jid, name, replyAccountJid)
                 activeNavIndex = 1
             }
         )
@@ -4380,7 +4514,10 @@ fun MultiRoomMainScreen(
 
     if (isRoomConfigOpen) {
         (targetManagementRoom ?: activeRoom)?.let { room ->
-            val config = roomConfigs.find { it.roomJid == room.jid }
+            val config = roomConfigs.find {
+                it.roomJid.equals(room.jid, ignoreCase = true) &&
+                    (room.accountJid.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(room.accountJid, ignoreCase = true))
+            }
             val dialogAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
             val roomAccountJid = room.accountJid.ifBlank { null }
             RoomConfigurationDialog(
@@ -4877,16 +5014,25 @@ fun MultiRoomMainScreen(
     }
 
     changeNickTargetRoom?.let { targetRoom ->
-        val initialNick = remember(targetRoom.jid, targetRoom.accountJid, targetRoom.myNickname) {
+        val targetAcctBare = targetRoom.accountJid.trim().substringBefore("/").lowercase()
+        val targetAcct = remember(targetAcctBare, savedAccounts, currentAccount) {
+            savedAccounts.find {
+                it.jid.trim().substringBefore("/").lowercase().equals(targetAcctBare, ignoreCase = true)
+            } ?: currentAccount
+        }
+        val initialNick = remember(targetRoom.jid, targetRoom.accountJid, targetRoom.myNickname, targetAcct.nickname, targetAcct.username) {
             targetRoom.myNickname.ifBlank {
-                currentAccount.nickname.ifBlank { currentAccount.username }
+                targetAcct.nickname.ifBlank { targetAcct.username }
             }
         }
         var nickInput by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(initialNick) }
-        var showEmptyNickError by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
+        var nickErrorText by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
+        var isSavingNick by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
+        val nickEmptyError = stringResource(R.string.room_change_nick_empty_error)
         val nickUpdatedToast = stringResource(R.string.room_change_nick_updated_toast)
+        val nickFailedToast = stringResource(R.string.room_change_nick_failed_toast)
         AlertDialog(
-            onDismissRequest = { changeNickTargetRoom = null },
+            onDismissRequest = { if (!isSavingNick) changeNickTargetRoom = null },
             title = {
                 Text(
                     text = stringResource(R.string.room_change_nick_dialog_title),
@@ -4906,17 +5052,18 @@ fun MultiRoomMainScreen(
                         value = nickInput,
                         onValueChange = {
                             nickInput = it
-                            if (showEmptyNickError && it.isNotBlank()) {
-                                showEmptyNickError = false
+                            if (nickErrorText != null && it.isNotBlank()) {
+                                nickErrorText = null
                             }
                         },
+                        enabled = !isSavingNick,
                         label = { Text(stringResource(R.string.room_change_nick_label)) },
                         placeholder = { Text(stringResource(R.string.room_change_nick_placeholder)) },
                         singleLine = true,
-                        isError = showEmptyNickError,
-                        supportingText = if (showEmptyNickError) {
-                            { Text(stringResource(R.string.room_change_nick_empty_error)) }
-                        } else null,
+                        isError = nickErrorText != null,
+                        supportingText = nickErrorText?.let { err ->
+                            { Text(err) }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("room_change_nick_input")
@@ -4925,27 +5072,49 @@ fun MultiRoomMainScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = !isSavingNick,
                     onClick = {
                         val trimmed = nickInput.trim()
                         if (trimmed.isBlank()) {
-                            showEmptyNickError = true
+                            nickErrorText = nickEmptyError
                             return@Button
                         }
+                        isSavingNick = true
+                        nickErrorText = null
                         viewModel.updateRoomNickname(
                             roomJid = targetRoom.jid,
                             nickname = trimmed,
-                            accountJid = targetRoom.accountJid.ifBlank { null }
+                            accountJid = targetRoom.accountJid.ifBlank { null },
+                            onResult = { result ->
+                                isSavingNick = false
+                                if (result.isSuccess) {
+                                    Toast.makeText(context, nickUpdatedToast, Toast.LENGTH_SHORT).show()
+                                    changeNickTargetRoom = null
+                                } else {
+                                    val errMsg = result.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
+                                        ?: nickFailedToast
+                                    nickErrorText = errMsg
+                                    Toast.makeText(context, nickFailedToast, Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         )
-                        Toast.makeText(context, nickUpdatedToast, Toast.LENGTH_SHORT).show()
-                        changeNickTargetRoom = null
                     },
                     modifier = Modifier.testTag("btn_save_room_nick")
                 ) {
-                    Text(stringResource(R.string.room_change_nick_save))
+                    if (isSavingNick) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text(stringResource(R.string.room_change_nick_save))
+                    }
                 }
             },
             dismissButton = {
                 OutlinedButton(
+                    enabled = !isSavingNick,
                     onClick = { changeNickTargetRoom = null },
                     modifier = Modifier.testTag("btn_cancel_room_nick")
                 ) {

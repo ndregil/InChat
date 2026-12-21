@@ -296,4 +296,5 @@
     <string name="room_change_nick_cancel">Batal</string>
     <string name="room_change_nick_empty_error">Nickname tidak boleh kosong</string>
     <string name="room_change_nick_updated_toast">Nickname diperbarui</string>
+    <string name="room_change_nick_failed_toast">Gagal memperbarui nickname</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.ndregil.inchat.ui.screens
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -10,10 +11,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +31,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -48,7 +54,18 @@ import com.ndregil.inchat.data.model.RosterContact
 import com.ndregil.inchat.data.model.StoryMediaType
 import com.ndregil.inchat.data.model.UserStory
 import com.ndregil.inchat.ui.components.VideoFrameThumbnail
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Arrays
 import java.util.Locale
+
+private data class DrawerOwnStoryEntry(
+    val key: String,
+    val accountJid: String,
+    val label: String,
+    val avatar: ByteArray?,
+    val group: ContactStoryGroup
+)
 
 @Composable
 fun DrawerStoriesSlider(
@@ -60,51 +77,81 @@ fun DrawerStoriesSlider(
     myAvatar: ByteArray?,
     onAddStory: () -> Unit,
     onOpenStoryGroup: (ContactStoryGroup) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accountAvatars: Map<String, ByteArray?> = emptyMap(),
+    onOpenStoryTarget: ((jid: String, isMine: Boolean, accountJid: String) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
 
-    val myStories = remember(stories, ownJids) {
-        stories.filter {
-            val clean = it.senderJid.trim().substringBefore("/").lowercase()
+    val ownStoryEntries = remember(stories, ownJids, myJid, myAvatar, accountAvatars, strings.myStatus) {
+        val normalizedMyJid = myJid.trim().substringBefore("/").lowercase(Locale.ROOT)
+        val ownStories = stories.filter {
+            val clean = it.senderJid.trim().substringBefore("/").lowercase(Locale.ROOT)
             it.isMine || ownJids.contains(clean)
         }
             .sortedByDescending { it.isMine }
             .distinctBy { it.id }
-            .sortedByDescending { it.timestamp }
+
+        val groupedByAccount = ownStories.groupBy { story ->
+            story.accountJid.trim().substringBefore("/").lowercase(Locale.ROOT)
+                .ifBlank {
+                    story.senderJid.trim().substringBefore("/").lowercase(Locale.ROOT)
+                        .ifBlank { normalizedMyJid }
+                }
+        }
+
+        val showAccountSuffix = groupedByAccount.size > 1
+        groupedByAccount.entries.mapNotNull { (acctJid, list) ->
+            val ordered = list.sortedBy { it.timestamp }
+            if (ordered.isEmpty()) return@mapNotNull null
+            val resolvedAvatar = accountAvatars[acctJid]
+                ?: if (acctJid == normalizedMyJid) myAvatar else ordered.lastOrNull()?.senderAvatar
+            val label = if (showAccountSuffix && acctJid.isNotBlank()) {
+                acctJid.substringBefore("@")
+            } else {
+                strings.myStatus
+            }
+            val group = ContactStoryGroup(
+                jid = acctJid.ifBlank { normalizedMyJid },
+                name = label,
+                avatar = resolvedAvatar,
+                stories = ordered
+            )
+            DrawerOwnStoryEntry(
+                key = acctJid.ifBlank { "default" },
+                accountJid = acctJid,
+                label = label,
+                avatar = resolvedAvatar,
+                group = group
+            )
+        }.sortedByDescending { entry ->
+            if (entry.accountJid == normalizedMyJid) Long.MAX_VALUE else entry.group.lastUpdated
+        }
     }
 
     val contactStoryGroups = remember(stories, rosterContacts, ownJids) {
         stories.filter {
-            val clean = it.senderJid.trim().substringBefore("/").lowercase()
+            val clean = it.senderJid.trim().substringBefore("/").lowercase(Locale.ROOT)
             !it.isMine && !ownJids.contains(clean)
         }
-            .groupBy { it.senderJid.trim().substringBefore("/").lowercase() }
-            .map { (jid, list) ->
+            .groupBy { it.senderJid.trim().substringBefore("/").lowercase(Locale.ROOT) }
+            .mapNotNull { (jid, list) ->
+                val ordered = list.sortedBy { it.timestamp }
+                if (ordered.isEmpty()) return@mapNotNull null
                 val contact = rosterContacts.find {
                     it.jid.trim().substringBefore("/").equals(jid, ignoreCase = true)
                 }
                 val name = contact?.displayName?.takeIf { it.isNotBlank() }
-                    ?: list.firstOrNull()?.senderName?.ifBlank { jid.substringBefore("@") }
+                    ?: ordered.lastOrNull()?.senderName?.ifBlank { jid.substringBefore("@") }
                     ?: jid.substringBefore("@")
                 ContactStoryGroup(
                     jid = jid,
                     name = name,
-                    avatar = contact?.avatar ?: list.firstOrNull()?.senderAvatar,
-                    stories = list.sortedBy { it.timestamp }
+                    avatar = contact?.avatar ?: ordered.lastOrNull()?.senderAvatar,
+                    stories = ordered
                 )
             }
             .sortedByDescending { it.lastUpdated }
-    }
-
-    val myStoryGroup = remember(myStories, myJid, myAvatar, strings.myStatus) {
-        if (myStories.isEmpty()) null
-        else ContactStoryGroup(
-            jid = myJid,
-            name = strings.myStatus,
-            avatar = myAvatar,
-            stories = myStories
-        )
     }
 
     LazyRow(
@@ -123,23 +170,33 @@ fun DrawerStoriesSlider(
             )
         }
 
-        if (myStoryGroup != null) {
-            item(key = "drawer_story_mine") {
-                DrawerPortraitStoryCard(
-                    story = myStories.first(),
-                    label = strings.myStatus,
-                    avatarBytes = myAvatar,
-                    avatarInitialName = myName.ifBlank { myJid },
-                    storyCount = myStories.size,
-                    isHighlighted = true,
-                    onClick = { onOpenStoryGroup(myStoryGroup) },
-                    modifier = Modifier.testTag("drawer_story_my_card")
+        items(ownStoryEntries, key = { "drawer_story_mine_${it.key}" }) { entry ->
+            val previewStory = entry.group.stories.lastOrNull() ?: return@items
+            DrawerPortraitStoryCard(
+                story = previewStory,
+                label = entry.label,
+                avatarBytes = entry.avatar,
+                avatarInitialName = entry.accountJid.substringBefore("@").ifBlank { myName.ifBlank { myJid } },
+                storyCount = entry.group.stories.size,
+                isHighlighted = false,
+                isOwn = true,
+                onClick = {
+                    if (onOpenStoryTarget != null) {
+                        onOpenStoryTarget(entry.group.jid, true, entry.accountJid)
+                    } else {
+                        onOpenStoryGroup(entry.group)
+                    }
+                },
+                modifier = Modifier.testTag(
+                    if (ownStoryEntries.size == 1) "drawer_story_my_card"
+                    else "drawer_story_my_card_${entry.key}"
                 )
-            }
+            )
         }
 
         items(contactStoryGroups.distinctBy { it.jid }, key = { "drawer_story_${it.jid}" }) { group ->
-            val previewStory = group.stories.lastOrNull() ?: group.stories.first()
+            val previewStory = group.stories.lastOrNull() ?: return@items
+            val latestAccountJid = previewStory.accountJid.trim().substringBefore("/").lowercase(Locale.ROOT)
             DrawerPortraitStoryCard(
                 story = previewStory,
                 label = group.name,
@@ -147,7 +204,14 @@ fun DrawerStoriesSlider(
                 avatarInitialName = group.name,
                 storyCount = group.stories.size,
                 isHighlighted = group.hasUnseen,
-                onClick = { onOpenStoryGroup(group) },
+                isOwn = false,
+                onClick = {
+                    if (onOpenStoryTarget != null) {
+                        onOpenStoryTarget(group.jid, false, latestAccountJid)
+                    } else {
+                        onOpenStoryGroup(group)
+                    }
+                },
                 modifier = Modifier.testTag("drawer_story_contact_${group.jid}")
             )
         }
@@ -167,14 +231,15 @@ private fun DrawerAddStoryCard(
         tonalElevation = 1.dp,
         modifier = Modifier
             .width(68.dp)
-            .height(102.dp)
+            .heightIn(min = 102.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("drawer_story_add_card")
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .heightIn(min = 102.dp)
                 .background(
                     Brush.verticalGradient(
                         listOf(
@@ -201,12 +266,12 @@ private fun DrawerAddStoryCard(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.sp,
-                    lineHeight = 12.sp
+                    lineHeight = 11.sp
                 ),
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -226,29 +291,52 @@ private fun DrawerPortraitStoryCard(
     avatarInitialName: String,
     storyCount: Int,
     isHighlighted: Boolean,
+    isOwn: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val avatarBitmap = remember(avatarBytes) {
-        if (avatarBytes != null && avatarBytes.isNotEmpty()) {
-            runCatching { BitmapFactory.decodeByteArray(avatarBytes, 0, avatarBytes.size) }.getOrNull()
-        } else null
+    val avatarKey = remember(avatarBytes) {
+        avatarBytes?.takeIf { it.isNotEmpty() }?.let { Arrays.hashCode(it) }
     }
+    val avatarBitmap by produceState<Bitmap?>(initialValue = null, key1 = avatarKey) {
+        val bytes = avatarBytes
+        value = if (bytes == null || bytes.isEmpty()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                decodeDownsampledAvatar(bytes, targetSizePx = 64)
+            }
+        }
+    }
+
     val defaultBg = MaterialTheme.colorScheme.primary
     val textBgColor = remember(story.backgroundColorHex, defaultBg) {
         runCatching { Color(android.graphics.Color.parseColor(story.backgroundColorHex)) }
             .getOrElse { defaultBg }
     }
-    val borderColor = if (isHighlighted) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+    val isTextStory = !(
+        (story.mediaType == StoryMediaType.IMAGE || story.mediaType == StoryMediaType.VIDEO) &&
+            !story.mediaUrl.isNullOrBlank()
+        )
+    val isLightTextBg = isTextStory && textBgColor.luminance() > 0.55f
+    val previewTextColor = if (isLightTextBg) Color(0xFF111827) else Color.White
+
+    val borderColor = when {
+        isHighlighted -> MaterialTheme.colorScheme.primary
+        isOwn -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+    }
+    val borderWidth = if (isHighlighted) 2.dp else 1.25.dp
+    val avatarRingColor = when {
+        isHighlighted -> MaterialTheme.colorScheme.primary
+        isOwn -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(if (isHighlighted) 2.dp else 1.dp, borderColor),
+        border = BorderStroke(borderWidth, borderColor),
         modifier = modifier
             .width(68.dp)
             .height(102.dp)
@@ -256,7 +344,6 @@ private fun DrawerPortraitStoryCard(
             .clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Story media background preview
             when {
                 story.mediaType == StoryMediaType.IMAGE && !story.mediaUrl.isNullOrBlank() -> {
                     AsyncImage(
@@ -271,7 +358,8 @@ private fun DrawerPortraitStoryCard(
                         source = story.mediaUrl,
                         modifier = Modifier.fillMaxSize(),
                         showPlayBadge = true,
-                        badgeSize = 20.dp
+                        badgeSize = 14.dp,
+                        maxThumbSizePx = 256
                     )
                 }
                 else -> {
@@ -282,11 +370,11 @@ private fun DrawerPortraitStoryCard(
                                 Brush.verticalGradient(
                                     listOf(
                                         textBgColor,
-                                        textBgColor.copy(alpha = 0.82f)
+                                        textBgColor.copy(alpha = 0.86f)
                                     )
                                 )
                             )
-                            .padding(horizontal = 5.dp, vertical = 24.dp),
+                            .padding(start = 6.dp, end = 6.dp, top = 28.dp, bottom = 30.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -296,8 +384,8 @@ private fun DrawerPortraitStoryCard(
                                 lineHeight = 11.sp
                             ),
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 3,
+                            color = previewTextColor,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
@@ -305,32 +393,33 @@ private fun DrawerPortraitStoryCard(
                 }
             }
 
-            // Bottom dark scrim for legible author name
+            // Bottom scrim sized to avoid covering text story body
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.46f)
+                    .fillMaxHeight(if (isTextStory) 0.34f else 0.42f)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
                             listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f)
+                                Color.Black.copy(alpha = if (isTextStory) 0.52f else 0.72f)
                             )
                         )
                     )
             )
 
-            // Top-left avatar badge with story ring
+            // Top-left avatar badge with theme-aware story ring
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(5.dp)
                     .size(22.dp)
                     .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
                     .border(
-                        width = 2.dp,
-                        color = if (isHighlighted) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
+                        width = 1.5.dp,
+                        color = avatarRingColor,
                         shape = CircleShape
                     )
                     .padding(2.dp)
@@ -338,9 +427,10 @@ private fun DrawerPortraitStoryCard(
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
-                if (avatarBitmap != null) {
+                val bmp = avatarBitmap
+                if (bmp != null && !bmp.isRecycled) {
                     Image(
-                        bitmap = avatarBitmap.asImageBitmap(),
+                        bitmap = bmp.asImageBitmap(),
                         contentDescription = label,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -355,14 +445,13 @@ private fun DrawerPortraitStoryCard(
                 }
             }
 
-            // Subtle count badge when multiple stories exist
             if (storyCount > 1) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
+                        .padding(5.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
+                        .background(Color.Black.copy(alpha = 0.58f))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -376,12 +465,11 @@ private fun DrawerPortraitStoryCard(
                 }
             }
 
-            // Bottom label
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.sp,
-                    lineHeight = 12.sp
+                    lineHeight = 11.sp
                 ),
                 fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium,
                 color = Color.White,
@@ -389,8 +477,24 @@ private fun DrawerPortraitStoryCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
             )
         }
     }
+}
+
+private fun decodeDownsampledAvatar(bytes: ByteArray, targetSizePx: Int): Bitmap? {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val outWidth = bounds.outWidth
+        val outHeight = bounds.outHeight
+        if (outWidth <= 0 || outHeight <= 0) return@runCatching null
+        var inSampleSize = 1
+        while ((outHeight / inSampleSize) / 2 >= targetSizePx && (outWidth / inSampleSize) / 2 >= targetSizePx) {
+            inSampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }.getOrNull()
 }

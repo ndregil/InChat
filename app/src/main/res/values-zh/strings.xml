@@ -141,4 +141,5 @@
     <string name="room_change_nick_cancel">取消</string>
     <string name="room_change_nick_empty_error">昵称不能为空</string>
     <string name="room_change_nick_updated_toast">昵称已更新</string>
+    <string name="room_change_nick_failed_toast">更新昵称失败</string>
 </resources>

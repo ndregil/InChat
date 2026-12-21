@@ -280,4 +280,5 @@
     <string name="room_change_nick_cancel">Cancel</string>
     <string name="room_change_nick_empty_error">Nickname cannot be empty</string>
     <string name="room_change_nick_updated_toast">Nickname updated</string>
+    <string name="room_change_nick_failed_toast">Failed to update nickname</string>
 </resources>

@@ -1181,4 +1181,7 @@ object RussianStrings : AppStrings {
     override val omemoBtbvDesc = "Blind Trust Before Verification: автоматически доверяет новым ключам устройств собеседников, чтобы переписка не прерывалась."
     override val omemoCompatibilityTitle = "Совместимость с OMEMO и OpenPGP"
     override val omemoCompatibilityDesc = "• OMEMO (XEP-0384): использует алгоритм Signal Protocol с совершенной прямой секретностью (PFS), совместим с XMPP-клиентами Conversations, Dino, Gajim, Monocles и Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): сообщения OpenPGP из настольных клиентов также автоматически распознаются в истории чата.\n• Как использовать: в личном чате (1 на 1) нажмите значок замка на верхней панели или рядом с полем ввода, чтобы включить или отключить шифрование."
+    override val bookmarkNameEmptyError = "Название комнаты не может быть пустым."
+    override val bookmarkNickEmptyError = "Псевдоним не может быть пустым."
+    override val bookmarkSaveFailedPrefix = "Не удалось сохранить закладку:"
 }

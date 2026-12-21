@@ -141,4 +141,5 @@
     <string name="room_change_nick_cancel">Cancelar</string>
     <string name="room_change_nick_empty_error">El apodo no puede estar vacío</string>
     <string name="room_change_nick_updated_toast">Apodo actualizado</string>
+    <string name="room_change_nick_failed_toast">Error al actualizar el apodo</string>
 </resources>

@@ -1288,4 +1288,7 @@ object IndonesianStrings : AppStrings {
     override val omemoBtbvDesc = "Blind Trust Before Verification: Secara otomatis mempercayai kunci perangkat baru dari lawan bicara agar tidak terputus saat berkirim pesan."
     override val omemoCompatibilityTitle = "Kompatibilitas OMEMO & OpenPGP"
     override val omemoCompatibilityDesc = "• OMEMO (XEP-0384): Menggunakan algoritma Signal Protocol dengan Perfect Forward Secrecy (PFS), kompatibel dengan klien XMPP seperti Conversations, Dino, Gajim, Monocles, dan Siskin IM.\n• OpenPGP (XEP-0027 / XEP-0373): Pesan terenkripsi OpenPGP dari klien desktop juga dideteksi otomatis pada riwayat obrolan.\n• Cara Pakai: Pada obrolan langsung (1-on-1), sentuh ikon Gembok di bar atas atau di samping kolom input untuk mengaktifkan/menonaktifkan enkripsi."
+    override val bookmarkNameEmptyError = "Nama room tidak boleh kosong."
+    override val bookmarkNickEmptyError = "Nickname tidak boleh kosong."
+    override val bookmarkSaveFailedPrefix = "Gagal menyimpan bookmark:"
 }

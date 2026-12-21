@@ -1181,4 +1181,7 @@ object ChineseStrings : AppStrings {
     override val omemoBtbvDesc = "验证前盲目信任：自动信任联系人的新设备密钥，确保消息发送不中断。"
     override val omemoCompatibilityTitle = "OMEMO 与 OpenPGP 兼容性"
     override val omemoCompatibilityDesc = "• OMEMO (XEP-0384)：采用具备前向保密 (PFS) 的 Signal 协议算法，兼容 Conversations、Dino、Gajim、Monocles 和 Siskin IM 等 XMPP 客户端。\n• OpenPGP (XEP-0027 / XEP-0373)：来自桌面客户端的 OpenPGP 加密消息也会在聊天记录中自动识别。\n• 使用方法：在一对一聊天中，点击顶部栏或输入框旁的锁形图标即可开启或关闭加密。"
+    override val bookmarkNameEmptyError = "聊天室名称不能为空。"
+    override val bookmarkNickEmptyError = "昵称不能为空。"
+    override val bookmarkSaveFailedPrefix = "保存书签失败："
 }
