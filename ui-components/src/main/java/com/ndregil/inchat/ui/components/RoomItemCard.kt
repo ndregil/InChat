@@ -1,8 +1,10 @@
 package com.ndregil.inchat.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,23 +52,28 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ndregil.inchat.core.OmemoPlaceholderHelper
 import com.ndregil.inchat.ui.util.appStringResource
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RoomItemCard(
     room: XmppRoom,
     isSelected: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     roomAvatar: ByteArray? = null,
     themePrefs: ThemePreferences = LocalThemePreferences.current,
     showAccountBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
     val roomColor = try {
         Color(android.graphics.Color.parseColor(room.colorHex))
     } catch (e: Exception) {
@@ -89,7 +96,19 @@ fun RoomItemCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongClick()
+                        }
+                    )
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                }
+            )
             .testTag("room_item_${room.jid}"),
         colors = CardDefaults.cardColors(containerColor = cardBg),
         shape = RoundedCornerShape(12.dp),

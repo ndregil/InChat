@@ -43,13 +43,23 @@ class AppUpdateManager private constructor(
         private const val KEY_CACHED_BODY = "cached_latest_body"
         private const val KEY_CACHED_APK_URL = "cached_latest_apk_url"
         private const val KEY_CACHED_ASSET_NAME = "cached_latest_asset_name"
+        private const val KEY_RATE_LIMIT_UNTIL_TS = "rate_limit_until_timestamp"
+        private val AUTO_CHECK_INTERVAL_MS = TimeUnit.HOURS.toMillis(6)
+        private val DEFAULT_RATE_LIMIT_BACKOFF_MS = TimeUnit.MINUTES.toMillis(15)
 
         @Volatile
         private var INSTANCE: AppUpdateManager? = null
 
         fun getInstance(context: Context): AppUpdateManager {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: AppUpdateManager(context.applicationContext).also { INSTANCE = it }
+                INSTANCE ?: AppUpdateManager(
+                    appContext = context.applicationContext,
+                    releaseService = GitHubReleaseService.create(
+                        okHttpClient = GitHubReleaseService.createOkHttpClient(
+                            context.applicationContext.cacheDir
+                        )
+                    )
+                ).also { INSTANCE = it }
             }
         }
 
@@ -113,6 +123,20 @@ class AppUpdateManager private constructor(
             return@withContext Result.success(_uiState.value.availableRelease)
         }
 
+        val nowBeforeCheck = System.currentTimeMillis()
+        if (!isManual) {
+            val rateLimitUntil = prefs.getLong(KEY_RATE_LIMIT_UNTIL_TS, 0L)
+            val lastCheckTs = prefs.getLong(KEY_LAST_CHECK_TS, 0L)
+            if (nowBeforeCheck < rateLimitUntil) {
+                Log.i(TAG, "Skipping auto update check during GitHub rate-limit cooldown.")
+                return@withContext Result.success(_uiState.value.availableRelease)
+            }
+            if (lastCheckTs > 0L && nowBeforeCheck - lastCheckTs < AUTO_CHECK_INTERVAL_MS) {
+                Log.i(TAG, "Skipping auto update check; checked recently.")
+                return@withContext Result.success(_uiState.value.availableRelease)
+            }
+        }
+
         _uiState.update {
             it.copy(
                 isChecking = true,
@@ -123,6 +147,7 @@ class AppUpdateManager private constructor(
 
         try {
             val release = releaseService.getLatestRelease()
+            prefs.edit().remove(KEY_RATE_LIMIT_UNTIL_TS).apply()
             val now = System.currentTimeMillis()
             prefs.edit().putLong(KEY_LAST_CHECK_TS, now).apply()
 
@@ -182,6 +207,47 @@ class AppUpdateManager private constructor(
                 }
             }
             Result.success(if (isNewer) release else null)
+        } catch (e: retrofit2.HttpException) {
+            val code = e.code()
+            val now = System.currentTimeMillis()
+            if (code == 403 || code == 429) {
+                val resetHeader = e.response()?.headers()?.get("X-RateLimit-Reset")?.toLongOrNull()
+                val retryAfterSec = e.response()?.headers()?.get("Retry-After")?.toLongOrNull()
+                val backoffUntil = when {
+                    resetHeader != null && resetHeader * 1000L > now -> resetHeader * 1000L
+                    retryAfterSec != null && retryAfterSec > 0L -> now + retryAfterSec * 1000L
+                    else -> now + DEFAULT_RATE_LIMIT_BACKOFF_MS
+                }
+                prefs.edit().putLong(KEY_RATE_LIMIT_UNTIL_TS, backoffUntil).apply()
+                val remaining = e.response()?.headers()?.get("X-RateLimit-Remaining")
+                val reason = if (remaining == "0" || code == 429) {
+                    "GitHub API rate limit reached (HTTP $code)"
+                } else {
+                    "GitHub update check forbidden (HTTP $code)"
+                }
+                Log.w(TAG, "$reason; backing off until $backoffUntil")
+                _uiState.update {
+                    it.copy(
+                        isChecking = false,
+                        hasCheckedOnce = true,
+                        errorMessage = if (isManual) {
+                            "Batas permintaan GitHub tercapai (HTTP $code). Coba lagi beberapa saat lagi."
+                        } else {
+                            null
+                        }
+                    )
+                }
+            } else {
+                Log.e(TAG, "Failed to check for updates: HTTP $code ${e.message()}", e)
+                _uiState.update {
+                    it.copy(
+                        isChecking = false,
+                        hasCheckedOnce = true,
+                        errorMessage = if (isManual) "Gagal memeriksa pembaruan (HTTP $code)" else null
+                    )
+                }
+            }
+            Result.failure(e)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to check for updates: ${e.message}", e)
             _uiState.update {

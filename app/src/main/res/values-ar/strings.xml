@@ -131,4 +131,14 @@
     <string name="blocked_status_label">مححظور</string>
     <string name="blocked_contacts_subtitle">إدارة قائمة جهات الاتصال المححظورة</string>
     <string name="drawer_accounts_button">الحسابات</string>
+    <string name="room_action_clear_history">مسح السجل</string>
+    <string name="room_action_change_nick">تغيير اللقب</string>
+    <string name="room_action_leave_room">مغادرة الغرفة</string>
+    <string name="room_change_nick_dialog_title">تغيير اللقب</string>
+    <string name="room_change_nick_label">اللقب</string>
+    <string name="room_change_nick_placeholder">أدخل لقباً جديداً</string>
+    <string name="room_change_nick_save">حفظ</string>
+    <string name="room_change_nick_cancel">إلغاء</string>
+    <string name="room_change_nick_empty_error">لا يمكن أن يكون اللقب فارغاً</string>
+    <string name="room_change_nick_updated_toast">تم تحديث اللقب</string>
 </resources>

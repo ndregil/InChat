@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.ndregil.inchat.data.model.DiscoveredItem
 import com.ndregil.inchat.data.model.MucAffiliate
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.RoomOccupant
@@ -87,13 +88,24 @@ fun RoomAdminPanel(
     initialServerConfig: RoomServerConfig? = null,
     fallbackSubject: String = "",
     fallbackPassword: String = "",
-    fallbackMyNickname: String = ""
+    fallbackMyNickname: String = "",
+    discoParticipants: List<DiscoveredItem> = emptyList(),
+    discoParticipantsCount: Int? = null,
+    discoParticipantsError: String? = null,
+    isLoadingDiscoParticipants: Boolean = false,
+    onLoadDiscoParticipants: () -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 = Config, 1 = Partisipan, 2 = Daftar Afiliasi, 3 = Moderasi
 
     LaunchedEffect(roomJid) {
         onLoadAffiliations()
+    }
+
+    LaunchedEffect(roomJid, selectedTab) {
+        if (selectedTab == 1) {
+            onLoadDiscoParticipants()
+        }
     }
 
     val myOccupant = occupants.find { it.isMe }
@@ -159,7 +171,10 @@ fun RoomAdminPanel(
                                     fontSize = 13.sp
                                 )
                             }
-                            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) {
+                            Tab(selected = selectedTab == 1, onClick = {
+                                selectedTab = 1
+                                onLoadDiscoParticipants()
+                            }) {
                                 Text(strings.tabParticipants, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), fontSize = 13.sp)
                             }
                             Tab(selected = selectedTab == 2, onClick = {
@@ -209,6 +224,11 @@ fun RoomAdminPanel(
                             isAdmin = isAdmin,
                             isModerator = isModerator,
                             isOwnerOrAdmin = isOwnerOrAdmin,
+                            discoParticipants = discoParticipants,
+                            discoParticipantsCount = discoParticipantsCount,
+                            discoParticipantsError = discoParticipantsError,
+                            isLoadingDiscoParticipants = isLoadingDiscoParticipants,
+                            onRefreshDiscoParticipants = onLoadDiscoParticipants,
                             onGrantModerator = onGrantModerator,
                             onRevokeModerator = onRevokeModerator,
                             onGrantMembership = onGrantMembership,
@@ -275,6 +295,11 @@ fun ParticipantsTab(
     isAdmin: Boolean = false,
     isModerator: Boolean = false,
     isOwnerOrAdmin: Boolean = true,
+    discoParticipants: List<DiscoveredItem> = emptyList(),
+    discoParticipantsCount: Int? = null,
+    discoParticipantsError: String? = null,
+    isLoadingDiscoParticipants: Boolean = false,
+    onRefreshDiscoParticipants: () -> Unit = {},
     onGrantModerator: (String) -> Unit,
     onRevokeModerator: (String) -> Unit,
     onGrantMembership: (String) -> Unit,
@@ -291,6 +316,18 @@ fun ParticipantsTab(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var showReasonDialog by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // targetNickname/jid to isBan
     var reasonInput by remember { mutableStateOf("") }
+
+    val activeNicksLower = remember(occupants) {
+        occupants.map { it.nickname.trim().lowercase(Locale.ROOT) }.toSet()
+    }
+    val extraDiscoParticipants = remember(discoParticipants, activeNicksLower) {
+        discoParticipants.filter { item ->
+            val derivedNick = item.name.ifBlank { item.jid.substringAfter("/", item.jid) }
+                .trim()
+                .lowercase(Locale.ROOT)
+            derivedNick.isNotBlank() && derivedNick !in activeNicksLower
+        }
+    }
 
     showReasonDialog?.let { (target, isBan) ->
         AlertDialog(
@@ -330,46 +367,280 @@ fun ParticipantsTab(
         )
     }
 
-    if (occupants.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
-            Text(
-                text = "Tidak ada partisipan aktif (masuk ke room untuk melihat partisipan online).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Groups,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    val countSummary = buildList {
+                        if (discoParticipantsCount != null) add("Total: $discoParticipantsCount")
+                        if (discoParticipants.isNotEmpty()) add("disco#items: ${discoParticipants.size}")
+                        if (occupants.isNotEmpty()) add("Aktif: ${occupants.size}")
+                    }.joinToString(" • ")
+                    Text(
+                        text = if (countSummary.isNotBlank()) "Peserta Room ($countSummary)" else "Peserta Room (disco#info)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isLoadingDiscoParticipants) {
+                            "Memuat disco#info & disco#items..."
+                        } else {
+                            "Sumber: disco#info & disco#items"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onRefreshDiscoParticipants,
+                    enabled = !isLoadingDiscoParticipants,
+                    modifier = Modifier.testTag("btn_refresh_disco_participants")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Muat ulang peserta disco",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
+
+        if (isLoadingDiscoParticipants) {
+            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        if (!discoParticipantsError.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = discoParticipantsError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        when {
+            occupants.isEmpty() && isLoadingDiscoParticipants && discoParticipants.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Mengambil daftar peserta dari disco#info...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            occupants.isEmpty() && discoParticipants.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.GroupOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = if (!discoParticipantsError.isNullOrBlank()) {
+                                "Daftar peserta disco#items tidak tersedia. Masuk ke room untuk melihat partisipan online."
+                            } else if ((discoParticipantsCount ?: 0) > 0) {
+                                "Room memiliki $discoParticipantsCount peserta (disco#info), namun server tidak mengembalikan daftar nama lewat disco#items."
+                            } else {
+                                "Tidak ada partisipan aktif yang dikembalikan server (masuk ke room untuk melihat partisipan online)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = onRefreshDiscoParticipants,
+                            modifier = Modifier.testTag("btn_retry_disco_participants")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Muat Ulang")
+                        }
+                    }
+                }
+            }
+
+            occupants.isEmpty() -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(discoParticipants, key = { it.jid }) { item ->
+                        DiscoParticipantItem(item = item)
+                    }
+                }
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(occupants) { occupant ->
+                        val hasRealJid = hasValidRealOccupantJid(roomJid, occupant)
+                        AdminOccupantItem(
+                            occupant = occupant,
+                            hasRealJid = hasRealJid,
+                            isOwner = isOwner,
+                            isAdmin = isAdmin,
+                            isModerator = isModerator,
+                            isOwnerOrAdmin = isOwnerOrAdmin,
+                            onGrantModerator = { onGrantModerator(occupant.nickname) },
+                            onRevokeModerator = { onRevokeModerator(occupant.nickname) },
+                            onGrantMembership = { onGrantMembership(occupant.jid) },
+                            onRevokeMembership = { onRevokeMembership(occupant.jid) },
+                            onGrantAdmin = { onGrantAdmin(occupant.jid) },
+                            onRevokeAdmin = { onRevokeAdmin(occupant.jid) },
+                            onGrantOwnership = { onGrantOwnership(occupant.jid) },
+                            onRevokeOwnership = { onRevokeOwnership(occupant.jid) },
+                            onGrantVoice = { onGrantVoice(occupant.nickname) },
+                            onRevokeVoice = { onRevokeVoice(occupant.nickname) },
+                            onBanUser = { showReasonDialog = Pair(if (hasRealJid) occupant.jid else occupant.nickname, true) },
+                            onKickUser = { showReasonDialog = Pair(occupant.nickname, false) }
+                        )
+                    }
+                    if (extraDiscoParticipants.isNotEmpty()) {
+                        item(key = "disco_extra_header") {
+                            Text(
+                                text = "Terdeteksi dari disco#items (${extraDiscoParticipants.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                            )
+                        }
+                        items(extraDiscoParticipants, key = { "disco_${it.jid}" }) { item ->
+                            DiscoParticipantItem(item = item)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoParticipantItem(item: DiscoveredItem) {
+    val displayNick = item.name.ifBlank {
+        item.jid.substringAfter("/", item.jid)
+    }.ifBlank { item.jid }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("disco_participant_card"),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(occupants) { occupant ->
-                val hasRealJid = hasValidRealOccupantJid(roomJid, occupant)
-                AdminOccupantItem(
-                    occupant = occupant,
-                    hasRealJid = hasRealJid,
-                    isOwner = isOwner,
-                    isAdmin = isAdmin,
-                    isModerator = isModerator,
-                    isOwnerOrAdmin = isOwnerOrAdmin,
-                    onGrantModerator = { onGrantModerator(occupant.nickname) },
-                    onRevokeModerator = { onRevokeModerator(occupant.nickname) },
-                    onGrantMembership = { onGrantMembership(occupant.jid) },
-                    onRevokeMembership = { onRevokeMembership(occupant.jid) },
-                    onGrantAdmin = { onGrantAdmin(occupant.jid) },
-                    onRevokeAdmin = { onRevokeAdmin(occupant.jid) },
-                    onGrantOwnership = { onGrantOwnership(occupant.jid) },
-                    onRevokeOwnership = { onRevokeOwnership(occupant.jid) },
-                    onGrantVoice = { onGrantVoice(occupant.nickname) },
-                    onRevokeVoice = { onRevokeVoice(occupant.nickname) },
-                    onBanUser = { showReasonDialog = Pair(if (hasRealJid) occupant.jid else occupant.nickname, true) },
-                    onKickUser = { showReasonDialog = Pair(occupant.nickname, false) }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = displayNick.take(1).uppercase(Locale.ROOT),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayNick,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.jid,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Text(
+                    text = "disco#items",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }

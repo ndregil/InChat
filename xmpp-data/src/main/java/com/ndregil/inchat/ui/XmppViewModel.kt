@@ -1180,6 +1180,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val roomAdminInfo = MutableStateFlow<org.jivesoftware.smackx.muc.RoomInfo?>(null)
     val roomServerConfig = MutableStateFlow<RoomServerConfig?>(null)
     val targetManagementRoom = MutableStateFlow<XmppRoom?>(null)
+    val discoParticipants = MutableStateFlow<List<com.ndregil.inchat.data.model.DiscoveredItem>>(emptyList())
+    val discoParticipantsCount = MutableStateFlow<Int?>(null)
+    val discoParticipantsError = MutableStateFlow<String?>(null)
+    val isLoadingDiscoParticipants = MutableStateFlow(false)
+    private var loadDiscoParticipantsJob: Job? = null
 
     // Moderation History scoped to whichever room is currently being managed/configured (bookmark or active room)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1222,9 +1227,82 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearTargetManagementRoom() {
         loadAffiliationsJob?.cancel()
+        loadDiscoParticipantsJob?.cancel()
         targetManagementRoom.value = null
         roomServerConfig.value = null
+        discoParticipants.value = emptyList()
+        discoParticipantsCount.value = null
+        discoParticipantsError.value = null
+        isLoadingDiscoParticipants.value = false
         clearAffiliationsLists(null)
+    }
+
+    fun loadRoomDiscoParticipants(roomJid: String, accountJid: String? = null) {
+        val cleanRoomJid = roomJid.trim().substringBefore("/")
+        if (cleanRoomJid.isBlank()) return
+        val acct = resolveSelectedAccount(cleanRoomJid, accountJid)
+        val acctArg = acct.ifBlank { null }
+        loadDiscoParticipantsJob?.cancel()
+        loadDiscoParticipantsJob = viewModelScope.launch {
+            isLoadingDiscoParticipants.value = true
+            discoParticipantsError.value = null
+            try {
+                coroutineScope {
+                    val infoDeferred = async { repository.getRoomInfo(cleanRoomJid, acctArg) }
+                    val itemsDeferred = async { repository.discoverItems(cleanRoomJid, acctArg) }
+                    val discoInfoDeferred = async { repository.discoverInfo(cleanRoomJid, acctArg) }
+
+                    val roomInfoResult = infoDeferred.await()
+                    val itemsResult = itemsDeferred.await()
+                    val discoInfoResult = discoInfoDeferred.await()
+
+                    val parsedItems = itemsResult.getOrNull().orEmpty()
+                        .filter { item ->
+                            val itemJid = item.jid.trim()
+                            itemJid.isNotBlank() && (
+                                itemJid.contains("/") ||
+                                    item.name.isNotBlank()
+                                )
+                        }
+                        .distinctBy { it.jid.trim().lowercase() }
+
+                    val infoCount = roomInfoResult.getOrNull()?.occupantsCount?.takeIf { it >= 0 }
+                    val formCount = discoInfoResult.getOrNull()
+                        ?.let { org.jivesoftware.smackx.xdata.packet.DataForm.from(it) }
+                        ?.fields
+                        ?.firstOrNull { it.variable == "muc#roominfo_occupants" }
+                        ?.firstValue
+                        ?.toString()
+                        ?.trim()
+                        ?.toIntOrNull()
+                        ?.takeIf { it >= 0 }
+
+                    discoParticipants.value = parsedItems
+                    discoParticipantsCount.value = infoCount ?: formCount ?: if (itemsResult.isSuccess) parsedItems.size else null
+
+                    if (itemsResult.isFailure && parsedItems.isEmpty()) {
+                        val rawMsg = itemsResult.exceptionOrNull()?.localizedMessage?.trim().orEmpty()
+                        discoParticipantsError.value = rawMsg.ifBlank {
+                            "Server tidak mengizinkan pengambilan daftar peserta (disco#items)."
+                        }
+                    } else if (roomInfoResult.isFailure && discoInfoResult.isFailure && parsedItems.isEmpty()) {
+                        val rawMsg = roomInfoResult.exceptionOrNull()?.localizedMessage?.trim().orEmpty()
+                        discoParticipantsError.value = rawMsg.ifBlank {
+                            "Gagal mengambil disco#info peserta room."
+                        }
+                    } else {
+                        discoParticipantsError.value = null
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                discoParticipantsError.value = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Gagal mengambil disco#info peserta room."
+            } finally {
+                isLoadingDiscoParticipants.value = false
+            }
+        }
     }
     val whisperTargetOccupant = MutableStateFlow<RoomOccupant?>(null)
     val replyingToMessage = MutableStateFlow<XmppMessage?>(null)

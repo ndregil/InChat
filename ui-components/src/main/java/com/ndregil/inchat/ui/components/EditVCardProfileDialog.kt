@@ -2,6 +2,7 @@ package com.ndregil.inchat.ui.components
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,15 +19,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,19 +71,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.ndregil.inchat.data.model.XmppVCardProfile
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -175,17 +184,44 @@ fun EditVCardProfileDialog(
     val existingAvatarBitmap = rememberAvatarBitmap(effectiveAvatarBytes)
     val hasAnyPhoto = selectedAvatarUri != null || existingAvatarBitmap != null
 
-    Dialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val dismissSafely = {
+        if (!isSaving) {
+            focusManager.clearFocus()
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = true) {
+        dismissSafely()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = dismissSafely
+            )
+            .safeDrawingPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
                 .widthIn(max = 560.dp)
                 .heightIn(max = 780.dp)
-                .imePadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
                 .testTag("edit_vcard_dialog"),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -231,7 +267,7 @@ fun EditVCardProfileDialog(
                         )
                     }
                     IconButton(
-                        onClick = { if (!isSaving) onDismiss() },
+                        onClick = dismissSafely,
                         enabled = !isSaving,
                         modifier = Modifier.testTag("vcard_close_button")
                     ) {
@@ -492,6 +528,7 @@ fun EditVCardProfileDialog(
                                 enabled = isConnected && !isSaving,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                                     .testTag("vcard_fullname_input")
                             )
                             AdaptivePairRow { useTwoCols ->
@@ -503,7 +540,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardFirstNameLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = lastName,
@@ -511,7 +550,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardLastNameLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 } else {
@@ -522,7 +563,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardFirstNameLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = lastName,
@@ -530,7 +573,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardLastNameLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 }
@@ -541,7 +586,9 @@ fun EditVCardProfileDialog(
                                 label = { Text(strings.vcardMiddleNameLabel) },
                                 singleLine = true,
                                 enabled = isConnected && !isSaving,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                             )
                             AdaptivePairRow { useTwoCols ->
                                 if (useTwoCols) {
@@ -554,6 +601,7 @@ fun EditVCardProfileDialog(
                                             enabled = isConnected && !isSaving,
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                                 .testTag("vcard_nickname_input")
                                         )
                                         OutlinedTextField(
@@ -564,7 +612,9 @@ fun EditVCardProfileDialog(
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 } else {
@@ -577,6 +627,7 @@ fun EditVCardProfileDialog(
                                             enabled = isConnected && !isSaving,
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                                 .testTag("vcard_nickname_input")
                                         )
                                         OutlinedTextField(
@@ -587,7 +638,9 @@ fun EditVCardProfileDialog(
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 }
@@ -606,7 +659,9 @@ fun EditVCardProfileDialog(
                                 minLines = 3,
                                 maxLines = 6,
                                 enabled = isConnected && !isSaving,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                             )
                         }
 
@@ -622,7 +677,9 @@ fun EditVCardProfileDialog(
                                 singleLine = true,
                                 enabled = isConnected && !isSaving,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                             )
                             OutlinedTextField(
                                 value = emailWork,
@@ -631,7 +688,9 @@ fun EditVCardProfileDialog(
                                 singleLine = true,
                                 enabled = isConnected && !isSaving,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                             )
                             AdaptivePairRow { useTwoCols ->
                                 if (useTwoCols) {
@@ -643,7 +702,9 @@ fun EditVCardProfileDialog(
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = phoneWork,
@@ -652,7 +713,9 @@ fun EditVCardProfileDialog(
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 } else {
@@ -664,7 +727,9 @@ fun EditVCardProfileDialog(
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = phoneWork,
@@ -673,7 +738,9 @@ fun EditVCardProfileDialog(
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 }
@@ -686,7 +753,9 @@ fun EditVCardProfileDialog(
                                 singleLine = true,
                                 enabled = isConnected && !isSaving,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                             )
                         }
 
@@ -701,7 +770,9 @@ fun EditVCardProfileDialog(
                                 label = { Text(strings.vcardOrganizationLabel) },
                                 singleLine = true,
                                 enabled = isConnected && !isSaving,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                             )
                             OutlinedTextField(
                                 value = organizationUnit,
@@ -709,7 +780,9 @@ fun EditVCardProfileDialog(
                                 label = { Text(strings.vcardOrgUnitLabel) },
                                 singleLine = true,
                                 enabled = isConnected && !isSaving,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .keepVisibleWithIme(imeBottomPx)
                             )
                             AdaptivePairRow { useTwoCols ->
                                 if (useTwoCols) {
@@ -720,7 +793,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardTitleLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = role,
@@ -728,7 +803,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardRoleLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 } else {
@@ -739,7 +816,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardTitleLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = role,
@@ -747,7 +826,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardRoleLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 }
@@ -761,7 +842,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardCityLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = country,
@@ -769,7 +852,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardCountryLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 } else {
@@ -780,7 +865,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardCityLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                         OutlinedTextField(
                                             value = country,
@@ -788,7 +875,9 @@ fun EditVCardProfileDialog(
                                             label = { Text(strings.vcardCountryLabel) },
                                             singleLine = true,
                                             enabled = isConnected && !isSaving,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .keepVisibleWithIme(imeBottomPx)
                                         )
                                     }
                                 }
@@ -820,6 +909,8 @@ fun EditVCardProfileDialog(
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
 
@@ -834,7 +925,7 @@ fun EditVCardProfileDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
-                        onClick = onDismiss,
+                        onClick = dismissSafely,
                         enabled = !isSaving,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -902,6 +993,22 @@ fun EditVCardProfileDialog(
             }
         }
     }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.keepVisibleWithIme(imeBottomPx: Int): Modifier {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    var isFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(isFocused, imeBottomPx) {
+        if (isFocused && imeBottomPx > 0) {
+            delay(80)
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
+    return this
+        .bringIntoViewRequester(bringIntoViewRequester)
+        .onFocusChanged { isFocused = it.isFocused }
 }
 
 @Composable

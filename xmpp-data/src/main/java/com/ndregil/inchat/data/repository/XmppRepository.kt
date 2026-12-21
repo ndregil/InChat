@@ -10573,7 +10573,14 @@ class XmppRepository(
         domain: String,
         accountJid: String? = null
     ): Result<List<com.ndregil.inchat.data.model.DiscoveredItem>> {
-        return resolveSession(accountJid).smackDiscoManager.discoverItems(domain)
+        return resolveSession(accountJid, domain).smackDiscoManager.discoverItems(domain)
+    }
+
+    suspend fun discoverInfo(
+        targetJid: String,
+        accountJid: String? = null
+    ): Result<org.jivesoftware.smackx.disco.packet.DiscoverInfo> {
+        return resolveSession(accountJid, targetJid).smackDiscoManager.discoverInfo(targetJid)
     }
 
     private fun attachInternalControlHints(message: org.jivesoftware.smack.packet.Message) {
