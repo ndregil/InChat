@@ -28,6 +28,10 @@ import com.ndregil.inchat.xmppdata.R as XmppDataR
 import com.ndregil.inchat.data.model.ThemePreferences
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
 import com.ndregil.inchat.ui.i18n.SUPPORTED_APP_LANGUAGES
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.clayBackdrop
+import com.ndregil.inchat.ui.theme.claySurface
 
 @Composable
 fun WelcomeScreen(
@@ -48,23 +52,22 @@ fun WelcomeScreen(
 
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val background = MaterialTheme.colorScheme.background
-    val gradientBrush = remember(primaryContainer, background) {
-        Brush.verticalGradient(
-            colors = listOf(
-                primaryContainer.copy(alpha = 0.2f),
-                background
-            )
-        )
-    }
+    val isDark = background.luminance() < 0.5f
 
     Surface(
         modifier = modifier.fillMaxSize(),
-        color = background
+        color = Color.Transparent
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(gradientBrush)
+                .clayBackdrop(
+                    isDark = isDark,
+                    primary = MaterialTheme.colorScheme.primary,
+                    secondary = MaterialTheme.colorScheme.secondary,
+                    tertiary = MaterialTheme.colorScheme.tertiary,
+                    baseColor = background
+                )
         ) {
             // Quick Language Selector on Welcome Screen
             Box(
@@ -130,18 +133,27 @@ fun WelcomeScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 Spacer(modifier = Modifier.height(24.dp))
-                // App Logo or Icon
+                // App Logo or Icon (3D Clay tile)
                 Card(
-                    modifier = Modifier.size(110.dp),
-                    shape = RoundedCornerShape(28.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                    modifier = Modifier
+                        .size(114.dp)
+                        .claySurface(
+                            shape = RoundedCornerShape(30.dp),
+                            isDark = isDark,
+                            tintColor = MaterialTheme.colorScheme.surface,
+                            elevation = 12.dp,
+                            borderWidth = 1.6.dp,
+                            cornerRadius = 30.dp,
+                            accentGlow = MaterialTheme.colorScheme.primary
+                        ),
+                    shape = RoundedCornerShape(30.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Image(
                             painter = painterResource(id = XmppDataR.drawable.ic_client_inchat),
                             contentDescription = strings.appLogoDesc,
-                            modifier = Modifier.size(76.dp)
+                            modifier = Modifier.size(78.dp)
                         )
                     }
                 }

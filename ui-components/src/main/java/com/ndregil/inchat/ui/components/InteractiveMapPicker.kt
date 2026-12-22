@@ -58,9 +58,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -736,10 +739,18 @@ fun InteractiveMapPickerDialog(
                     .imePadding()
             ) {
                 // Slim Single-Row Top Header
+                val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .claySurface(
+                            shape = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp),
+                            isDark = isDark,
+                            tintColor = MaterialTheme.colorScheme.surface,
+                            elevation = 6.dp,
+                            cornerRadius = 18.dp
+                        )
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -816,13 +827,16 @@ fun InteractiveMapPickerDialog(
                         // Floating Compact Search Pill
                         Surface(
                             shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-                            tonalElevation = 3.dp,
-                            shadowElevation = 4.dp,
+                            color = Color.Transparent,
                             modifier = Modifier
                                 .align(Alignment.CenterHorizontally)
                                 .fillMaxWidth()
                                 .widthIn(max = 560.dp)
+                                .clayCard(
+                                    cornerRadius = 24.dp,
+                                    tintColor = MaterialTheme.colorScheme.surface,
+                                    elevation = 6.dp
+                                )
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -912,9 +926,12 @@ fun InteractiveMapPickerDialog(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(24.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                                    tonalElevation = 2.dp,
-                                    shadowElevation = 3.dp
+                                    color = Color.Transparent,
+                                    modifier = Modifier.clayCard(
+                                        cornerRadius = 24.dp,
+                                        tintColor = MaterialTheme.colorScheme.surface,
+                                        elevation = 5.dp
+                                    )
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(2.dp),
@@ -985,10 +1002,13 @@ fun InteractiveMapPickerDialog(
 
                                 // Compact GPS / Manual Status Badge
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    tonalElevation = 2.dp,
-                                    shadowElevation = 2.dp
+                                    color = Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.clayCard(
+                                        cornerRadius = 12.dp,
+                                        tintColor = MaterialTheme.colorScheme.surface,
+                                        elevation = 4.dp
+                                    )
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1017,10 +1037,13 @@ fun InteractiveMapPickerDialog(
 
                             // Compact Zoom Controls Pill
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                                tonalElevation = 2.dp,
-                                shadowElevation = 3.dp
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier.clayCard(
+                                    cornerRadius = 16.dp,
+                                    tintColor = MaterialTheme.colorScheme.surface,
+                                    elevation = 5.dp
+                                )
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     IconButton(
@@ -1068,11 +1091,18 @@ fun InteractiveMapPickerDialog(
 
                 // Compact Bottom Selected Location & Note Card
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                    shadowElevation = 8.dp,
-                    tonalElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .claySurface(
+                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                            isDark = isDark,
+                            tintColor = MaterialTheme.colorScheme.surface,
+                            elevation = 10.dp,
+                            cornerRadius = 20.dp,
+                            accentGlow = MaterialTheme.colorScheme.primary
+                        )
                 ) {
                     Box(
                         modifier = Modifier.fillMaxWidth(),

@@ -54,6 +54,7 @@ import com.ndregil.inchat.data.model.RosterContact
 import com.ndregil.inchat.data.model.StoryMediaType
 import com.ndregil.inchat.data.model.UserStory
 import com.ndregil.inchat.ui.components.VideoFrameThumbnail
+import com.ndregil.inchat.ui.theme.claySurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Arrays
@@ -224,15 +225,22 @@ private fun DrawerAddStoryCard(
     contentDesc: String,
     onClick: () -> Unit
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
         modifier = Modifier
             .width(68.dp)
             .heightIn(min = 102.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .claySurface(
+                shape = RoundedCornerShape(14.dp),
+                isDark = isDark,
+                tintColor = MaterialTheme.colorScheme.primaryContainer,
+                elevation = 5.dp,
+                borderWidth = 1.2.dp,
+                cornerRadius = 14.dp,
+                accentGlow = MaterialTheme.colorScheme.primary
+            )
             .clickable(onClick = onClick)
             .testTag("drawer_story_add_card")
     ) {
@@ -333,14 +341,23 @@ private fun DrawerPortraitStoryCard(
         else -> MaterialTheme.colorScheme.outlineVariant
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(borderWidth, borderColor),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
         modifier = modifier
             .width(68.dp)
             .height(102.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .claySurface(
+                shape = RoundedCornerShape(14.dp),
+                isDark = isDark,
+                tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                elevation = if (isHighlighted) 7.dp else 4.dp,
+                borderWidth = if (isHighlighted) 1.6.dp else 1.1.dp,
+                cornerRadius = 14.dp,
+                accentGlow = if (isHighlighted || isOwn) MaterialTheme.colorScheme.primary else null,
+                isSelected = isHighlighted
+            )
             .clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {

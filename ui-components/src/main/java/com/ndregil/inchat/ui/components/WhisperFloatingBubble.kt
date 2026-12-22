@@ -100,6 +100,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -130,6 +131,10 @@ import com.ndregil.inchat.data.model.RoomOccupant
 import com.ndregil.inchat.data.model.TranslationPreferences
 import com.ndregil.inchat.data.model.XmppMessage
 import com.ndregil.inchat.data.network.TranslationLanguages
+import com.ndregil.inchat.ui.theme.clayBackdrop
+import com.ndregil.inchat.ui.theme.clayBubble
+import com.ndregil.inchat.ui.theme.clayOrb
+import com.ndregil.inchat.ui.theme.claySurface
 import com.ndregil.inchat.ui.util.appStringResource
 import com.ndregil.inchat.util.VoiceRecorderManager
 import kotlinx.coroutines.delay
@@ -737,38 +742,31 @@ private fun WhisperExpandedCard(
         }
     }
 
-    val cardBg = if (isDark) {
-        Color(0xFF13152A)
-    } else {
-        Color(0xFFF8FAFF)
-    }
+    val whisperBackdropBase = if (isDark) Color(0xFF0E1124) else Color(0xFFF3F7FF)
     val cardTextColor = if (isDark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
     val cardSubTextColor = if (isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
     val dividerColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFCBD5E1).copy(alpha = 0.65f)
     val closeAccentColor = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
-    val closeBgColor = Color(0xFFEF4444).copy(alpha = if (isDark) 0.22f else 0.12f)
-    val closeBorderColor = Color(0xFFEF4444).copy(alpha = if (isDark) 0.55f else 0.40f)
-    val unselectedChipBg = if (isDark) Color(0xFF1E2240) else Color(0xFFE2E8F0)
-    val inputBgColor = if (isDark) Color(0xFF1E2240) else Color(0xFFEEF2FF)
-    val inputBorderColor = if (isDark) Color(0xFFA78BFA).copy(alpha = 0.45f) else Color(0xFF8B5CF6).copy(alpha = 0.35f)
+    val closeTintColor = if (isDark) Color(0xFF3B1522) else Color(0xFFFEE2E2)
+    val unselectedChipBg = if (isDark) Color(0xFF1E2240) else Color(0xFFF8FAFC)
+    val inputBgColor = if (isDark) Color(0xFF1C213E) else Color(0xFFFFFFFF)
+    val inputBorderColor = if (isDark) Color(0xFFA78BFA) else Color(0xFF8B5CF6)
     val inputCursorColor = if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
-
-    val headerBgBrush = remember(isDark) {
-        Brush.horizontalGradient(
-            colors = listOf(
-                Color(0xFF0EA5E9).copy(alpha = if (isDark) 0.26f else 0.14f),
-                Color(0xFF8B5CF6).copy(alpha = if (isDark) 0.32f else 0.16f)
-            )
-        )
-    }
 
     Surface(
         shape = RoundedCornerShape(0.dp),
-        color = cardBg,
+        color = Color.Transparent,
         contentColor = cardTextColor,
         shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxSize()
+            .clayBackdrop(
+                isDark = isDark,
+                primary = Color(0xFF38BDF8),
+                secondary = Color(0xFF8B5CF6),
+                tertiary = Color(0xFFEC4899),
+                baseColor = whisperBackdropBase
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -777,12 +775,20 @@ private fun WhisperExpandedCard(
             .testTag("whisper_expanded_card")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Compact Header
+            // Compact 3D Clay Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(headerBgBrush)
-                    .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    .claySurface(
+                        shape = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp),
+                        isDark = isDark,
+                        tintColor = if (isDark) Color(0xFF182040) else Color(0xFFEFF6FF),
+                        elevation = 6.dp,
+                        borderWidth = 1.2.dp,
+                        cornerRadius = 18.dp,
+                        accentGlow = Color(0xFF38BDF8)
+                    )
+                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -792,14 +798,18 @@ private fun WhisperExpandedCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
+                            .size(30.dp)
+                            .clayOrb(
+                                shape = CircleShape,
+                                ringColor = Color(0xFF38BDF8),
+                                isDark = isDark,
+                                elevation = 5.dp
+                            )
                             .background(
                                 Brush.radialGradient(
                                     listOf(Color(0xFF38BDF8), Color(0xFF7C3AED))
                                 )
-                            )
-                            .border(1.dp, Color.White.copy(alpha = 0.75f), CircleShape),
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -861,18 +871,25 @@ private fun WhisperExpandedCard(
 
                     // Explicit 'Akhiri' Button Pill
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = closeBgColor,
-                        border = BorderStroke(0.8.dp, closeBorderColor),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Transparent,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .heightIn(min = 34.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .claySurface(
+                                shape = RoundedCornerShape(12.dp),
+                                isDark = isDark,
+                                tintColor = closeTintColor,
+                                elevation = 4.dp,
+                                borderWidth = 1.dp,
+                                cornerRadius = 12.dp,
+                                accentGlow = Color(0xFFEF4444)
+                            )
                             .clickable(onClick = onClose)
                             .testTag("btn_close_whisper_bubble")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -899,7 +916,7 @@ private fun WhisperExpandedCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     partners.forEach { partner ->
@@ -907,10 +924,16 @@ private fun WhisperExpandedCard(
                         Surface(
                             onClick = { onSelectPartner(partner) },
                             shape = RoundedCornerShape(50),
-                            color = if (selected) Color(0xFF7C3AED) else unselectedChipBg,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) Color(0xFF38BDF8) else dividerColor
+                            color = Color.Transparent,
+                            modifier = Modifier.claySurface(
+                                shape = RoundedCornerShape(50),
+                                isDark = isDark,
+                                tintColor = if (selected) Color(0xFF7C3AED) else unselectedChipBg,
+                                elevation = if (selected) 5.dp else 3.dp,
+                                borderWidth = 1.1.dp,
+                                cornerRadius = 24.dp,
+                                accentGlow = if (selected) Color(0xFF38BDF8) else null,
+                                isSelected = selected
                             )
                         ) {
                             Text(
@@ -918,7 +941,7 @@ private fun WhisperExpandedCard(
                                 fontSize = 11.5.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) Color.White else cardSubTextColor,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
                             )
                         }
                     }
@@ -1097,14 +1120,16 @@ private fun WhisperExpandedCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(inputBgColor)
-                                .border(
-                                    1.dp,
-                                    inputBorderColor,
-                                    RoundedCornerShape(20.dp)
+                                .claySurface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    isDark = isDark,
+                                    tintColor = inputBgColor,
+                                    elevation = 4.dp,
+                                    borderWidth = 1.dp,
+                                    cornerRadius = 20.dp,
+                                    accentGlow = inputBorderColor
                                 )
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (draft.isEmpty()) {
@@ -1391,7 +1416,12 @@ private fun WhisperExpandedCard(
                                 modifier = Modifier
                                     .padding(start = 4.dp)
                                     .size(36.dp)
-                                    .clip(CircleShape)
+                                    .clayOrb(
+                                        shape = CircleShape,
+                                        ringColor = Color(0xFF38BDF8),
+                                        isDark = isDark,
+                                        elevation = 6.dp
+                                    )
                                     .background(
                                         Brush.linearGradient(listOf(Color(0xFF0EA5E9), Color(0xFF7C3AED)))
                                     )
@@ -1477,6 +1507,7 @@ private fun VoiceRecordingActiveBar(
         label = "rec_dot_alpha_whisper"
     )
 
+    val isDarkVoice = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1489,8 +1520,13 @@ private fun VoiceRecordingActiveBar(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .size(40.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f))
+                .clayOrb(
+                    shape = CircleShape,
+                    ringColor = MaterialTheme.colorScheme.error,
+                    isDark = isDarkVoice,
+                    elevation = 4.dp
+                )
+                .background(MaterialTheme.colorScheme.errorContainer)
                 .clickable(onClick = onCancel)
                 .testTag("btn_cancel_voice_whisper"),
             contentAlignment = Alignment.Center
@@ -1505,10 +1541,19 @@ private fun VoiceRecordingActiveBar(
 
         // Recording Visualizer Capsule
         Surface(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .claySurface(
+                    shape = RoundedCornerShape(20.dp),
+                    isDark = isDarkVoice,
+                    tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                    elevation = 4.dp,
+                    borderWidth = 1.dp,
+                    cornerRadius = 20.dp,
+                    accentGlow = MaterialTheme.colorScheme.error
+                ),
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+            color = Color.Transparent
         ) {
             Row(
                 modifier = Modifier
@@ -1562,7 +1607,12 @@ private fun VoiceRecordingActiveBar(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .size(40.dp)
-                .clip(CircleShape)
+                .clayOrb(
+                    shape = CircleShape,
+                    ringColor = MaterialTheme.colorScheme.primary,
+                    isDark = isDarkVoice,
+                    elevation = 5.dp
+                )
                 .background(MaterialTheme.colorScheme.primary)
                 .testTag("btn_send_voice_whisper")
         ) {
@@ -1590,22 +1640,10 @@ private fun WhisperMiniAirBubble(
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
     }
     val isMine = msg.isMine
-    val bubbleBrush = remember(isMine, isDark) {
-        if (isMine) {
-            Brush.linearGradient(
-                listOf(
-                    if (isDark) Color(0xFF6D28D9).copy(alpha = 0.90f) else Color(0xFF7C3AED).copy(alpha = 0.92f),
-                    if (isDark) Color(0xFF0369A1).copy(alpha = 0.85f) else Color(0xFF0284C7).copy(alpha = 0.86f)
-                )
-            )
-        } else {
-            Brush.linearGradient(
-                listOf(
-                    if (isDark) Color(0xFF252850).copy(alpha = 0.94f) else Color(0xFFE0F2FE).copy(alpha = 0.96f),
-                    if (isDark) Color(0xFF3B1D6A).copy(alpha = 0.92f) else Color(0xFFEDE9FE).copy(alpha = 0.96f)
-                )
-            )
-        }
+    val clayBubbleBase = if (isMine) {
+        if (isDark) Color(0xFF6D28D9) else Color(0xFF7C3AED)
+    } else {
+        if (isDark) Color(0xFF282B58) else Color(0xFFE0F2FE)
     }
     val textColor = when {
         isMine -> Color.White
@@ -1616,11 +1654,6 @@ private fun WhisperMiniAirBubble(
         isMine -> Color(0xFFBAE6FD)
         isDark -> Color(0xFF7DD3FC)
         else -> Color(0xFF1D4ED8)
-    }
-    val borderColor = when {
-        isMine -> Color.White.copy(alpha = if (isDark) 0.25f else 0.40f)
-        isDark -> Color(0xFF38BDF8).copy(alpha = 0.48f)
-        else -> Color(0xFF38BDF8).copy(alpha = 0.55f)
     }
     val shape = RoundedCornerShape(
         topStart = if (isMine) 18.dp else 6.dp,
@@ -1636,12 +1669,13 @@ private fun WhisperMiniAirBubble(
         Box(
             modifier = Modifier
                 .widthIn(max = 290.dp)
-                .clip(shape)
-                .background(bubbleBrush)
-                .border(
-                    width = 1.dp,
-                    color = borderColor,
-                    shape = shape
+                .clayBubble(
+                    shape = shape,
+                    baseColor = clayBubbleBase,
+                    isDark = isDark,
+                    isMine = isMine,
+                    elevation = 6.dp,
+                    cornerRadius = 18.dp
                 )
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {

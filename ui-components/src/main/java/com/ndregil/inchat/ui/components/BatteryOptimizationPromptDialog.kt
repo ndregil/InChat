@@ -28,7 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayCard
 
 @Composable
 fun BatteryOptimizationPromptDialog(
@@ -37,15 +40,21 @@ fun BatteryOptimizationPromptDialog(
 ) {
     val strings = LocalAppStrings.current
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("dialog_battery_optimization_prompt"),
         icon = {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                tonalElevation = 2.dp,
-                modifier = Modifier.size(52.dp)
+                color = Color.Transparent,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clayCard(
+                        cornerRadius = 16.dp,
+                        tintColor = MaterialTheme.colorScheme.primaryContainer,
+                        elevation = 5.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    )
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -76,12 +85,16 @@ fun BatteryOptimizationPromptDialog(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    )
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 14.dp,
+                            tintColor = MaterialTheme.colorScheme.secondaryContainer,
+                            elevation = 4.dp,
+                            accentGlow = MaterialTheme.colorScheme.primary
+                        )
                 ) {
                     Row(
                         modifier = Modifier

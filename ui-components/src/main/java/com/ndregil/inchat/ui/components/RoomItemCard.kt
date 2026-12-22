@@ -42,7 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.model.XmppRoom
 import com.ndregil.inchat.data.model.ThemePreferences
+import androidx.compose.ui.graphics.luminance
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
+import com.ndregil.inchat.ui.theme.semi3dGlassOrb
+import com.ndregil.inchat.ui.theme.semi3dGlassSurface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,22 +83,26 @@ fun RoomItemCard(
         MaterialTheme.colorScheme.primary
     }
 
-    val cardBg = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardShape = RoundedCornerShape(20.dp)
+    val cardTint = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer
     } else {
         MaterialTheme.colorScheme.surface
     }
 
-    val cardBorder = if (isSelected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-    }
-
-    Card(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .semi3dGlassSurface(
+                shape = cardShape,
+                isDark = isDark,
+                tintColor = cardTint,
+                elevation = if (isSelected) 10.dp else 6.dp,
+                borderWidth = if (isSelected) 1.6.dp else 1.2.dp,
+                accentGlow = if (isSelected) MaterialTheme.colorScheme.primary else roomColor,
+                isSelected = isSelected
+            )
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(
@@ -109,24 +116,25 @@ fun RoomItemCard(
                     Modifier.clickable(onClick = onClick)
                 }
             )
-            .testTag("room_item_${room.jid}"),
-        colors = CardDefaults.cardColors(containerColor = cardBg),
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(if (isSelected) 1.5.dp else 1.dp, cardBorder)
+            .testTag("room_item_${room.jid}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Room Avatar Icon with bitmap or initial
+            // Room Avatar Icon with glossy 3D glass orb frame
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(roomColor.copy(alpha = 0.2f))
-                    .border(1.5.dp, roomColor, CircleShape),
+                    .size(40.dp)
+                    .semi3dGlassOrb(
+                        shape = CircleShape,
+                        ringColor = roomColor,
+                        isDark = isDark,
+                        elevation = 4.dp
+                    )
+                    .background(roomColor.copy(alpha = if (isDark) 0.28f else 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

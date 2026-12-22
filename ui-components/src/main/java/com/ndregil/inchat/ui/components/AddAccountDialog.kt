@@ -15,6 +15,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 
 @Composable
 fun AddAccountDialog(
@@ -31,7 +32,7 @@ fun AddAccountDialog(
     var passwordVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)

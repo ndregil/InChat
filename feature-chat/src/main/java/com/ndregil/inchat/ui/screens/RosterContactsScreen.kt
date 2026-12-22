@@ -124,7 +124,12 @@ import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
 import com.ndregil.inchat.ui.theme.OfflineGray
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.clayOrb
+import com.ndregil.inchat.ui.theme.claySurface
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -622,11 +627,15 @@ fun RosterContactsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 8.dp)
+                                    .clayCard(
+                                        cornerRadius = 16.dp,
+                                        tintColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        elevation = 5.dp,
+                                        accentGlow = MaterialTheme.colorScheme.secondary
+                                    )
                                     .testTag("pending_subscription_requests_card"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                                )
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
@@ -903,8 +912,9 @@ fun RosterContactsScreen(
 
     // Delete Confirmation Dialog
     contactToDelete?.let { contact ->
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { contactToDelete = null },
+            accentGlow = DndRed,
             title = { Text(strings.deleteContactTitle) },
             text = { Text("${strings.deleteContactConfirmLead}\n\n${contact.displayName} (${contact.jid})") },
             confirmButton = {
@@ -928,8 +938,9 @@ fun RosterContactsScreen(
 
     // Block Contact Confirmation Dialog
     contactToBlock?.let { contact ->
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { contactToBlock = null },
+            accentGlow = DndRed,
             icon = {
                 Icon(
                     imageVector = Icons.Default.Block,
@@ -1057,26 +1068,42 @@ fun RosterContactListItem(
         }
     }
 
+    val isContactDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .claySurface(
+                shape = RoundedCornerShape(20.dp),
+                isDark = isContactDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 5.dp,
+                borderWidth = 1.2.dp,
+                cornerRadius = 20.dp
+            )
             .clickable { onChatClick() }
             .testTag("contact_item_${contact.jid}"),
+        shape = RoundedCornerShape(20.dp),
         color = Color.Transparent
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // User Avatar with Presence Dot
+                // User Avatar with Presence Dot (3D Clay Orb)
                 Box(contentAlignment = Alignment.BottomEnd) {
                     Box(
                         modifier = Modifier
                             .size(46.dp)
-                            .clip(CircleShape)
+                            .clayOrb(
+                                shape = CircleShape,
+                                ringColor = MaterialTheme.colorScheme.primary,
+                                isDark = isContactDark,
+                                elevation = 5.dp
+                            )
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1507,7 +1534,7 @@ fun AddContactDialog(
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
     val displayError = localError ?: externalError
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = { if (!isLoading) onDismiss() },
         title = { Text(strings.addContactDialogTitle) },
         text = {
@@ -1665,7 +1692,7 @@ fun RenameContactDialog(
         mutableStateOf<String?>(null)
     }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(strings.renameContactTitle) },
         text = {
@@ -1839,18 +1866,23 @@ fun UserPresenceControlCard(
         }
     }
 
+    val isPresenceDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .claySurface(
+                shape = RoundedCornerShape(22.dp),
+                isDark = isPresenceDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 8.dp,
+                borderWidth = 1.4.dp,
+                cornerRadius = 22.dp,
+                accentGlow = presenceColor,
+                isSelected = true
+            )
             .testTag("user_presence_card"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        ),
-        border = BorderStroke(
-            1.dp,
-            presenceColor.copy(alpha = 0.5f)
-        )
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(
             modifier = Modifier

@@ -4,6 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.claySurface
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -473,17 +476,27 @@ fun ManageBookmarksScreen(
 
                     val displayNick = room.myNickname.ifBlank { strings.bookmarkDefaultNick }
 
+                    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .claySurface(
+                                shape = RoundedCornerShape(20.dp),
+                                isDark = isClayDark,
+                                tintColor = MaterialTheme.colorScheme.surface,
+                                elevation = 6.dp,
+                                borderWidth = 1.3.dp,
+                                cornerRadius = 20.dp,
+                                accentGlow = roomColor
+                            )
                             .combinedClickable(
                                 onClick = { onJoinRoom(room) },
                                 onLongClick = { menuExpandedRoomKey = roomKey }
                             )
                             .testTag("bookmark_card_$roomKey"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, roomColor.copy(alpha = 0.35f))
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                     ) {
                         Row(
                             modifier = Modifier
@@ -700,8 +713,9 @@ fun ManageBookmarksScreen(
     // Delete Confirmation Dialog
     deleteConfirmRoom?.let { targetRoom ->
         var isDeleting by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isDeleting) deleteConfirmRoomKey = null },
+            accentGlow = MaterialTheme.colorScheme.error,
             icon = {
                 Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
             },
@@ -768,7 +782,7 @@ fun ManageBookmarksScreen(
         var nameError by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
         var isSavingName by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isSavingName) renameRoomKey = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -858,7 +872,7 @@ fun ManageBookmarksScreen(
         var nickError by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
         var isSavingNick by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isSavingNick) editNickRoomKey = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -954,7 +968,7 @@ fun ManageBookmarksScreen(
         var passwordError by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
         var isSavingPassword by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isSavingPassword) editPasswordRoomKey = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1101,7 +1115,7 @@ fun ManageBookmarksScreen(
             strings.bookmarkRoomJidPlaceholder
         }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isSavingBookmark) showAddBookmarkDialog = false },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {

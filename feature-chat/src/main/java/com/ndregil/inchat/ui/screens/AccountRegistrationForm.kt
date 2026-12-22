@@ -87,8 +87,10 @@ import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.network.XmppConnectionManager
 import com.ndregil.inchat.ui.RegistrationState
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayCard
 
 /**
  * Shared XEP-0077 In-Band Account Registration form used by both Settings
@@ -138,7 +140,7 @@ fun AccountRegistrationForm(
     var isServerPickerOpen by remember { mutableStateOf(false) }
 
     if (showNoTlsConfirmDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showNoTlsConfirmDialog = false },
             icon = {
                 Icon(
@@ -195,7 +197,7 @@ fun AccountRegistrationForm(
     }
 
     if (useModalServerPicker && isServerPickerOpen) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { isServerPickerOpen = false },
             title = {
                 Text(
@@ -951,10 +953,14 @@ fun AccountRegistrationForm(
         Card(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                .padding(vertical = 2.dp)
+                .clayCard(
+                    cornerRadius = 18.dp,
+                    elevation = 6.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                ),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
         ) {
             Box(modifier = Modifier.padding(10.dp)) {
                 formBody()

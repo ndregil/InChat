@@ -57,7 +57,9 @@ import com.ndregil.inchat.ui.i18n.LocalAppStrings
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OfflineGray
+import androidx.compose.ui.graphics.luminance
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.claySurface
 import java.util.Locale
 
 data class JidAccordionGroup<T>(
@@ -173,6 +175,7 @@ fun JidAccordionHeader(
         ConnectionStatus.DISCONNECTED, null -> OfflineGray
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -181,12 +184,20 @@ fun JidAccordionHeader(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(headerShape)
+                .claySurface(
+                    shape = headerShape,
+                    isDark = isDark,
+                    tintColor = if (isExpanded) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    elevation = if (isExpanded) 6.dp else 4.dp,
+                    borderWidth = 1.2.dp,
+                    cornerRadius = 14.dp,
+                    accentGlow = if (isExpanded) MaterialTheme.colorScheme.primary else null,
+                    isSelected = isExpanded
+                )
                 .clickable(onClick = onToggle)
                 .testTag(testTag),
             shape = headerShape,
-            color = containerColor,
-            border = BorderStroke(1.dp, borderColor)
+            color = Color.Transparent
         ) {
             Row(
                 modifier = Modifier

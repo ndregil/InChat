@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.model.ClientCaps
 import com.ndregil.inchat.data.model.ClientCapsSource
 import com.ndregil.inchat.data.model.ClientPlatform
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayCard
 
 fun getClientPlatformIcon(platform: ClientPlatform): ImageVector {
     return when (platform) {
@@ -286,8 +288,9 @@ fun ClientCapsDialog(
         triggerQuery(useForceRefresh)
     }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
+        accentGlow = platformColor,
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -442,10 +445,16 @@ fun ClientCapsDialog(
                         strings.unknownLabel
                     }
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, platformColor.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clayCard(
+                                cornerRadius = 14.dp,
+                                tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                elevation = 4.dp,
+                                accentGlow = platformColor
+                            )
                     ) {
                         SelectionContainer {
                             Column(

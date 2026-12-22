@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.model.StanzaDirection
 import com.ndregil.inchat.data.model.StanzaLog
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.claySurface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -261,10 +262,18 @@ fun StanzaLogCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF131D33)),
-        shape = RoundedCornerShape(8.dp),
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFF1E293B))
+            .padding(vertical = 4.dp)
+            .claySurface(
+                shape = RoundedCornerShape(14.dp),
+                isDark = true,
+                tintColor = Color(0xFF131D33),
+                elevation = 5.dp,
+                borderWidth = 1.1.dp,
+                cornerRadius = 14.dp,
+                accentGlow = dirColor
+            ),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        shape = RoundedCornerShape(14.dp)
     ) {
         Column(modifier = Modifier.padding(8.dp)) {
             Row(

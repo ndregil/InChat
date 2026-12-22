@@ -53,8 +53,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
 
 private data class MucRoomPreset(
     val room: String,
@@ -117,6 +120,8 @@ fun JoinCreateRoomDialog(
     val fieldTextStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp)
     val fieldShape = RoundedCornerShape(10.dp)
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -125,10 +130,18 @@ fun JoinCreateRoomDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 400.dp)
-                .clip(RoundedCornerShape(18.dp)),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp
+                .claySurface(
+                    shape = RoundedCornerShape(22.dp),
+                    isDark = isDark,
+                    tintColor = MaterialTheme.colorScheme.surface,
+                    elevation = 12.dp,
+                    borderWidth = 1.5.dp,
+                    cornerRadius = 22.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                ),
+            shape = RoundedCornerShape(22.dp),
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Column(
                 modifier = Modifier
@@ -161,9 +174,15 @@ fun JoinCreateRoomDialog(
 
                 // Compact Segmented Tabs
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 12.dp,
+                            tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                            elevation = 2.dp
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -175,13 +194,24 @@ fun JoinCreateRoomDialog(
                         tabs.forEachIndexed { index, label ->
                             val isSelected = selectedTab == index
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                                shadowElevation = if (isSelected) 1.dp else 0.dp,
+                                shape = RoundedCornerShape(9.dp),
+                                color = Color.Transparent,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(32.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.clayCard(
+                                                cornerRadius = 9.dp,
+                                                tintColor = MaterialTheme.colorScheme.surface,
+                                                elevation = 4.dp,
+                                                accentGlow = MaterialTheme.colorScheme.primary,
+                                                isSelected = true
+                                            )
+                                        } else {
+                                            Modifier.clip(RoundedCornerShape(9.dp))
+                                        }
+                                    )
                                     .clickable { selectedTab = index }
                                     .testTag(if (index == 0) "tab_create_room" else "tab_join_room")
                             ) {

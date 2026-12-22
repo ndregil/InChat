@@ -121,7 +121,11 @@ import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
 import com.ndregil.inchat.ui.theme.OfflineGray
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayOrb
+import com.ndregil.inchat.ui.theme.claySurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -394,7 +398,7 @@ fun RoomDirectoryScreen(
     selectedService?.let { service ->
         val serviceType = XmppServiceType.resolve(service)
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { selectedService = null },
             icon = {
                 Icon(
@@ -1825,13 +1829,24 @@ fun DirectoryRoomCard(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val contactFontSizeSp = LocalThemePreferences.current.contactFontSizeSp
     val titleSizeSp = (contactFontSizeSp - 1f).coerceIn(13f, 16f)
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .padding(vertical = 2.dp)
+            .claySurface(
+                shape = RoundedCornerShape(20.dp),
+                isDark = isClayDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 6.dp,
+                borderWidth = 1.3.dp,
+                cornerRadius = 20.dp,
+                accentGlow = if (isAlreadyJoined) OnlineGreen else MaterialTheme.colorScheme.primary,
+                isSelected = isAlreadyJoined
+            )
             .testTag("directory_room_${roomItem.jid}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f))
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
@@ -2290,7 +2305,7 @@ private fun DiscoverActionAccountPickerDialog(
         is PendingDiscoverAccountAction.JoinDiscoveredRoom -> strings.joinRoomBtn
     }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
@@ -2476,14 +2491,24 @@ fun ServiceItemCard(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val serviceType = XmppServiceType.resolve(item)
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .claySurface(
+                shape = RoundedCornerShape(18.dp),
+                isDark = isClayDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 5.dp,
+                borderWidth = 1.2.dp,
+                cornerRadius = 18.dp,
+                accentGlow = MaterialTheme.colorScheme.primary
+            )
             .testTag("service_item_${item.jid}"),
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Row(
             modifier = Modifier
@@ -2493,8 +2518,13 @@ fun ServiceItemCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
+                    .size(36.dp)
+                    .clayOrb(
+                        shape = CircleShape,
+                        ringColor = MaterialTheme.colorScheme.primary,
+                        isDark = isClayDark,
+                        elevation = 4.dp
+                    )
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {

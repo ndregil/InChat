@@ -78,7 +78,11 @@ import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OfflineGray
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
 import java.util.Locale
 
 @Composable
@@ -91,10 +95,15 @@ fun DrawerBrandHeader(modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-            modifier = Modifier.size(40.dp)
+            shape = RoundedCornerShape(12.dp),
+            color = Color.Transparent,
+            modifier = Modifier
+                .size(40.dp)
+                .clayCard(
+                    cornerRadius = 12.dp,
+                    elevation = 4.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                )
         ) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -174,17 +183,24 @@ fun DrawerAccountHeader(
             DrawerBrandHeader()
         }
 
-        // B. Kartu Akun
+        // B. Kartu Akun (3D Clay)
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                .claySurface(
+                    shape = RoundedCornerShape(20.dp),
+                    isDark = isDark,
+                    tintColor = MaterialTheme.colorScheme.surface,
+                    elevation = 7.dp,
+                    borderWidth = 1.3.dp,
+                    cornerRadius = 20.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                )
                 .testTag("drawer_account_card"),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-            ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
         ) {
             Column(
                 modifier = Modifier
@@ -558,8 +574,9 @@ fun DrawerAccountHeader(
                 }
 
                 accountToRemove?.let { targetAcc ->
-                    AlertDialog(
+                    ClayAlertDialog(
                         onDismissRequest = { accountToRemove = null },
+                        accentGlow = MaterialTheme.colorScheme.error,
                         icon = {
                             Icon(
                                 Icons.Default.DeleteOutline,

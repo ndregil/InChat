@@ -238,8 +238,12 @@ import com.ndregil.inchat.ui.components.RoomConfigurationDialog
 import com.ndregil.inchat.ui.components.RoomItemCard
 import com.ndregil.inchat.ui.components.StanzaConsoleSheet
 import com.ndregil.inchat.ui.theme.AwayAmber
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.semi3dGlassBackdrop
+import com.ndregil.inchat.ui.theme.semi3dGlassSurface
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
 import kotlinx.coroutines.launch
@@ -912,7 +916,17 @@ fun MultiRoomMainScreen(
         gesturesEnabled = !hasActiveCall,
         drawerContent = {
             ModalDrawerSheet(
-                modifier = Modifier.width(300.dp)
+                drawerContainerColor = MaterialTheme.colorScheme.background,
+                drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+                modifier = Modifier
+                    .width(300.dp)
+                    .semi3dGlassBackdrop(
+                        isDark = isDarkMode,
+                        primary = MaterialTheme.colorScheme.primary,
+                        secondary = MaterialTheme.colorScheme.secondary,
+                        tertiary = MaterialTheme.colorScheme.tertiary,
+                        baseColor = MaterialTheme.colorScheme.background
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -1002,8 +1016,24 @@ fun MultiRoomMainScreen(
                             viewModel.refreshFeed()
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 5) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 5) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 5) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 5
+                            )
                             .testTag("nav_tab_feed")
                     )
 
@@ -1045,8 +1075,24 @@ fun MultiRoomMainScreen(
                                 }
                             }
                         } else null,
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 0 || activeNavIndex == 1) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 0 || activeNavIndex == 1) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 0 || activeNavIndex == 1) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 0 || activeNavIndex == 1
+                            )
                             .testTag("nav_tab_chat")
                     )
 
@@ -1074,8 +1120,24 @@ fun MultiRoomMainScreen(
                             viewModel.refreshRoster()
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 2) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 2) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 2) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 2
+                            )
                             .testTag("nav_tab_roster")
                     )
 
@@ -1103,8 +1165,24 @@ fun MultiRoomMainScreen(
                             }
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 3) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 3) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 3) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 3
+                            )
                             .testTag("nav_tab_discover")
                     )
 
@@ -1131,8 +1209,24 @@ fun MultiRoomMainScreen(
                             showCustomThemeScreen = false
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 4 && showBookmarksScreen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 4 && showBookmarksScreen) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 4 && showBookmarksScreen) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 4 && showBookmarksScreen
+                            )
                             .testTag("nav_drawer_bookmarks")
                     )
 
@@ -1158,8 +1252,24 @@ fun MultiRoomMainScreen(
                             showCustomThemeScreen = false
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 4 && !showBookmarksScreen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 4 && !showBookmarksScreen) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 4 && !showBookmarksScreen) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 4 && !showBookmarksScreen
+                            )
                             .testTag("nav_tab_settings")
                     )
 
@@ -1228,10 +1338,19 @@ fun MultiRoomMainScreen(
         }
     ) {
     Box(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .semi3dGlassBackdrop(
+                isDark = isDarkMode,
+                primary = MaterialTheme.colorScheme.primary,
+                secondary = MaterialTheme.colorScheme.secondary,
+                tertiary = MaterialTheme.colorScheme.tertiary,
+                baseColor = MaterialTheme.colorScheme.background
+            )
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             if (activeNavIndex == 0 || (activeNavIndex == 1 && !isDirectActive)) {
@@ -1255,12 +1374,20 @@ fun MultiRoomMainScreen(
                         title = {
                             if (isSearchExpanded && activeNavIndex == 0) {
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color.Transparent,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(40.dp)
+                                        .semi3dGlassSurface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            isDark = isDarkMode,
+                                            tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            elevation = 4.dp,
+                                            borderWidth = 1.dp,
+                                            surfaceAlpha = if (isDarkMode) 0.56f else 0.78f,
+                                            accentGlow = MaterialTheme.colorScheme.primary
+                                        )
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -1772,7 +1899,7 @@ fun MultiRoomMainScreen(
                 if (showMainChatTabs && !isSearchExpanded) {
                     TabRow(
                         selectedTabIndex = if (activeNavIndex == 0) 0 else 1,
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isDarkMode) 0.58f else 0.74f),
                         contentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1953,8 +2080,8 @@ fun MultiRoomMainScreen(
                                     }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         jidAccordionSections(
                                             groups = groupedRooms,
@@ -3980,7 +4107,7 @@ fun MultiRoomMainScreen(
 
     // Loading overlay for profile fetch
     if (isLoadingProfile) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { isLoadingProfile = false },
             title = { Text(strings.loadingProfileTitle) },
             text = {
@@ -4096,7 +4223,7 @@ fun MultiRoomMainScreen(
 
     // Create Story Choice Dialog (per JID)
     createStoryAccountJid?.let { targetJid ->
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { createStoryAccountJid = null },
             title = {
                 Column {
@@ -4453,7 +4580,7 @@ fun MultiRoomMainScreen(
         val avatarBytes = vCard?.avatar ?: reactiveAvatar
         var showFullPhoto by remember { mutableStateOf(false) }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { selectedProfileOccupant = null },
             title = {
                 Column(
@@ -4541,7 +4668,7 @@ fun MultiRoomMainScreen(
         )
 
         if (showFullPhoto && avatarBytes != null) {
-            AlertDialog(
+            ClayAlertDialog(
                 onDismissRequest = { showFullPhoto = false },
                 title = { Text("${strings.vcardPhotoDesc} ${occupant.nickname}") },
                 text = {
@@ -4951,7 +5078,7 @@ fun MultiRoomMainScreen(
     if (showTopicDetailDialog) {
         activeRoom?.let { topicRoom ->
             val currentTopic = topicRoom.topic
-            AlertDialog(
+            ClayAlertDialog(
                 onDismissRequest = { showTopicDetailDialog = false },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5038,7 +5165,7 @@ fun MultiRoomMainScreen(
 
     if (isTopicModalOpen) {
         activeRoom?.let { topicModalRoom ->
-            AlertDialog(
+            ClayAlertDialog(
                 onDismissRequest = { viewModel.isTopicModalOpen.value = false },
                 title = { Text(strings.editRoomTopicTitle) },
                 text = {
@@ -5124,8 +5251,9 @@ fun MultiRoomMainScreen(
                 isDestructive = true
             )
         }
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = clearPendingAction,
+            accentGlow = if (dialogUiData.isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             icon = {
                 Icon(
                     imageVector = Icons.Default.Warning,
@@ -5211,7 +5339,7 @@ fun MultiRoomMainScreen(
         val nickEmptyError = stringResource(R.string.room_change_nick_empty_error)
         val nickUpdatedToast = stringResource(R.string.room_change_nick_updated_toast)
         val nickFailedToast = stringResource(R.string.room_change_nick_failed_toast)
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isSavingNick) changeNickTargetRoom = null },
             title = {
                 Text(
@@ -5353,8 +5481,9 @@ fun MultiRoomMainScreen(
     }
 
     pendingOmemoBypass?.let {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { viewModel.dismissOmemoBypassPrompt() },
+            accentGlow = Color(0xFFF59E0B),
             icon = {
                 Icon(
                     imageVector = Icons.Default.Warning,
@@ -5399,8 +5528,9 @@ fun MultiRoomMainScreen(
             trustAction.devices.any { it.fingerprint != null }
         }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { viewModel.dismissOmemoTrustPrompt() },
+            accentGlow = MaterialTheme.colorScheme.tertiary,
             icon = {
                 Icon(
                     imageVector = Icons.Default.Warning,
@@ -5552,7 +5682,7 @@ fun OmemoSecurityDialog(
         }
     }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5590,11 +5720,17 @@ fun OmemoSecurityDialog(
             ) {
                 // Switch Status Card
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (localOmemoEnabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    ),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 16.dp,
+                            tintColor = if (localOmemoEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                            elevation = 5.dp,
+                            accentGlow = if (localOmemoEnabled) MaterialTheme.colorScheme.primary else null,
+                            isSelected = localOmemoEnabled
+                        ),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -5638,9 +5774,11 @@ fun OmemoSecurityDialog(
 
                 // Own Identity Card
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 16.dp, elevation = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
@@ -5699,9 +5837,11 @@ fun OmemoSecurityDialog(
 
                 // Contact/Room Devices Card
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 16.dp, elevation = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
@@ -5761,9 +5901,11 @@ fun OmemoSecurityDialog(
 
                 // OpenPGP & Info Card
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 16.dp, elevation = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6540,11 +6682,22 @@ fun ChatInputBar(
                         allowInputFocus = true
                         pendingTapFocus = true
                     }
-                    // Optimized Form Box Capsule
+                    // Optimized Form Box Capsule (Semi-3D Frosted Glass Pill)
+                    val isInputDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                     Surface(
                         modifier = Modifier
                             .weight(1f)
                             .animateContentSize()
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(24.dp),
+                                isDark = isInputDark,
+                                tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                elevation = 6.dp,
+                                borderWidth = 1.dp,
+                                surfaceAlpha = if (isInputDark) 0.68f else 0.84f,
+                                accentGlow = if (whisperTarget != null) Color(0xFF8B5CF6) else MaterialTheme.colorScheme.primary,
+                                isSelected = whisperTarget != null
+                            )
                             .clickable(
                                 interactionSource = capsuleInteractionSource,
                                 indication = null
@@ -6552,11 +6705,7 @@ fun ChatInputBar(
                                 focusInputField()
                             },
                         shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
-                        border = androidx.compose.foundation.BorderStroke(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        )
+                        color = Color.Transparent
                     ) {
                         Row(
                             modifier = Modifier
@@ -7150,7 +7299,7 @@ fun OccupantActionDialog(
     onViewProfile: () -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {

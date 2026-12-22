@@ -57,7 +57,13 @@ import com.ndregil.inchat.data.network.fcm.PushMessagePayload
 import com.ndregil.inchat.data.network.fcm.XmppForegroundService
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayBackdrop
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.clayOrb
+import com.ndregil.inchat.ui.theme.claySurface
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -360,21 +366,22 @@ fun MainSubSettingsMenu(
         uri?.let { onUpdateAvatar(it) }
     }
 
+    val isScreenDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .clayBackdrop(
+                isDark = isScreenDark,
+                primary = MaterialTheme.colorScheme.primary,
+                secondary = MaterialTheme.colorScheme.secondary,
+                tertiary = MaterialTheme.colorScheme.tertiary,
+                baseColor = MaterialTheme.colorScheme.background
+            ),
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth().statusBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = if (onOpenDrawer != null) 4.dp else 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            CompactTopBar(
+                navigationIcon = {
                     if (onOpenDrawer != null) {
                         IconButton(
                             onClick = onOpenDrawer,
@@ -387,15 +394,16 @@ fun MainSubSettingsMenu(
                                 contentDescription = strings.menuDesc
                             )
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
                     }
+                },
+                title = {
                     Text(
                         text = strings.settingsTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
-            }
+            )
         }
     ) { paddingValues ->
         LazyColumn(
@@ -448,11 +456,20 @@ fun MainSubSettingsMenu(
             }
 
             item {
+                val isCardDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .claySurface(
+                            shape = RoundedCornerShape(20.dp),
+                            isDark = isCardDark,
+                            tintColor = MaterialTheme.colorScheme.surface,
+                            elevation = 7.dp,
+                            borderWidth = 1.3.dp,
+                            cornerRadius = 20.dp
+                        ),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Column(
                         modifier = Modifier.padding(8.dp),
@@ -586,14 +603,23 @@ fun SubSettingTileCard(
     category: SubSettingCategory,
     onClick: () -> Unit
 ) {
+    val isTileDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .claySurface(
+                shape = RoundedCornerShape(18.dp),
+                isDark = isTileDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 5.dp,
+                borderWidth = 1.2.dp,
+                cornerRadius = 18.dp,
+                accentGlow = MaterialTheme.colorScheme.primary
+            )
             .clickable { onClick() }
             .testTag("setting_tile_${category.name.lowercase()}"),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Row(
             modifier = Modifier
@@ -732,21 +758,22 @@ fun SubSettingDetailScreen(
         }
     }
 
+    val isDetailDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .clayBackdrop(
+                isDark = isDetailDark,
+                primary = MaterialTheme.colorScheme.primary,
+                secondary = MaterialTheme.colorScheme.secondary,
+                tertiary = MaterialTheme.colorScheme.tertiary,
+                baseColor = MaterialTheme.colorScheme.background
+            ),
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth().statusBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            CompactTopBar(
+                navigationIcon = {
                     IconButton(
                         onClick = handleBack,
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -757,14 +784,15 @@ fun SubSettingDetailScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                },
+                title = {
                     Text(
                         text = category.localizedTitle(),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
-            }
+            )
         }
     ) { paddingValues ->
         Box(
@@ -881,7 +909,7 @@ fun SubSettingDetailScreen(
     }
 
     if (showUnsavedFontDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showUnsavedFontDialog = false },
             title = { Text(strings.unsavedChangesTitle, fontWeight = FontWeight.Bold) },
             text = { Text(strings.unsavedChangesMessage) },
@@ -925,11 +953,16 @@ fun SecurityEncryptionSubSettings(
     ) {
         item {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                ),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = MaterialTheme.colorScheme.primaryContainer,
+                        elevation = 6.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    ),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -962,11 +995,11 @@ fun SecurityEncryptionSubSettings(
 
         item {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
@@ -1027,11 +1060,11 @@ fun SecurityEncryptionSubSettings(
 
         item {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -1063,11 +1096,11 @@ fun SecurityEncryptionSubSettings(
 
         item {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1294,10 +1327,10 @@ fun AccountSubSettings(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp)
                     .testTag("saved_accounts_card"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1600,9 +1633,11 @@ fun AccountSubSettings(
         // Encrypted Backup & Restore (AES-256)
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1727,7 +1762,7 @@ fun AccountSubSettings(
     }
 
     accountToRemove?.let { targetAcc ->
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { accountToRemoveJid = null },
             icon = {
                 Icon(
@@ -1779,9 +1814,11 @@ fun DisplaySubSettings(
     ) {
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
@@ -1886,9 +1923,11 @@ fun ConnectionSubSettings(
     ) {
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(strings.serverTlsConfigHeader, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -1935,9 +1974,11 @@ fun ConnectionSubSettings(
 
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1961,9 +2002,10 @@ fun ConnectionSubSettings(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp)
                     .clickable { showXepInfoDialog = true },
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1982,7 +2024,7 @@ fun ConnectionSubSettings(
     }
 
     if (showXepInfoDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showXepInfoDialog = false },
             title = { Text(strings.xepSpecsDialogTitle) },
             text = {
@@ -2028,12 +2070,22 @@ fun AboutSubSettings(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // App Logo
+        // App Logo (3D Clay tile)
+        val isAboutDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         Card(
-            modifier = Modifier.size(76.dp),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+            modifier = Modifier
+                .size(80.dp)
+                .claySurface(
+                    shape = RoundedCornerShape(24.dp),
+                    isDark = isAboutDark,
+                    tintColor = MaterialTheme.colorScheme.surface,
+                    elevation = 10.dp,
+                    borderWidth = 1.6.dp,
+                    cornerRadius = 24.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                ),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
         ) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Image(
@@ -2169,7 +2221,7 @@ fun AboutSubSettings(
     }
 
     if (showPrivacyDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showPrivacyDialog = false },
             modifier = Modifier.testTag("dialog_privacy_policy"),
             icon = {
@@ -2210,7 +2262,7 @@ fun AboutSubSettings(
     }
 
     if (showTermsDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showTermsDialog = false },
             modifier = Modifier.testTag("dialog_terms_of_use"),
             icon = {
@@ -2251,7 +2303,7 @@ fun AboutSubSettings(
     }
 
     if (showGplDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showGplDialog = false },
             icon = {
                 Icon(
@@ -2365,10 +2417,11 @@ fun UpdateSubSettings(
         // Version & Manual Update Check Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -2568,10 +2621,11 @@ fun UpdateSubSettings(
         // Daily WorkManager Auto-Check Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Row(
                     modifier = Modifier
@@ -2616,14 +2670,15 @@ fun UpdateSubSettings(
         // Install Unknown Apps Permission Card (Android 8.0+)
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                border = BorderStroke(
-                    1.dp,
-                    if (canInstallUnknownApps) MaterialTheme.colorScheme.outlineVariant
-                    else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
-                )
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        elevation = 6.dp,
+                        accentGlow = if (canInstallUnknownApps) OnlineGreen else MaterialTheme.colorScheme.tertiary
+                    ),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -2797,19 +2852,14 @@ fun NotificationSubSettings() {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        elevation = 6.dp,
+                        accentGlow = if (isAllMessagesPushEnabled) MaterialTheme.colorScheme.primary else null
+                    )
                     .testTag("card_notification_all_messages"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    if (isAllMessagesPushEnabled) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    }
-                )
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -3041,19 +3091,14 @@ fun NotificationSubSettings() {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        elevation = 6.dp,
+                        accentGlow = if (isFeedEffectiveActive) MaterialTheme.colorScheme.secondary else null
+                    )
                     .testTag("card_feed_notification_settings"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    if (isFeedEffectiveActive) {
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.32f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    }
-                )
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -3292,12 +3337,10 @@ fun NotificationSubSettings() {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp)
                     .testTag("card_test_notifications"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3579,12 +3622,10 @@ fun NotificationSubSettings() {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp)
                     .testTag("card_notification_sound_vibration"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3753,19 +3794,14 @@ fun NotificationSubSettings() {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        elevation = 6.dp,
+                        accentGlow = if (!isIgnoringBatteryOptimizations) MaterialTheme.colorScheme.error else null
+                    )
                     .testTag("card_battery_anti_kill"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    if (!isIgnoringBatteryOptimizations) {
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    }
-                )
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3961,7 +3997,7 @@ private fun SessionActionConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(32.dp)) },
         title = { Text(title, fontWeight = FontWeight.Bold) },
@@ -4045,12 +4081,24 @@ fun AccountConnectionCard(
     onUpdateAvatarClick: () -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val statusGlow = when (connectionStatus) {
+        ConnectionStatus.CONNECTED -> OnlineGreen
+        ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
+        ConnectionStatus.ERROR -> DndRed
+        ConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.primary
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clayCard(
+                cornerRadius = 20.dp,
+                elevation = 7.dp,
+                accentGlow = statusGlow
+            )
             .clickable { onManageAccountClick() },
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Row(
             modifier = Modifier
@@ -4077,9 +4125,13 @@ fun AccountConnectionCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                        .clayOrb(
+                            shape = CircleShape,
+                            ringColor = statusGlow,
+                            isDark = isDark,
+                            elevation = 4.dp
+                        )
+                        .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     if (decodedBitmap != null) {
@@ -4184,9 +4236,11 @@ fun TranslationSubSettings(
     ) {
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     // Main Toggle
@@ -4261,9 +4315,11 @@ fun TranslationSubSettings(
 
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(strings.translationScopeHeader, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -4326,10 +4382,16 @@ fun TranslationSubSettings(
 
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = MaterialTheme.colorScheme.primaryContainer,
+                        elevation = 5.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    ),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
@@ -4362,7 +4424,7 @@ fun TranslationSubSettings(
             ) trimmed else null
         }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showLanguagePicker = false },
             title = { Text(strings.pickTargetLanguageTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             text = {
@@ -4556,12 +4618,11 @@ fun FontSettings(
             // Live Preview Card
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -4636,10 +4697,11 @@ fun FontSettings(
             // Font Family Selection
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -4813,10 +4875,11 @@ fun FontSizeSlider(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -4882,12 +4945,16 @@ fun LanguageSubSettings(
     ) {
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = MaterialTheme.colorScheme.primaryContainer,
+                        elevation = 6.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    ),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -4942,21 +5009,19 @@ fun LanguageSubSettings(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        elevation = if (isSelected) 7.dp else 4.dp,
+                        accentGlow = if (isSelected) MaterialTheme.colorScheme.primary else null,
+                        isSelected = isSelected
+                    )
                     .clickable {
                         onUpdateThemePreferences(themePreferences.copy(appLanguage = lang.code))
                     }
                     .testTag("language_option_${lang.code}"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isSelected)
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    else
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                ),
-                border = BorderStroke(
-                    width = if (isSelected) 1.5.dp else 0.8.dp,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Row(
                     modifier = Modifier
@@ -5060,11 +5125,16 @@ fun InChatAccountSubSettings(
     ) {
         item {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                ),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = MaterialTheme.colorScheme.primaryContainer,
+                        elevation = 6.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    ),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -5107,9 +5177,11 @@ fun InChatAccountSubSettings(
 
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -5344,10 +5416,16 @@ fun InChatAccountSubSettings(
         if (googleAdminState.isOwner) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier.testTag("card_manage_admins")
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 18.dp,
+                            elevation = 6.dp,
+                            accentGlow = MaterialTheme.colorScheme.primary
+                        )
+                        .testTag("card_manage_admins")
                 ) {
                     Column(
                         modifier = Modifier
@@ -5604,7 +5682,7 @@ fun InChatAccountSubSettings(
 
     val targetRemove = pendingRemoveAdmin
     if (targetRemove != null) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isSubmittingAdmin) pendingRemoveAdminId = null },
             title = { Text(strings.inchatAccountRemoveAdminConfirmTitle) },
             text = {
@@ -5686,12 +5764,16 @@ fun BlockedContactsSubSettings(
     ) {
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = DndRed.copy(alpha = 0.08f)
-                ),
-                border = BorderStroke(1.dp, DndRed.copy(alpha = 0.25f))
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = DndRed.copy(alpha = 0.10f),
+                        elevation = 6.dp,
+                        accentGlow = DndRed
+                    ),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -5734,11 +5816,10 @@ fun BlockedContactsSubSettings(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                    )
+                        .padding(top = 12.dp)
+                        .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Column(
                         modifier = Modifier
@@ -5786,12 +5867,10 @@ fun BlockedContactsSubSettings(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clayCard(cornerRadius = 18.dp, elevation = 5.dp)
                         .testTag("blocked_contact_item_$safeTagSuffix"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                    ),
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Row(
                         modifier = Modifier

@@ -38,10 +38,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import com.ndregil.inchat.core.AppBuildInfo
 import com.ndregil.inchat.data.network.update.AppVersionComparator
 import com.ndregil.inchat.data.network.update.UpdateUiState
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayCard
 import kotlin.math.roundToInt
 
 @Composable
@@ -67,7 +70,7 @@ fun AppUpdateDialog(
     val cleanRemoteVersion = AppVersionComparator.stripLeadingV(release.tagName)
         .ifBlank { release.tagName }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = {
             if (!updateState.isDownloading) {
                 onDismiss()
@@ -77,8 +80,15 @@ fun AppUpdateDialog(
         icon = {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(48.dp)
+                color = Color.Transparent,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clayCard(
+                        cornerRadius = 14.dp,
+                        tintColor = MaterialTheme.colorScheme.primaryContainer,
+                        elevation = 4.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    )
             ) {
                 Icon(
                     imageVector = Icons.Default.SystemUpdate,
@@ -102,9 +112,15 @@ fun AppUpdateDialog(
             ) {
                 // Version comparison pill
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 12.dp,
+                            tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                            elevation = 3.dp
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -161,10 +177,15 @@ fun AppUpdateDialog(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 12.dp,
+                            tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                            elevation = 3.dp
+                        )
                 ) {
                     Column(
                         modifier = Modifier
@@ -223,11 +244,16 @@ fun AppUpdateDialog(
                 // Unknown Apps permission prompt
                 if (updateState.needsUnknownAppsPermission) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Transparent,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clayCard(
+                                cornerRadius = 12.dp,
+                                tintColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                elevation = 4.dp,
+                                accentGlow = MaterialTheme.colorScheme.tertiary
+                            )
                             .testTag("unknown_apps_permission_prompt")
                     ) {
                         Row(
