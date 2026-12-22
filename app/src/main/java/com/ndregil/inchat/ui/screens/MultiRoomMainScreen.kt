@@ -238,8 +238,12 @@ import com.ndregil.inchat.ui.components.RoomConfigurationDialog
 import com.ndregil.inchat.ui.components.RoomItemCard
 import com.ndregil.inchat.ui.components.StanzaConsoleSheet
 import com.ndregil.inchat.ui.theme.AwayAmber
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.semi3dGlassBackdrop
+import com.ndregil.inchat.ui.theme.semi3dGlassSurface
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
 import kotlinx.coroutines.launch
@@ -276,6 +280,7 @@ fun MultiRoomMainScreen(
     var showAccountSettingsDirectly by rememberSaveable { mutableStateOf(initialNavIndex == 4) }
     var initialAccountTabSet by rememberSaveable { mutableIntStateOf(initialAccountTab) }
     var showBookmarksScreen by rememberSaveable { mutableStateOf(false) }
+    var bookmarksOpenedFromSettings by rememberSaveable { mutableStateOf(false) }
     var showCustomThemeScreen by rememberSaveable { mutableStateOf(false) }
     var rosterSubTabRequest by rememberSaveable { mutableIntStateOf(1) }
     var rosterSubTabToken by rememberSaveable { mutableIntStateOf(0) }
@@ -359,7 +364,7 @@ fun MultiRoomMainScreen(
     var showTopicDetailDialog by remember { mutableStateOf(false) }
     var showAddAccountDialog by remember { mutableStateOf(false) }
     var editTopicText by remember(isTopicModalOpen) { mutableStateOf(activeRoom?.topic ?: "") }
-    var isWhisperBubbleExpanded by remember { mutableStateOf(false) }
+    var isWhisperBubbleExpanded by rememberSaveable { mutableStateOf(false) }
     var showOmemoSecurityDialog by remember { mutableStateOf(false) }
     var omemoSecurityTargetJid by remember { mutableStateOf<String?>(null) }
     var omemoSecurityTargetAccountJid by remember { mutableStateOf<String?>(null) }
@@ -583,25 +588,39 @@ fun MultiRoomMainScreen(
         }
     }
 
-    var lastReadWhisperId by remember(activeRoom?.jid) { mutableStateOf<String?>(null) }
-    val lastWhisperId = messages.lastOrNull { it.messageType == com.ndregil.inchat.data.model.MessageType.WHISPER }?.id
-    LaunchedEffect(isWhisperBubbleExpanded, whisperTarget, messages.size, lastWhisperId) {
-        if (isWhisperBubbleExpanded && lastWhisperId != null) {
-            lastReadWhisperId = lastWhisperId
+    val whisperRoomKey = remember(activeRoom?.accountJid, activeRoom?.jid) {
+        val acct = activeRoom?.accountJid?.trim()?.lowercase().orEmpty()
+        val jid = activeRoom?.jid?.trim()?.lowercase().orEmpty()
+        if (acct.isNotBlank()) "$acct|$jid" else jid
+    }
+    var lastReadWhisperIdByPartner by remember(whisperRoomKey) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(isWhisperBubbleExpanded, whisperTarget?.nickname, messages.size, messages.lastOrNull()?.id) {
+        val partnerNick = whisperTarget?.nickname?.trim()?.lowercase().orEmpty()
+        if (isWhisperBubbleExpanded && partnerNick.isNotBlank()) {
+            val latestIncomingId = messages.lastOrNull {
+                it.messageType == com.ndregil.inchat.data.model.MessageType.WHISPER &&
+                    !it.isMine &&
+                    it.senderNickname.equals(partnerNick, ignoreCase = true)
+            }?.id
+            if (latestIncomingId != null && lastReadWhisperIdByPartner[partnerNick] != latestIncomingId) {
+                lastReadWhisperIdByPartner = lastReadWhisperIdByPartner + (partnerNick to latestIncomingId)
+            }
         }
     }
-    val whisperUnreadCount = remember(messages, isWhisperBubbleExpanded, whisperTarget, lastReadWhisperId) {
+    val whisperUnreadCount = remember(messages, isWhisperBubbleExpanded, whisperTarget?.nickname, lastReadWhisperIdByPartner) {
         if (isWhisperBubbleExpanded || whisperTarget == null) 0
         else {
-            val partnerNick = whisperTarget?.nickname
-            val whisperList = messages.filter {
-                it.messageType == com.ndregil.inchat.data.model.MessageType.WHISPER && !it.isMine &&
-                    (partnerNick == null || it.senderNickname.equals(partnerNick, ignoreCase = true))
+            val partnerNick = whisperTarget?.nickname?.trim()?.lowercase().orEmpty()
+            val partnerIncoming = messages.filter {
+                it.messageType == com.ndregil.inchat.data.model.MessageType.WHISPER &&
+                    !it.isMine &&
+                    it.senderNickname.equals(partnerNick, ignoreCase = true)
             }
-            if (lastReadWhisperId == null) whisperList.size
+            val lastReadId = lastReadWhisperIdByPartner[partnerNick]
+            if (lastReadId == null) partnerIncoming.size
             else {
-                val idx = whisperList.indexOfLast { it.id == lastReadWhisperId }
-                if (idx == -1) whisperList.size else (whisperList.size - 1 - idx).coerceAtLeast(0)
+                val idx = partnerIncoming.indexOfLast { it.id == lastReadId }
+                if (idx == -1) partnerIncoming.size else (partnerIncoming.size - 1 - idx).coerceAtLeast(0)
             }
         }
     }
@@ -640,11 +659,15 @@ fun MultiRoomMainScreen(
 
     // Handle token-based navigation for whispered notifications from status bar
     val whisperNotificationToken by viewModel.whisperNotificationToken.collectAsStateWithLifecycle()
-    LaunchedEffect(whisperNotificationToken) {
+    LaunchedEffect(whisperNotificationToken, activeWindows.size) {
         val token = whisperNotificationToken ?: return@LaunchedEffect
         val targetRoomJid = token.roomJid.trim()
         val senderNick = token.senderNickname.trim()
-        if (targetRoomJid.isBlank() || senderNick.isBlank()) return@LaunchedEffect
+        val targetAcct = token.accountJid.trim().lowercase()
+        if (targetRoomJid.isBlank() || senderNick.isBlank()) {
+            viewModel.consumeWhisperNotificationToken()
+            return@LaunchedEffect
+        }
 
         // 1. Switch immediately to the room chat tab
         activeNavIndex = 0
@@ -653,10 +676,16 @@ fun MultiRoomMainScreen(
         showAccountSettingsDirectly = false
         isDirectConversationOpen = false
 
-        // 2. Resolve occupant
+        // 2. Resolve occupant using account-scoped composite key first
+        val normRoomJid = targetRoomJid.lowercase()
+        val compositeKey = if (targetAcct.isNotBlank()) "$targetAcct|$normRoomJid" else ""
         val found = viewModel.activeRoomOccupants.value.find {
             it.nickname.equals(senderNick, ignoreCase = true)
+        } ?: (if (compositeKey.isNotBlank()) viewModel.allRoomOccupants.value[compositeKey] else null)?.find {
+            it.nickname.equals(senderNick, ignoreCase = true)
         } ?: viewModel.allRoomOccupants.value[targetRoomJid]?.find {
+            it.nickname.equals(senderNick, ignoreCase = true)
+        } ?: viewModel.allRoomOccupants.value[normRoomJid]?.find {
             it.nickname.equals(senderNick, ignoreCase = true)
         } ?: com.ndregil.inchat.data.model.RoomOccupant(
             nickname = senderNick,
@@ -667,15 +696,19 @@ fun MultiRoomMainScreen(
         viewModel.setWhisperTarget(found)
         isWhisperBubbleExpanded = true
 
-        // 4. Scroll HorizontalPager to target room page if already in activeWindows
-        val targetIdx = activeWindows.indexOfFirst { it.jid.equals(targetRoomJid, ignoreCase = true) }
-        val targetPage = if (targetIdx >= 0) targetIdx + 1 else 0
-        if (targetPage in 0 until roomPagerState.pageCount) {
-            roomPagerState.scrollToPage(targetPage)
+        // 4. Scroll HorizontalPager to target room page matching both roomJid and accountJid
+        val targetIdx = activeWindows.indexOfFirst {
+            it.jid.equals(targetRoomJid, ignoreCase = true) &&
+                (targetAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(targetAcct, ignoreCase = true))
         }
-
-        // 5. Consume token
-        viewModel.consumeWhisperNotificationToken()
+        if (targetIdx >= 0) {
+            val targetPage = targetIdx + 1
+            if (targetPage in 0 until roomPagerState.pageCount) {
+                roomPagerState.scrollToPage(targetPage)
+            }
+            // 5. Consume token only once the room page exists and navigation completed
+            viewModel.consumeWhisperNotificationToken()
+        }
     }
 
     // Handle token-based navigation for Feed notifications from status bar
@@ -708,13 +741,17 @@ fun MultiRoomMainScreen(
         }
     }
 
-    // Automatically maintain continuous whisper session when incoming whisper arrives
+    // Automatically open whisper session when incoming whisper arrives and no other partner is active
     val lastIncomingMsg = messages.lastOrNull()
-    LaunchedEffect(lastIncomingMsg?.id, activeRoom?.jid) {
+    LaunchedEffect(lastIncomingMsg?.id, activeRoom?.jid, activeRoom?.accountJid) {
         val currentRoomJid = activeRoom?.jid
+        val currentRoomAcct = activeRoom?.accountJid.orEmpty()
         if (lastIncomingMsg == null || currentRoomJid.isNullOrBlank()) return@LaunchedEffect
         val now = System.currentTimeMillis()
+        val sameAccount = currentRoomAcct.isBlank() || lastIncomingMsg.accountJid.isBlank() ||
+            lastIncomingMsg.accountJid.equals(currentRoomAcct, ignoreCase = true)
         val justSwitchedRoom = !lastIncomingMsg.roomJid.equals(currentRoomJid, ignoreCase = true) ||
+            !sameAccount ||
             (now - roomChangedAtMs) < 1_500L ||
             lastWhisperCheckRoomJid != currentRoomJid
         if (justSwitchedRoom) return@LaunchedEffect
@@ -726,14 +763,18 @@ fun MultiRoomMainScreen(
             isRecent
         ) {
             val senderNick = lastIncomingMsg.senderNickname
-            if (senderNick.isNotBlank()) {
-                val found = viewModel.activeRoomOccupants.value.find { it.nickname == senderNick }
+            val activeNick = whisperTarget?.nickname
+            // Do not hijack an active whisper session with a different partner
+            if (senderNick.isNotBlank() && (activeNick.isNullOrBlank() || activeNick.equals(senderNick, ignoreCase = true))) {
+                val found = currentOccupantsList.find { it.nickname.equals(senderNick, ignoreCase = true) }
                     ?: com.ndregil.inchat.data.model.RoomOccupant(
                         nickname = senderNick,
                         jid = lastIncomingMsg.senderJid,
                         avatarKey = lastIncomingMsg.avatarKey
                     )
-                viewModel.setWhisperTarget(found)
+                if (activeNick.isNullOrBlank()) {
+                    viewModel.setWhisperTarget(found)
+                }
             }
         }
     }
@@ -875,7 +916,17 @@ fun MultiRoomMainScreen(
         gesturesEnabled = !hasActiveCall,
         drawerContent = {
             ModalDrawerSheet(
-                modifier = Modifier.width(300.dp)
+                drawerContainerColor = MaterialTheme.colorScheme.background,
+                drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+                modifier = Modifier
+                    .width(300.dp)
+                    .semi3dGlassBackdrop(
+                        isDark = isDarkMode,
+                        primary = MaterialTheme.colorScheme.primary,
+                        secondary = MaterialTheme.colorScheme.secondary,
+                        tertiary = MaterialTheme.colorScheme.tertiary,
+                        baseColor = MaterialTheme.colorScheme.background
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -965,8 +1016,24 @@ fun MultiRoomMainScreen(
                             viewModel.refreshFeed()
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 5) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 5) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 5) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 5
+                            )
                             .testTag("nav_tab_feed")
                     )
 
@@ -1008,8 +1075,24 @@ fun MultiRoomMainScreen(
                                 }
                             }
                         } else null,
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 0 || activeNavIndex == 1) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 0 || activeNavIndex == 1) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 0 || activeNavIndex == 1) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 0 || activeNavIndex == 1
+                            )
                             .testTag("nav_tab_chat")
                     )
 
@@ -1037,8 +1120,24 @@ fun MultiRoomMainScreen(
                             viewModel.refreshRoster()
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 2) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 2) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 2) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 2
+                            )
                             .testTag("nav_tab_roster")
                     )
 
@@ -1066,8 +1165,24 @@ fun MultiRoomMainScreen(
                             }
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 3) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 3) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 3) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 3
+                            )
                             .testTag("nav_tab_discover")
                     )
 
@@ -1089,12 +1204,29 @@ fun MultiRoomMainScreen(
                         onClick = {
                             activeNavIndex = 4
                             showAccountSettingsDirectly = false
+                            bookmarksOpenedFromSettings = false
                             showBookmarksScreen = true
                             showCustomThemeScreen = false
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 4 && showBookmarksScreen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 4 && showBookmarksScreen) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 4 && showBookmarksScreen) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 4 && showBookmarksScreen
+                            )
                             .testTag("nav_drawer_bookmarks")
                     )
 
@@ -1120,8 +1252,24 @@ fun MultiRoomMainScreen(
                             showCustomThemeScreen = false
                             coroutineScope.launch { drawerState.close() }
                         },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = Color.Transparent,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(NavigationDrawerItemDefaults.ItemPadding)
+                            .padding(vertical = 2.dp)
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                isDark = isDarkMode,
+                                tintColor = if (activeNavIndex == 4 && !showBookmarksScreen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                elevation = if (activeNavIndex == 4 && !showBookmarksScreen) 7.dp else 3.dp,
+                                borderWidth = 1.2.dp,
+                                cornerRadius = 18.dp,
+                                accentGlow = if (activeNavIndex == 4 && !showBookmarksScreen) MaterialTheme.colorScheme.primary else null,
+                                isSelected = activeNavIndex == 4 && !showBookmarksScreen
+                            )
                             .testTag("nav_tab_settings")
                     )
 
@@ -1190,10 +1338,19 @@ fun MultiRoomMainScreen(
         }
     ) {
     Box(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .semi3dGlassBackdrop(
+                isDark = isDarkMode,
+                primary = MaterialTheme.colorScheme.primary,
+                secondary = MaterialTheme.colorScheme.secondary,
+                tertiary = MaterialTheme.colorScheme.tertiary,
+                baseColor = MaterialTheme.colorScheme.background
+            )
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             if (activeNavIndex == 0 || (activeNavIndex == 1 && !isDirectActive)) {
@@ -1217,12 +1374,20 @@ fun MultiRoomMainScreen(
                         title = {
                             if (isSearchExpanded && activeNavIndex == 0) {
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color.Transparent,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(40.dp)
+                                        .semi3dGlassSurface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            isDark = isDarkMode,
+                                            tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            elevation = 4.dp,
+                                            borderWidth = 1.dp,
+                                            surfaceAlpha = if (isDarkMode) 0.56f else 0.78f,
+                                            accentGlow = MaterialTheme.colorScheme.primary
+                                        )
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -1599,12 +1764,19 @@ fun MultiRoomMainScreen(
                                                 leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) },
                                                 onClick = {
                                                     showRoomMenu = false
-                                                    isConfigNicknameOnly = true
                                                     menuRoom?.let { room ->
+                                                        viewModel.clearTargetManagementRoom()
+                                                        roomConfigInfo = null
+                                                        isConfigNicknameOnly = true
+                                                        viewModel.isRoomConfigOpen.value = true
+                                                        val requestedJid = room.jid
                                                         coroutineScope.launch {
-                                                            val info = viewModel.repository.getRoomInfo(room.jid, room.accountJid.ifBlank { null })
-                                                            roomConfigInfo = info.getOrNull()
-                                                            viewModel.isRoomConfigOpen.value = true
+                                                            val info = viewModel.repository.getRoomInfo(requestedJid, room.accountJid.ifBlank { null })
+                                                            if (viewModel.isRoomConfigOpen.value && isConfigNicknameOnly &&
+                                                                (activeRoom?.jid?.equals(requestedJid, ignoreCase = true) == true)
+                                                            ) {
+                                                                roomConfigInfo = info.getOrNull()
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1727,7 +1899,7 @@ fun MultiRoomMainScreen(
                 if (showMainChatTabs && !isSearchExpanded) {
                     TabRow(
                         selectedTabIndex = if (activeNavIndex == 0) 0 else 1,
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isDarkMode) 0.58f else 0.74f),
                         contentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1908,8 +2080,8 @@ fun MultiRoomMainScreen(
                                     }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         jidAccordionSections(
                                             groups = groupedRooms,
@@ -2110,14 +2282,16 @@ fun MultiRoomMainScreen(
                                                         message = msg,
                                                         myNickname = room.myNickname.ifBlank { bubbleAcct.nickname },
                                                         onSenderClick = { senderNick ->
-                                                            val found = viewModel.activeRoomOccupants.value.find { it.nickname == senderNick }
-                                                            viewModel.setWhisperTarget(found)
+                                                            val found = currentOccupantsList.find { it.nickname.equals(senderNick, ignoreCase = true) }
+                                                            if (found != null) {
+                                                                viewModel.setWhisperTarget(found)
+                                                            }
                                                         },
                                                         onReplyClick = { replyMsg -> viewModel.setReplyMessage(replyMsg) },
                                                         onQuoteClick = { quoteMsg -> viewModel.quoteMessage(quoteMsg) },
                                                         onWhisperClick = { whisperMsg ->
                                                             val targetNick = whisperMsg.senderNickname
-                                                            val found = viewModel.activeRoomOccupants.value.find { it.nickname == targetNick }
+                                                            val found = currentOccupantsList.find { it.nickname.equals(targetNick, ignoreCase = true) }
                                                                 ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = whisperMsg.senderJid, avatarKey = whisperMsg.avatarKey)
                                                             viewModel.setWhisperTarget(found)
                                                             isWhisperBubbleExpanded = true
@@ -2298,11 +2472,13 @@ fun MultiRoomMainScreen(
                     }
 
                     // Floating Air Bubble ("Gelembung Udara") for room whispers (full-area when expanded)
-                    if (whisperTarget != null) {
+                    val activeWhisperTarget = whisperTarget
+                    if (activeWhisperTarget != null) {
+                        val whisperPartnerNick = activeWhisperTarget.nickname
                         com.ndregil.inchat.ui.components.WhisperFloatingBubbleOverlay(
-                            targetOccupant = whisperTarget,
+                            targetOccupant = activeWhisperTarget,
                             allWhisperMessages = messages,
-                            availableOccupants = viewModel.activeRoomOccupants.value,
+                            availableOccupants = currentOccupantsList,
                             unreadCount = whisperUnreadCount,
                             isExpanded = isWhisperBubbleExpanded,
                             onExpand = { isWhisperBubbleExpanded = true },
@@ -2317,6 +2493,40 @@ fun MultiRoomMainScreen(
                             },
                             onTranslateClick = { translateMsg ->
                                 viewModel.translateMessage(translateMsg.id)
+                            },
+                            onAttachFile = { uri, fileName, fileSize, mimeType, desc ->
+                                viewModel.sendWhisperFile(
+                                    targetNickname = whisperPartnerNick,
+                                    uri = uri,
+                                    fileName = fileName,
+                                    fileSize = fileSize,
+                                    mimeType = mimeType,
+                                    description = desc
+                                )
+                            },
+                            onAttachPhoto = { uri, fileName, fileSize ->
+                                viewModel.sendWhisperFile(
+                                    targetNickname = whisperPartnerNick,
+                                    uri = uri,
+                                    fileName = fileName,
+                                    fileSize = fileSize,
+                                    mimeType = "image/jpeg"
+                                )
+                            },
+                            onShareLocation = { lat, lng, label, desc ->
+                                val cleanLabel = label.trim().ifBlank { strings.currentLocationTitle }
+                                val cleanDesc = desc.trim()
+                                val header = if (cleanDesc.isNotBlank()) "📍 $cleanLabel\n$cleanDesc" else "📍 $cleanLabel"
+                                val coordsFormatted = String.format(java.util.Locale.US, "%.6f,%.6f", lat, lng)
+                                val locationText = "$header\nhttps://maps.google.com/?q=$coordsFormatted\ngeo:$coordsFormatted?z=16"
+                                viewModel.sendWhisper(whisperPartnerNick, locationText)
+                            },
+                            onSendVoice = { audioFile, durationSeconds ->
+                                viewModel.sendWhisperVoice(
+                                    targetNickname = whisperPartnerNick,
+                                    audioFile = audioFile,
+                                    durationSeconds = durationSeconds
+                                )
                             },
                             isDark = isDarkMode
                         )
@@ -3464,6 +3674,7 @@ fun MultiRoomMainScreen(
                 4 -> {
                     if (showBookmarksScreen) {
                         val bookmarksAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+                        val isSyncingBookmarks by viewModel.isSyncingBookmarks.collectAsStateWithLifecycle()
                         ManageBookmarksScreen(
                             savedRooms = savedRooms,
                             onToggleAutoJoin = { jid, autoJoin -> viewModel.updateRoomAutoJoin(jid, autoJoin) },
@@ -3486,8 +3697,9 @@ fun MultiRoomMainScreen(
                                     accountJid = acctArg
                                 )
                                 showBookmarksScreen = false
-                                activeNavIndex = if (isMucJid(room.jid)) 0 else 1
-                                viewModel.selectRoom(room.jid, acctArg)
+                                bookmarksOpenedFromSettings = false
+                                activeNavIndex = if (room.isGroupChat) 0 else 1
+                                viewModel.selectRoom(room.jid, acctArg, skipAutoJoin = true)
                             },
                             onUpdateBookmarkDetails = { jid, name, nick ->
                                 val targetRoom = savedRooms.find { it.jid.equals(jid, ignoreCase = true) }
@@ -3511,7 +3723,10 @@ fun MultiRoomMainScreen(
                             defaultMucDomain = currentAccount.domain.trim().takeIf { it.isNotBlank() }?.let { "conference.$it" } ?: "",
                             onBack = {
                                 showBookmarksScreen = false
-                                activeNavIndex = 0
+                                if (!bookmarksOpenedFromSettings) {
+                                    activeNavIndex = 0
+                                }
+                                bookmarksOpenedFromSettings = false
                             },
                             avatarRevision = bookmarksAvatarRev,
                             getRoomAvatar = { jid -> viewModel.getRoomAvatar(jid) },
@@ -3566,6 +3781,19 @@ fun MultiRoomMainScreen(
                                     isAutoJoin = autoJoin,
                                     onResult = onResult
                                 )
+                            },
+                            onSyncBookmarks = {
+                                viewModel.syncBookmarks(currentAccount.jid.ifBlank { null })
+                            },
+                            isSyncingBookmarks = isSyncingBookmarks,
+                            onUpdateBookmarkPassword = { room, password, onResult ->
+                                viewModel.updateBookmarkPassword(room.jid, password, room.accountJid.ifBlank { null }, onResult)
+                            },
+                            onRemoveBookmarkWithResult = { room, onResult ->
+                                viewModel.removeSavedRoom(room.jid, room.accountJid.ifBlank { null }, onResult)
+                            },
+                            onToggleAutoJoinWithResult = { room, autoJoin, onResult ->
+                                viewModel.updateRoomAutoJoin(room.jid, autoJoin, room.accountJid.ifBlank { null }, onResult)
                             }
                         )
                     } else if (showCustomThemeScreen) {
@@ -3575,6 +3803,19 @@ fun MultiRoomMainScreen(
                             onBack = { showCustomThemeScreen = false }
                         )
                     } else if (!showAccountSettingsDirectly) {
+                        val settingsAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
+                        var omemoRefreshTick by remember { mutableIntStateOf(0) }
+                        LaunchedEffect(focusedConnectionStatus, currentAccount.jid) {
+                            if (focusedConnectionStatus == ConnectionStatus.CONNECTED) {
+                                repeat(10) {
+                                    if (viewModel.getOwnOmemoFingerprint() != null && viewModel.getOwnOmemoDeviceId() != null) {
+                                        return@LaunchedEffect
+                                    }
+                                    kotlinx.coroutines.delay(1000L)
+                                    omemoRefreshTick += 1
+                                }
+                            }
+                        }
                         SettingsScreen(
                             currentAccount = currentAccount,
                             connectionStatus = focusedConnectionStatus,
@@ -3589,7 +3830,10 @@ fun MultiRoomMainScreen(
                             myAvatar = viewModel.myAvatar.collectAsStateWithLifecycle().value,
                             isDarkMode = isDarkMode,
                             onToggleDarkMode = { viewModel.toggleDarkMode(systemDark) },
-                            onNavigateToBookmarks = { showBookmarksScreen = true },
+                            onNavigateToBookmarks = {
+                                bookmarksOpenedFromSettings = true
+                                showBookmarksScreen = true
+                            },
                             onNavigateToCustomTheme = { showCustomThemeScreen = true },
                             onSwitchToAccountTab = {
                                 viewModel.switchAccount {
@@ -3625,8 +3869,8 @@ fun MultiRoomMainScreen(
                             onUnknownAppsSettingsReturned = { viewModel.onUnknownAppsSettingsReturned() },
                             onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                             autoTrustOmemo = viewModel.autoTrustOmemo.collectAsStateWithLifecycle().value,
-                            ownOmemoFingerprint = remember(focusedConnectionStatus, currentAccount.jid) { viewModel.getOwnOmemoFingerprint() },
-                            ownOmemoDeviceId = remember(focusedConnectionStatus, currentAccount.jid) { viewModel.getOwnOmemoDeviceId() },
+                            ownOmemoFingerprint = remember(focusedConnectionStatus, currentAccount.jid, omemoRefreshTick) { viewModel.getOwnOmemoFingerprint() },
+                            ownOmemoDeviceId = remember(focusedConnectionStatus, currentAccount.jid, omemoRefreshTick) { viewModel.getOwnOmemoDeviceId() },
                             onToggleAutoTrustOmemo = { viewModel.setAutoTrustOmemo(it) },
                             onOpenStanzaDebug = { viewModel.isStanzaConsoleOpen.value = true },
                             googleAdminState = viewModel.googleAdminState.collectAsStateWithLifecycle().value,
@@ -3670,9 +3914,13 @@ fun MultiRoomMainScreen(
                                 editVCardAccountJid = jid
                             },
                             getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                            avatarRevision = settingsAvatarRev,
                             blockedJidsByAccount = blockedJidsByAccount,
                             onUnblockContactWithAccount = { blockedJid, acctJid ->
                                 viewModel.unblockContact(blockedJid, acctJid)
+                            },
+                            onUnblockContactWithResult = { blockedJid, acctJid, onResult ->
+                                viewModel.unblockContact(blockedJid, acctJid, onResult)
                             }
                         )
                     } else {
@@ -3780,7 +4028,10 @@ fun MultiRoomMainScreen(
                 drawerState.isOpen -> drawerState.close()
                 activeNavIndex == 4 && showBookmarksScreen -> {
                     showBookmarksScreen = false
-                    activeNavIndex = 0
+                    if (!bookmarksOpenedFromSettings) {
+                        activeNavIndex = 0
+                    }
+                    bookmarksOpenedFromSettings = false
                 }
                 activeNavIndex == 4 && showCustomThemeScreen -> showCustomThemeScreen = false
                 activeNavIndex == 4 && showAccountSettingsDirectly -> showAccountSettingsDirectly = false
@@ -3856,7 +4107,7 @@ fun MultiRoomMainScreen(
 
     // Loading overlay for profile fetch
     if (isLoadingProfile) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { isLoadingProfile = false },
             title = { Text(strings.loadingProfileTitle) },
             text = {
@@ -3972,7 +4223,7 @@ fun MultiRoomMainScreen(
 
     // Create Story Choice Dialog (per JID)
     createStoryAccountJid?.let { targetJid ->
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { createStoryAccountJid = null },
             title = {
                 Column {
@@ -4329,7 +4580,7 @@ fun MultiRoomMainScreen(
         val avatarBytes = vCard?.avatar ?: reactiveAvatar
         var showFullPhoto by remember { mutableStateOf(false) }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { selectedProfileOccupant = null },
             title = {
                 Column(
@@ -4417,7 +4668,7 @@ fun MultiRoomMainScreen(
         )
 
         if (showFullPhoto && avatarBytes != null) {
-            AlertDialog(
+            ClayAlertDialog(
                 onDismissRequest = { showFullPhoto = false },
                 title = { Text("${strings.vcardPhotoDesc} ${occupant.nickname}") },
                 text = {
@@ -4558,10 +4809,34 @@ fun MultiRoomMainScreen(
                 onDismiss = {
                     viewModel.isRoomConfigOpen.value = false
                     isConfigNicknameOnly = false
+                    roomConfigInfo = null
                     viewModel.clearTargetManagementRoom()
                 },
                 onUpdateNickname = { newNick -> viewModel.updateRoomNickname(room.jid, newNick, roomAccountJid) },
-                onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
+                onUpdateNicknameWithResult = { newNick, callback ->
+                    viewModel.updateRoomNickname(
+                        roomJid = room.jid,
+                        nickname = newNick,
+                        accountJid = roomAccountJid,
+                        onResultWithStatus = { result ->
+                            result.fold(
+                                onSuccess = { outcome ->
+                                    callback(
+                                        true,
+                                        if (outcome.appliedLive) strings.nicknameUpdatedSuccess else strings.nicknameSavedOfflineNotice
+                                    )
+                                },
+                                onFailure = { err ->
+                                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                        ?: err.message?.takeIf { it.isNotBlank() }
+                                        ?: strings.nicknameConflictError
+                                    callback(false, msg)
+                                }
+                            )
+                        }
+                    )
+                },
+                onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic, room.jid, roomAccountJid) },
                 onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(room.jid, room.name, uri, roomAccountJid) },
                 roomAvatar = remember(room.jid, dialogAvatarRev) { viewModel.getRoomAvatar(room.jid, roomAccountJid) },
                 onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, notifMode, maxUsers, enableLogging, allowInvites, whois ->
@@ -4718,8 +4993,31 @@ fun MultiRoomMainScreen(
                 myRole = adminRoom.myRole,
                 myAffiliation = adminRoom.myAffiliation,
                 onLoadAffiliations = { viewModel.loadRoomAffiliations(roomJid, adminAccountJid) },
-                onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic) },
+                onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic, roomJid, adminAccountJid) },
                 onUpdateNickname = { newNick -> viewModel.updateRoomNickname(roomJid, newNick, adminAccountJid) },
+                onUpdateNicknameWithResult = { newNick, callback ->
+                    viewModel.updateRoomNickname(
+                        roomJid = roomJid,
+                        nickname = newNick,
+                        accountJid = adminAccountJid,
+                        onResultWithStatus = { result ->
+                            result.fold(
+                                onSuccess = { outcome ->
+                                    callback(
+                                        true,
+                                        if (outcome.appliedLive) strings.nicknameUpdatedSuccess else strings.nicknameSavedOfflineNotice
+                                    )
+                                },
+                                onFailure = { err ->
+                                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                        ?: err.message?.takeIf { it.isNotBlank() }
+                                        ?: strings.nicknameConflictError
+                                    callback(false, msg)
+                                }
+                            )
+                        }
+                    )
+                },
                 onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(roomJid, adminRoom.name, uri, adminAccountJid) },
                 roomAvatar = remember(roomJid, adminAvatarRev) { viewModel.getRoomAvatar(roomJid, adminAccountJid) },
                 onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, maxUsers, enableLogging, allowInvites, whois ->
@@ -4780,7 +5078,7 @@ fun MultiRoomMainScreen(
     if (showTopicDetailDialog) {
         activeRoom?.let { topicRoom ->
             val currentTopic = topicRoom.topic
-            AlertDialog(
+            ClayAlertDialog(
                 onDismissRequest = { showTopicDetailDialog = false },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4867,7 +5165,7 @@ fun MultiRoomMainScreen(
 
     if (isTopicModalOpen) {
         activeRoom?.let { topicModalRoom ->
-            AlertDialog(
+            ClayAlertDialog(
                 onDismissRequest = { viewModel.isTopicModalOpen.value = false },
                 title = { Text(strings.editRoomTopicTitle) },
                 text = {
@@ -4953,8 +5251,9 @@ fun MultiRoomMainScreen(
                 isDestructive = true
             )
         }
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = clearPendingAction,
+            accentGlow = if (dialogUiData.isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             icon = {
                 Icon(
                     imageVector = Icons.Default.Warning,
@@ -5034,13 +5333,13 @@ fun MultiRoomMainScreen(
                 targetAcct.nickname.ifBlank { targetAcct.username }
             }
         }
-        var nickInput by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(initialNick) }
-        var nickErrorText by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
+        var nickInput by rememberSaveable(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(initialNick) }
+        var nickErrorText by rememberSaveable(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
         var isSavingNick by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
         val nickEmptyError = stringResource(R.string.room_change_nick_empty_error)
         val nickUpdatedToast = stringResource(R.string.room_change_nick_updated_toast)
         val nickFailedToast = stringResource(R.string.room_change_nick_failed_toast)
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { if (!isSavingNick) changeNickTargetRoom = null },
             title = {
                 Text(
@@ -5088,23 +5387,37 @@ fun MultiRoomMainScreen(
                             nickErrorText = nickEmptyError
                             return@Button
                         }
+                        if (trimmed.contains('/') || trimmed.any { it.isISOControl() }) {
+                            nickErrorText = strings.nicknameInvalidError
+                            return@Button
+                        }
+                        if (trimmed == targetRoom.myNickname.trim()) {
+                            Toast.makeText(context, strings.nicknameUnchangedNotice, Toast.LENGTH_SHORT).show()
+                            changeNickTargetRoom = null
+                            return@Button
+                        }
                         isSavingNick = true
                         nickErrorText = null
                         viewModel.updateRoomNickname(
                             roomJid = targetRoom.jid,
                             nickname = trimmed,
                             accountJid = targetRoom.accountJid.ifBlank { null },
-                            onResult = { result ->
+                            onResultWithStatus = { result ->
                                 isSavingNick = false
-                                if (result.isSuccess) {
-                                    Toast.makeText(context, nickUpdatedToast, Toast.LENGTH_SHORT).show()
-                                    changeNickTargetRoom = null
-                                } else {
-                                    val errMsg = result.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
-                                        ?: nickFailedToast
-                                    nickErrorText = errMsg
-                                    Toast.makeText(context, nickFailedToast, Toast.LENGTH_SHORT).show()
-                                }
+                                result.fold(
+                                    onSuccess = { outcome ->
+                                        val msg = if (outcome.appliedLive) nickUpdatedToast else strings.nicknameSavedOfflineNotice
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        changeNickTargetRoom = null
+                                    },
+                                    onFailure = { err ->
+                                        val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                            ?: err.message?.takeIf { it.isNotBlank() }
+                                            ?: nickFailedToast
+                                        nickErrorText = errMsg
+                                        Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                                    }
+                                )
                             }
                         )
                     },
@@ -5168,8 +5481,9 @@ fun MultiRoomMainScreen(
     }
 
     pendingOmemoBypass?.let {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { viewModel.dismissOmemoBypassPrompt() },
+            accentGlow = Color(0xFFF59E0B),
             icon = {
                 Icon(
                     imageVector = Icons.Default.Warning,
@@ -5214,8 +5528,9 @@ fun MultiRoomMainScreen(
             trustAction.devices.any { it.fingerprint != null }
         }
 
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { viewModel.dismissOmemoTrustPrompt() },
+            accentGlow = MaterialTheme.colorScheme.tertiary,
             icon = {
                 Icon(
                     imageVector = Icons.Default.Warning,
@@ -5367,7 +5682,7 @@ fun OmemoSecurityDialog(
         }
     }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5405,11 +5720,17 @@ fun OmemoSecurityDialog(
             ) {
                 // Switch Status Card
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (localOmemoEnabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    ),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 16.dp,
+                            tintColor = if (localOmemoEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                            elevation = 5.dp,
+                            accentGlow = if (localOmemoEnabled) MaterialTheme.colorScheme.primary else null,
+                            isSelected = localOmemoEnabled
+                        ),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -5453,9 +5774,11 @@ fun OmemoSecurityDialog(
 
                 // Own Identity Card
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 16.dp, elevation = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
@@ -5514,9 +5837,11 @@ fun OmemoSecurityDialog(
 
                 // Contact/Room Devices Card
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 16.dp, elevation = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
@@ -5576,9 +5901,11 @@ fun OmemoSecurityDialog(
 
                 // OpenPGP & Info Card
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 16.dp, elevation = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6355,11 +6682,22 @@ fun ChatInputBar(
                         allowInputFocus = true
                         pendingTapFocus = true
                     }
-                    // Optimized Form Box Capsule
+                    // Optimized Form Box Capsule (Semi-3D Frosted Glass Pill)
+                    val isInputDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                     Surface(
                         modifier = Modifier
                             .weight(1f)
                             .animateContentSize()
+                            .semi3dGlassSurface(
+                                shape = RoundedCornerShape(24.dp),
+                                isDark = isInputDark,
+                                tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                elevation = 6.dp,
+                                borderWidth = 1.dp,
+                                surfaceAlpha = if (isInputDark) 0.68f else 0.84f,
+                                accentGlow = if (whisperTarget != null) Color(0xFF8B5CF6) else MaterialTheme.colorScheme.primary,
+                                isSelected = whisperTarget != null
+                            )
                             .clickable(
                                 interactionSource = capsuleInteractionSource,
                                 indication = null
@@ -6367,11 +6705,7 @@ fun ChatInputBar(
                                 focusInputField()
                             },
                         shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
-                        border = androidx.compose.foundation.BorderStroke(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        )
+                        color = Color.Transparent
                     ) {
                         Row(
                             modifier = Modifier
@@ -6965,7 +7299,7 @@ fun OccupantActionDialog(
     onViewProfile: () -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {

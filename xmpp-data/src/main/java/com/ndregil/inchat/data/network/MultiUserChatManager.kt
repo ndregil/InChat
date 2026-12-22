@@ -389,8 +389,6 @@ class MultiUserChatManager(
                                 if (muc.isJoined) {
                                     resetSmackMucLocalState(muc)
                                 }
-                                roomNicknames[roomJid] = newNick.toString()
-                                roomNicknames[norm] = newNick.toString()
                                 try {
                                     muc.join(buildEnterConfig(newNick))
                                     effectiveNick = newNick
@@ -787,11 +785,40 @@ class MultiUserChatManager(
      * Returns the live confirmed nickname for a joined room, if available.
      */
     fun getRoomNickname(roomJid: String): String? {
-        val norm = roomJid.trim().lowercase()
+        val bare = roomJid.trim().substringBefore("/")
+        val norm = bare.lowercase()
         val muc = getMultiUserChat(roomJid)
         return muc?.nickname?.toString()?.takeIf { it.isNotBlank() }
             ?: roomNicknames[norm]?.takeIf { it.isNotBlank() }
+            ?: roomNicknames[bare]?.takeIf { it.isNotBlank() }
             ?: roomNicknames[roomJid]?.takeIf { it.isNotBlank() }
+    }
+
+    private fun migrateOccupantCachesOnRename(normRoomJid: String, oldNick: String, newNick: String) {
+        roomOccupantPresenceCache[normRoomJid]?.let { presenceCache ->
+            val oldLower = oldNick.lowercase()
+            val newLower = newNick.lowercase()
+            val prevPresence = if (oldLower != newLower) {
+                presenceCache.remove(oldLower) ?: presenceCache.remove(oldNick)
+            } else {
+                presenceCache[oldLower] ?: presenceCache[oldNick]
+            }
+            if (prevPresence != null) {
+                presenceCache[newLower] = prevPresence
+            }
+        }
+        roomOccupantCapsCache[normRoomJid]?.let { capsCache ->
+            val oldKey = if (capsCache.containsKey(oldNick)) {
+                oldNick
+            } else {
+                capsCache.keys.firstOrNull { it.equals(oldNick, ignoreCase = true) }
+            }
+            if (oldKey != null && oldKey != newNick) {
+                capsCache.remove(oldKey)?.let { cachedCaps ->
+                    capsCache[newNick] = cachedCaps
+                }
+            }
+        }
     }
 
     /**
@@ -799,31 +826,51 @@ class MultiUserChatManager(
      * Returns the confirmed nickname from the server on success.
      */
     suspend fun changeNickname(roomJid: String, newNickname: String): Result<String> = withContext(Dispatchers.IO) {
+        val strings = getCurrentStrings()
         val cleanNick = newNickname.trim()
         if (cleanNick.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Nickname cannot be empty."))
+            return@withContext Result.failure(IllegalArgumentException(strings.bookmarkNickEmptyError))
+        }
+        if (cleanNick.contains('/') || cleanNick.any { it.isISOControl() }) {
+            return@withContext Result.failure(IllegalArgumentException(strings.nicknameInvalidError))
+        }
+        val conn = connectionManager.getRawConnection()
+        if (conn == null || !conn.isConnected || !conn.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException(strings.nicknameNotAuthenticatedError))
         }
         val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(
             IllegalStateException("Room $roomJid is not joined.")
         )
         try {
-            val norm = roomJid.trim().lowercase()
+            val bareJid = roomJid.trim().substringBefore("/")
+            val norm = bareJid.lowercase()
             val oldNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
                 ?: roomNicknames[norm]
+                ?: roomNicknames[bareJid]
                 ?: roomNicknames[roomJid]
             val nick = Resourcepart.from(cleanNick)
             muc.changeNickname(nick)
             val actualNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() } ?: nick.toString()
             roomNicknames[roomJid] = actualNick
+            roomNicknames[bareJid] = actualNick
             roomNicknames[norm] = actualNick
-            if (!oldNick.isNullOrBlank() && !oldNick.equals(actualNick, ignoreCase = true)) {
-                roomOccupantPresenceCache[norm]?.let { cache ->
-                    cache.remove(oldNick.lowercase())?.let { prev ->
-                        cache[actualNick.lowercase()] = prev
-                    }
-                }
+            if (!oldNick.isNullOrBlank() && oldNick != actualNick) {
+                migrateOccupantCachesOnRename(norm, oldNick, actualNick)
             }
+            updateOccupantsForRoom(bareJid, muc)
+            _selfNicknameUpdates.tryEmit(Pair(norm, actualNick))
             Result.success(actualNick)
+        } catch (e: org.jxmpp.stringprep.XmppStringprepException) {
+            Log.w(TAG, "Invalid nickname '$cleanNick' for $roomJid: ${e.message}")
+            Result.failure(IllegalArgumentException(strings.nicknameInvalidError, e))
+        } catch (e: org.jivesoftware.smack.XMPPException.XMPPErrorException) {
+            if (e.stanzaError?.condition == StanzaError.Condition.conflict) {
+                Log.w(TAG, "Nickname conflict (409) in $roomJid for '$cleanNick'")
+                Result.failure(IllegalStateException(strings.nicknameConflictError, e))
+            } else {
+                Log.e(TAG, "Failed to change nickname in $roomJid to '$cleanNick': ${e.message}", e)
+                Result.failure(e)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to change nickname in $roomJid to '$cleanNick': ${e.message}", e)
             Result.failure(e)
@@ -881,7 +928,9 @@ class MultiUserChatManager(
     suspend fun sendWhisper(
         roomJid: String,
         targetNickname: String,
-        body: String
+        body: String,
+        stanzaId: String? = null,
+        oobUrl: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val conn = connectionManager.getRawConnection()
             ?: return@withContext Result.failure(IllegalStateException("No active XMPP connection."))
@@ -890,6 +939,17 @@ class MultiUserChatManager(
             val targetFullJid: EntityFullJid = JidCreate.entityFullFrom("$roomJid/$targetNickname")
             val message = Message(targetFullJid, Message.Type.chat).apply {
                 this.body = body
+                if (!stanzaId.isNullOrBlank()) {
+                    setStanzaId(stanzaId)
+                }
+                if (!oobUrl.isNullOrBlank() && oobUrl.startsWith("http", ignoreCase = true)) {
+                    addExtension(
+                        org.jivesoftware.smack.packet.StandardExtensionElement
+                            .builder("x", "jabber:x:oob")
+                            .addElement("url", oobUrl)
+                            .build()
+                    )
+                }
                 org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
             }
             conn.sendStanza(message)
@@ -1163,6 +1223,9 @@ class MultiUserChatManager(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val conn = connectionManager.getRawConnection()
             ?: return@withContext Result.failure(IllegalStateException("No active XMPP connection."))
+        if (!conn.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("User not authenticated."))
+        }
 
         try {
             val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
@@ -1190,6 +1253,9 @@ class MultiUserChatManager(
     suspend fun removeBookmark(roomJid: String): Result<Unit> = withContext(Dispatchers.IO) {
         val conn = connectionManager.getRawConnection()
             ?: return@withContext Result.failure(IllegalStateException("No active XMPP connection."))
+        if (!conn.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("User not authenticated."))
+        }
 
         try {
             val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
@@ -2182,41 +2248,25 @@ class MultiUserChatManager(
                 val oldNick = rawOldNick ?: strings.personFallback
                 val newNick = rawNewNick ?: strings.nicknamePlaceholder
 
+                val normBare = roomJid.trim().substringBefore("/").lowercase()
                 if (rawOldNick != null && rawNewNick != null) {
-                    val effectiveMyNick = roomNicknames[norm]?.takeIf { it.isNotBlank() }
+                    val effectiveMyNick = roomNicknames[normBare]?.takeIf { it.isNotBlank() }
+                        ?: roomNicknames[norm]?.takeIf { it.isNotBlank() }
                         ?: roomNicknames[roomJid]?.takeIf { it.isNotBlank() }
                         ?: myNickname
                     val mucLiveNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
                     val isSelfRename = rawOldNick.equals(effectiveMyNick, ignoreCase = true) ||
-                        (mucLiveNick != null && rawNewNick.equals(mucLiveNick, ignoreCase = true) && !rawOldNick.equals(rawNewNick, ignoreCase = true))
+                        (mucLiveNick != null && rawNewNick.equals(mucLiveNick, ignoreCase = false) && !rawOldNick.equals(rawNewNick, ignoreCase = false))
                     if (isSelfRename) {
                         roomNicknames[roomJid] = rawNewNick
                         roomNicknames[norm] = rawNewNick
-                        _selfNicknameUpdates.tryEmit(Pair(roomJid, rawNewNick))
+                        roomNicknames[normBare] = rawNewNick
+                        _selfNicknameUpdates.tryEmit(Pair(normBare, rawNewNick))
                     }
 
-                    roomOccupantPresenceCache[norm]?.let { presenceCache ->
-                        val prevPresence = presenceCache.remove(rawOldNick.lowercase())
-                            ?: presenceCache.remove(rawOldNick)
-                        if (prevPresence != null) {
-                            presenceCache[rawNewNick.lowercase()] = prevPresence
-                        }
-                    }
-
-                    roomOccupantCapsCache[norm]?.let { capsCache ->
-                        val oldKey = if (capsCache.containsKey(rawOldNick)) {
-                            rawOldNick
-                        } else {
-                            capsCache.keys.firstOrNull { it.equals(rawOldNick, ignoreCase = true) }
-                        }
-                        if (oldKey != null) {
-                            capsCache.remove(oldKey)?.let { cachedCaps ->
-                                capsCache[rawNewNick] = cachedCaps
-                            }
-                        }
-                    }
+                    migrateOccupantCachesOnRename(normBare, rawOldNick, rawNewNick)
                 } else if (rawOldNick != null) {
-                    roomOccupantPresenceCache[norm]?.remove(rawOldNick.lowercase())
+                    roomOccupantPresenceCache[normBare]?.remove(rawOldNick.lowercase())
                 }
 
                 updateOccupantsForRoom(roomJid, muc)

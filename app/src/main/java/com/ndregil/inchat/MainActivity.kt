@@ -54,6 +54,7 @@ import com.ndregil.inchat.ui.components.AppUpdateDialog
 import com.ndregil.inchat.ui.components.BatteryOptimizationPromptDialog
 import com.ndregil.inchat.ui.screens.MultiRoomMainScreen
 import com.ndregil.inchat.ui.screens.WelcomeScreen
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.MyApplicationTheme
 import com.ndregil.inchat.util.BatteryOptimizationHelper
 import com.ndregil.inchat.util.DebugCrashReporter
@@ -183,7 +184,7 @@ class MainActivity : ComponentActivity() {
                     )
 
                     if (showNotificationSettingsDialog) {
-                        AlertDialog(
+                        ClayAlertDialog(
                             onDismissRequest = {
                                 showNotificationSettingsDialog = false
                                 maybeShowBatteryOptimizationPrompt()
@@ -240,7 +241,7 @@ class MainActivity : ComponentActivity() {
 
                     val crashReportText = lastCrashReport
                     if (BuildConfig.DEBUG && crashReportText != null) {
-                        AlertDialog(
+                        ClayAlertDialog(
                             onDismissRequest = {
                                 DebugCrashReporter.clearLastCrash(this@MainActivity)
                                 lastCrashReport = null

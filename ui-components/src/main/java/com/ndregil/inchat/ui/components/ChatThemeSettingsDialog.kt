@@ -50,6 +50,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayCard
 
 data class ThemeOption(
     val id: String,
@@ -209,7 +211,7 @@ fun ChatThemeSettingsDialog(
     val customSelectedColor = remember(selectedTheme) { parseHexColorOrNull(selectedTheme) }
     val isCustomColorSelected = customSelectedColor != null
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -253,14 +255,17 @@ fun ChatThemeSettingsDialog(
                                 Card(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .border(
-                                            width = if (isSelected) 2.dp else 1.dp,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                                            shape = RoundedCornerShape(12.dp)
+                                        .clayCard(
+                                            cornerRadius = 14.dp,
+                                            tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            elevation = if (isSelected) 7.dp else 3.dp,
+                                            accentGlow = if (isSelected) MaterialTheme.colorScheme.primary else null,
+                                            isSelected = isSelected
                                         )
                                         .clickable { selectedTheme = theme.id }
                                         .testTag("theme_option_${theme.id}"),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(10.dp),
@@ -331,14 +336,17 @@ fun ChatThemeSettingsDialog(
                         Card(
                             modifier = Modifier
                                 .size(width = 90.dp, height = 110.dp)
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                                    shape = RoundedCornerShape(12.dp)
+                                .clayCard(
+                                    cornerRadius = 14.dp,
+                                    tintColor = MaterialTheme.colorScheme.surface,
+                                    elevation = if (isSelected) 7.dp else 4.dp,
+                                    accentGlow = if (isSelected) MaterialTheme.colorScheme.primary else null,
+                                    isSelected = isSelected
                                 )
                                 .clickable { selectedWallpaper = wp.id }
                                 .testTag("wallpaper_option_${wp.id}"),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 Box(

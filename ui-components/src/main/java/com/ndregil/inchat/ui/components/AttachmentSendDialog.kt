@@ -66,8 +66,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
 import com.ndregil.inchat.ui.util.appStringResource
 import com.ndregil.inchat.util.MediaUrlUtils
 import java.io.File
@@ -256,11 +260,21 @@ fun AttachmentSendDialog(
                 ),
             contentAlignment = if (compactPreviewForKeyboard) Alignment.TopCenter else Alignment.Center
         ) {
+            val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
                     .then(if (compactPreviewForKeyboard) Modifier.heightIn(max = 420.dp) else Modifier)
+                    .claySurface(
+                        shape = RoundedCornerShape(24.dp),
+                        isDark = isDark,
+                        tintColor = MaterialTheme.colorScheme.surface,
+                        elevation = 12.dp,
+                        borderWidth = 1.5.dp,
+                        cornerRadius = 24.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -268,8 +282,8 @@ fun AttachmentSendDialog(
                     )
                     .testTag("attachment_send_dialog"),
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurface
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -331,8 +345,14 @@ fun AttachmentSendDialog(
 
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.fillMaxWidth()
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clayCard(
+                                    cornerRadius = 14.dp,
+                                    tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    elevation = 4.dp
+                                )
                         ) {
                             Row(
                                 modifier = Modifier

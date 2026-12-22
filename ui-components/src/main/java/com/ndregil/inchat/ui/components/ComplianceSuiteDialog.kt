@@ -38,8 +38,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayCard
 
 data class ProtocolComplianceItem(
     val standard: String,
@@ -107,7 +110,7 @@ fun ComplianceSuiteDialog(
         )
     )
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(
@@ -150,9 +153,16 @@ fun ComplianceSuiteDialog(
                 ) {
                     items(complianceItems) { item ->
                         Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                            shape = RoundedCornerShape(12.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clayCard(
+                                    cornerRadius = 14.dp,
+                                    tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    elevation = 4.dp,
+                                    accentGlow = OnlineGreen
+                                ),
+                            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                            shape = RoundedCornerShape(14.dp)
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 Row(
@@ -220,6 +230,7 @@ fun ComplianceSuiteDialog(
                 Text(strings.close)
             }
         },
-        shape = RoundedCornerShape(20.dp)
+        shape = RoundedCornerShape(22.dp),
+        cornerRadius = 22.dp
     )
 }

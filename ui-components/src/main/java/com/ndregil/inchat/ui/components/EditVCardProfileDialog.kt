@@ -83,9 +83,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import coil.compose.AsyncImage
 import com.ndregil.inchat.data.model.XmppVCardProfile
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -212,11 +216,21 @@ fun EditVCardProfileDialog(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
                 .heightIn(max = 780.dp)
+                .claySurface(
+                    shape = RoundedCornerShape(24.dp),
+                    isDark = isDark,
+                    tintColor = MaterialTheme.colorScheme.surface,
+                    elevation = 12.dp,
+                    borderWidth = 1.5.dp,
+                    cornerRadius = 24.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -224,8 +238,8 @@ fun EditVCardProfileDialog(
                 )
                 .testTag("edit_vcard_dialog"),
             shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Header
@@ -378,9 +392,15 @@ fun EditVCardProfileDialog(
                         // Avatar hero section
                         Surface(
                             shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clayCard(
+                                    cornerRadius = 18.dp,
+                                    tintColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    elevation = 5.dp,
+                                    accentGlow = MaterialTheme.colorScheme.primary
+                                )
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1019,9 +1039,14 @@ private fun VCardFormSection(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth()
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(
+                cornerRadius = 16.dp,
+                tintColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                elevation = 4.dp
+            )
     ) {
         Column(
             modifier = Modifier

@@ -46,6 +46,8 @@ import com.ndregil.inchat.ui.components.AccountDropdownSelector
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.clayOrb
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -150,10 +152,15 @@ fun AccountConnectionScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 3.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = OnlineGreen.copy(alpha = 0.08f)),
-                    border = BorderStroke(1.dp, OnlineGreen.copy(alpha = 0.35f))
+                        .padding(vertical = 3.dp)
+                        .clayCard(
+                            cornerRadius = 18.dp,
+                            tintColor = OnlineGreen.copy(alpha = 0.14f),
+                            elevation = 6.dp,
+                            accentGlow = OnlineGreen
+                        ),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -275,26 +282,28 @@ fun AccountConnectionScreen(
                     }
                 }
             } else {
+                val disconnectedGlow = when (focusedStatus) {
+                    ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
+                    ConnectionStatus.ERROR -> DndRed
+                    else -> null
+                }
+                val disconnectedTint = when (focusedStatus) {
+                    ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber.copy(alpha = 0.14f)
+                    ConnectionStatus.ERROR -> DndRed.copy(alpha = 0.14f)
+                    else -> MaterialTheme.colorScheme.surface
+                }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 3.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = when (focusedStatus) {
-                            ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber.copy(alpha = 0.08f)
-                            ConnectionStatus.ERROR -> DndRed.copy(alpha = 0.08f)
-                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                        }
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        when (focusedStatus) {
-                            ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber.copy(alpha = 0.4f)
-                            ConnectionStatus.ERROR -> DndRed.copy(alpha = 0.4f)
-                            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
-                        }
-                    )
+                        .padding(vertical = 3.dp)
+                        .clayCard(
+                            cornerRadius = 18.dp,
+                            tintColor = disconnectedTint,
+                            elevation = 6.dp,
+                            accentGlow = disconnectedGlow
+                        ),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -492,9 +501,10 @@ fun AccountConnectionScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                        .padding(vertical = 2.dp)
+                        .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -532,9 +542,10 @@ fun AccountConnectionScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                        .padding(top = 4.dp)
+                        .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -797,9 +808,10 @@ fun AccountConnectionScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .padding(vertical = 2.dp)
+                    .clayCard(cornerRadius = 18.dp, elevation = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -901,11 +913,14 @@ fun WelcomeSplashScreen(onGoToLogin: () -> Unit, onGoToRegister: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-        elevation = CardDefaults.cardElevation(2.dp)
+            .padding(vertical = 4.dp)
+            .clayCard(
+                cornerRadius = 20.dp,
+                elevation = 7.dp,
+                accentGlow = MaterialTheme.colorScheme.primary
+            ),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Surface(

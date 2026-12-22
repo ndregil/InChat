@@ -88,11 +88,15 @@ import com.ndregil.inchat.data.model.DeliveryStatus
 import com.ndregil.inchat.data.model.MessageType
 import com.ndregil.inchat.data.model.XmppMessage
 import com.ndregil.inchat.data.model.ThemePreferences
+import androidx.compose.ui.draw.shadow
 import com.ndregil.inchat.ui.theme.AwayAmber
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.semi3dGlassBubble
+import com.ndregil.inchat.ui.theme.semi3dGlassSurface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -377,17 +381,29 @@ fun MessageBubble(
     }
 
     val bubbleBox: @Composable () -> Unit = {
-        // Message Bubble
+        // Message Bubble (Semi-3D Frosted Glass volume)
         Box(
             modifier = Modifier
-                .clip(bubbleShape)
                 .then(
                     if (isWhisper) {
                         Modifier
+                            .shadow(
+                                elevation = 7.dp,
+                                shape = bubbleShape,
+                                ambientColor = Color(0xFF38BDF8).copy(alpha = if (isDark) 0.45f else 0.25f),
+                                spotColor = Color(0xFF8B5CF6).copy(alpha = if (isDark) 0.60f else 0.35f)
+                            )
+                            .clip(bubbleShape)
                             .background(whisperAirBubbleBrush)
                             .border(BorderStroke(1.5.dp, whisperRimBrush), bubbleShape)
                     } else {
-                        Modifier.background(bubbleBg)
+                        Modifier.semi3dGlassBubble(
+                            shape = bubbleShape,
+                            baseColor = bubbleBg,
+                            isDark = isDark,
+                            isMine = isMine,
+                            elevation = 4.dp
+                        )
                     }
                 )
                 .combinedClickable(
@@ -1019,8 +1035,9 @@ fun MessageBubble(
     }
 
     if (showAvatarMenu) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showAvatarMenu = false },
+            accentGlow = senderColor,
             icon = {
                 Surface(
                     shape = CircleShape,
@@ -1202,11 +1219,12 @@ fun SystemMessagePill(
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val systemFontSizeSp = (LocalThemePreferences.current.messageFontSizeSp - 3f).coerceAtLeast(10f)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 1.dp, horizontal = 12.dp)
+            .padding(vertical = 2.dp, horizontal = 12.dp)
             .combinedClickable(
                 onClick = {},
                 onLongClick = { onQuoteClick(message) }
@@ -1214,17 +1232,32 @@ fun SystemMessagePill(
             .testTag("system_msg_${message.id}"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        LinkifiedText(
-            text = fullText,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = systemFontSizeSp.sp,
-                lineHeight = (systemFontSizeSp * 1.3f).sp,
-                fontWeight = FontWeight.Normal
-            ),
-            color = textColor,
-            linkColor = MaterialTheme.colorScheme.primary,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-        )
+        Box(
+            modifier = Modifier
+                .semi3dGlassSurface(
+                    shape = RoundedCornerShape(14.dp),
+                    isDark = isDark,
+                    tintColor = if (isDark) Color(0xFF1E293B) else Color.White,
+                    elevation = 2.dp,
+                    borderWidth = 0.8.dp,
+                    cornerRadius = 14.dp,
+                    surfaceAlpha = if (isDark) 0.52f else 0.72f,
+                    accentGlow = textColor
+                )
+                .padding(horizontal = 10.dp, vertical = 3.dp)
+        ) {
+            LinkifiedText(
+                text = fullText,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = systemFontSizeSp.sp,
+                    lineHeight = (systemFontSizeSp * 1.3f).sp,
+                    fontWeight = FontWeight.Normal
+                ),
+                color = textColor,
+                linkColor = MaterialTheme.colorScheme.primary,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
 
         InlineUrlImagePreviews(
             text = cleanBody,
@@ -1560,8 +1593,9 @@ fun VCardProfileDialog(
     val avatarBitmap = rememberAvatarBitmapByKey(message.avatarKey)
     var showFullPhoto by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
+        accentGlow = senderColor,
         title = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1631,8 +1665,9 @@ fun VCardProfileDialog(
     )
 
     if (showFullPhoto && avatarBitmap != null) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showFullPhoto = false },
+            accentGlow = senderColor,
             title = { Text("${strings.vcardPhotoDesc} ${message.senderNickname}") },
             text = {
                 Box(

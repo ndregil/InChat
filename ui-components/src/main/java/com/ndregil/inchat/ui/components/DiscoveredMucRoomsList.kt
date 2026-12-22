@@ -69,8 +69,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import com.ndregil.inchat.data.model.DiscoveredRoom
 import com.ndregil.inchat.ui.theme.LocalThemePreferences
+import com.ndregil.inchat.ui.theme.clayCard
 
 private enum class MucRoomFilter {
     ALL,
@@ -361,10 +363,16 @@ fun DiscoveredRoomCardItem(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clayCard(
+                cornerRadius = 16.dp,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 5.dp,
+                accentGlow = if (isAlreadyJoined) MaterialTheme.colorScheme.primary else null,
+                isSelected = isAlreadyJoined
+            )
             .testTag("discovered_room_item_${room.jid}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(

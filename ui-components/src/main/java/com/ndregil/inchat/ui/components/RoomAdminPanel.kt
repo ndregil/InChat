@@ -30,6 +30,12 @@ import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.RoomOccupant
 import com.ndregil.inchat.data.model.OccupantAffiliation
 import com.ndregil.inchat.data.model.RoomServerConfig
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayBackdrop
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.clayOrb
+import com.ndregil.inchat.ui.theme.claySurface
+import androidx.compose.ui.graphics.luminance
 import org.jivesoftware.smackx.muc.RoomInfo
 import java.util.Locale
 
@@ -80,6 +86,7 @@ fun RoomAdminPanel(
     onKickUser: (String, String?) -> Unit,
     moderationMessages: List<com.ndregil.inchat.data.model.XmppMessage> = emptyList(),
     onUpdateNickname: (String) -> Unit = {},
+    onUpdateNicknameWithResult: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
     myRole: OccupantRole = OccupantRole.NONE,
@@ -120,6 +127,7 @@ fun RoomAdminPanel(
     val isOwnerOrAdmin = isOwner || isAdmin ||
             (occupants.isEmpty() && myRole == OccupantRole.NONE && myAffiliation == OccupantAffiliation.NONE && (ownersList.isNotEmpty() || adminsList.isNotEmpty()))
 
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -128,11 +136,20 @@ fun RoomAdminPanel(
         )
     ) {
         Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.surface
+            modifier = Modifier
+                .fillMaxSize()
+                .clayBackdrop(
+                    isDark = isClayDark,
+                    primary = MaterialTheme.colorScheme.primary,
+                    secondary = MaterialTheme.colorScheme.secondary,
+                    tertiary = MaterialTheme.colorScheme.tertiary,
+                    baseColor = MaterialTheme.colorScheme.background
+                ),
+            color = Color.Transparent
         ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
+                containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -212,6 +229,8 @@ fun RoomAdminPanel(
                             roomAvatar = roomAvatar,
                             onUpdateRoomAvatar = onUpdateRoomAvatar,
                             onUpdateNickname = onUpdateNickname,
+                            onUpdateNicknameWithResult = onUpdateNicknameWithResult,
+                            roomJid = roomJid,
                             onUpdateTopic = onUpdateTopic,
                             onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, notifMode, maxUsers, enableLogging, allowInvites, whois ->
                                 onSaveConfig(name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, maxUsers, enableLogging, allowInvites, whois)
@@ -330,8 +349,9 @@ fun ParticipantsTab(
     }
 
     showReasonDialog?.let { (target, isBan) ->
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showReasonDialog = null },
+            accentGlow = if (isBan) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             title = { Text(if (isBan) "${strings.banAction} $target" else "${strings.kickAction} $target") },
             text = {
                 OutlinedTextField(
@@ -593,8 +613,10 @@ private fun DiscoParticipantItem(item: DiscoveredItem) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clayCard(cornerRadius = 16.dp, elevation = 4.dp)
             .testTag("disco_participant_card"),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Row(
             modifier = Modifier
@@ -673,8 +695,11 @@ fun AdminOccupantItem(
     var expanded by remember { mutableStateOf(false) }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(cornerRadius = 16.dp, elevation = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -831,7 +856,7 @@ fun AffiliationsManagementTab(
 
     if (showAddDialog) {
         val isOutcastMode = selectedAffiliation == "outcast"
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = {
                 showAddDialog = false
                 validationError = null
@@ -1289,8 +1314,15 @@ fun AffiliateListItem(
     val canEditEntry = isOwnerOrAdmin && ((affiliationType != 0 && affiliationType != 1) || isOwner)
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(
+                cornerRadius = 14.dp,
+                elevation = 4.dp,
+                accentGlow = if (isServerDomain) MaterialTheme.colorScheme.error else null
+            ),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(

@@ -10,6 +10,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayBackdrop
+import com.ndregil.inchat.ui.theme.claySurface
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -309,40 +313,36 @@ fun CustomThemeScreen(
         }
     }
 
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = Color.Transparent,
+        modifier = Modifier.clayBackdrop(
+            isDark = isDarkTheme,
+            primary = MaterialTheme.colorScheme.primary,
+            secondary = MaterialTheme.colorScheme.secondary,
+            tertiary = MaterialTheme.colorScheme.tertiary,
+            baseColor = MaterialTheme.colorScheme.background
+        ),
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = strings.back,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
+            CompactTopBar(
+                title = {
                     Text(
                         text = strings.customThemeTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                }
-            }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = strings.back
+                        )
+                    }
+                },
+                shadowElevation = 6.dp
+            )
         }
     ) { paddingValues ->
         LazyColumn(
@@ -420,12 +420,22 @@ fun CustomThemeScreen(
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
 
+                val isThemeDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        .height(180.dp)
+                        .claySurface(
+                            shape = RoundedCornerShape(22.dp),
+                            isDark = isThemeDark,
+                            tintColor = MaterialTheme.colorScheme.surface,
+                            elevation = 8.dp,
+                            borderWidth = 1.5.dp,
+                            cornerRadius = 22.dp,
+                            accentGlow = MaterialTheme.colorScheme.primary
+                        ),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (wallpaperModel != null && !wallpaperLoadFailed) {
@@ -599,7 +609,7 @@ fun SimpleColorPickerDialog(
     var showHsvPicker by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(strings.pickColorDialogTitle, fontWeight = FontWeight.Bold) },
         text = {

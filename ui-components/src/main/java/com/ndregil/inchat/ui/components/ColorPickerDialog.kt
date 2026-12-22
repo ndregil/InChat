@@ -54,6 +54,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayCard
 
 fun parseHexColorOrNull(hex: String): Color? {
     val trimmed = hex.trim()
@@ -80,14 +82,16 @@ fun ColorPickerOptionCard(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .border(
-                width = if (isCustomSelected) 2.dp else 1.dp,
-                color = if (isCustomSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                shape = RoundedCornerShape(12.dp)
+            .clayCard(
+                cornerRadius = 14.dp,
+                tintColor = MaterialTheme.colorScheme.surfaceVariant,
+                elevation = if (isCustomSelected) 6.dp else 3.dp,
+                accentGlow = if (isCustomSelected) MaterialTheme.colorScheme.primary else null,
+                isSelected = isCustomSelected
             )
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Row(
             modifier = Modifier
@@ -177,8 +181,9 @@ fun HsvColorPickerDialog(
     val currentColor = remember(hue, saturation, value) { Color.hsv(hue, saturation, value) }
     var hexText by remember { mutableStateOf(colorToHex6(initialColor)) }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
+        accentGlow = currentColor,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(

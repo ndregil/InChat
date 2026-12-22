@@ -68,6 +68,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.ndregil.inchat.data.network.CaptchaChallengeData
 import com.ndregil.inchat.ui.RegistrationState
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
+import com.ndregil.inchat.ui.theme.clayCard
 
 @Composable
 fun AddOrRegisterAccountDialog(
@@ -115,10 +116,14 @@ fun AddOrRegisterAccountDialog(
                 .padding(horizontal = 16.dp, vertical = 20.dp)
                 .widthIn(max = 520.dp)
                 .heightIn(max = 680.dp)
-                .imePadding(),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+                .imePadding()
+                .clayCard(
+                    cornerRadius = 24.dp,
+                    elevation = 12.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                ),
+            shape = RoundedCornerShape(24.dp),
+            color = Color.Transparent
         ) {
             if (registrationState is RegistrationState.CaptchaChallengeRequired) {
                 Box(

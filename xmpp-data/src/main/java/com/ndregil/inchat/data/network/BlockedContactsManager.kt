@@ -129,22 +129,25 @@ class BlockedContactsManager(
         val cleanJid = jid.trim().substringBefore("/").lowercase()
         if (cleanJid.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty JID"))
 
+        val connection = connectionManager.getRawConnection()
+        if (connection == null || !connection.isConnected || !connection.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Not connected to server."))
+        }
+
+        try {
+            val blockingManager = BlockingCommandManager.getInstanceFor(connection)
+            if (blockingManager.isSupportedByServer) {
+                val jidObj = JidCreate.from(cleanJid)
+                blockingManager.blockContacts(listOf(jidObj))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "[$currentAccountJid] Could not send block stanza to server for $cleanJid: ${e.message}")
+            return@withContext Result.failure(e)
+        }
+
         val updated = _blockedJids.value + cleanJid
         _blockedJids.value = updated
         persistBlockedJids(updated)
-
-        val connection = connectionManager.getRawConnection()
-        if (connection != null && connection.isAuthenticated) {
-            try {
-                val blockingManager = BlockingCommandManager.getInstanceFor(connection)
-                if (blockingManager.isSupportedByServer) {
-                    val jidObj = JidCreate.from(cleanJid)
-                    blockingManager.blockContacts(listOf(jidObj))
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "[$currentAccountJid] Could not send block stanza to server for $cleanJid: ${e.message}")
-            }
-        }
         Result.success(Unit)
     }
 
@@ -152,22 +155,25 @@ class BlockedContactsManager(
         val cleanJid = jid.trim().substringBefore("/").lowercase()
         if (cleanJid.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty JID"))
 
+        val connection = connectionManager.getRawConnection()
+        if (connection == null || !connection.isConnected || !connection.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Not connected to server."))
+        }
+
+        try {
+            val blockingManager = BlockingCommandManager.getInstanceFor(connection)
+            if (blockingManager.isSupportedByServer) {
+                val jidObj = JidCreate.from(cleanJid)
+                blockingManager.unblockContacts(listOf(jidObj))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "[$currentAccountJid] Could not send unblock stanza to server for $cleanJid: ${e.message}")
+            return@withContext Result.failure(e)
+        }
+
         val updated = _blockedJids.value - cleanJid
         _blockedJids.value = updated
         persistBlockedJids(updated)
-
-        val connection = connectionManager.getRawConnection()
-        if (connection != null && connection.isAuthenticated) {
-            try {
-                val blockingManager = BlockingCommandManager.getInstanceFor(connection)
-                if (blockingManager.isSupportedByServer) {
-                    val jidObj = JidCreate.from(cleanJid)
-                    blockingManager.unblockContacts(listOf(jidObj))
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "[$currentAccountJid] Could not send unblock stanza to server for $cleanJid: ${e.message}")
-            }
-        }
         Result.success(Unit)
     }
 }

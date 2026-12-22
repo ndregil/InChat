@@ -40,6 +40,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayBackdrop
+import com.ndregil.inchat.ui.theme.clayCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,6 +69,7 @@ fun RoomConfigurationDialog(
     initialNotificationMode: Int = 0,
     onDismiss: () -> Unit,
     onUpdateNickname: (String) -> Unit = {},
+    onUpdateNicknameWithResult: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onUpdateTopic: (String) -> Unit = {},
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
@@ -101,7 +106,7 @@ fun RoomConfigurationDialog(
     }
 
     if (isNicknameOnly) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = onDismiss,
             modifier = Modifier.fillMaxWidth(),
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -151,9 +156,11 @@ fun RoomConfigurationDialog(
                     myAffiliation = myAffiliation,
                     onSaveConfig = onSaveConfig,
                     onUpdateNickname = onUpdateNickname,
+                    onUpdateNicknameWithResult = onUpdateNicknameWithResult,
                     onUpdateTopic = onUpdateTopic,
                     onUpdateRoomAvatar = onUpdateRoomAvatar,
-                    roomAvatar = roomAvatar
+                    roomAvatar = roomAvatar,
+                    roomJid = roomJid
                 )
             },
             confirmButton = {},
@@ -167,6 +174,7 @@ fun RoomConfigurationDialog(
             }
         )
     } else {
+        val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         Dialog(
             onDismissRequest = onDismiss,
             properties = DialogProperties(
@@ -175,11 +183,20 @@ fun RoomConfigurationDialog(
             )
         ) {
             Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.surface
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clayBackdrop(
+                        isDark = isClayDark,
+                        primary = MaterialTheme.colorScheme.primary,
+                        secondary = MaterialTheme.colorScheme.secondary,
+                        tertiary = MaterialTheme.colorScheme.tertiary,
+                        baseColor = MaterialTheme.colorScheme.background
+                    ),
+                color = Color.Transparent
             ) {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
+                    containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     topBar = {
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -282,9 +299,11 @@ fun RoomConfigurationDialog(
                                 myAffiliation = myAffiliation,
                                 onSaveConfig = onSaveConfig,
                                 onUpdateNickname = onUpdateNickname,
+                                onUpdateNicknameWithResult = onUpdateNicknameWithResult,
                                 onUpdateTopic = onUpdateTopic,
                                 onUpdateRoomAvatar = onUpdateRoomAvatar,
-                                roomAvatar = roomAvatar
+                                roomAvatar = roomAvatar,
+                                roomJid = roomJid
                             )
                         } else {
                             val isOwner = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
@@ -347,6 +366,7 @@ fun RoomConfigurationContent(
         whois: String?
     ) -> Unit,
     onUpdateNickname: (String) -> Unit = {},
+    onUpdateNicknameWithResult: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onUpdateTopic: (String) -> Unit = {},
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
@@ -355,7 +375,8 @@ fun RoomConfigurationContent(
     fallbackRoomName: String = "",
     fallbackSubject: String = "",
     fallbackPassword: String = "",
-    fallbackMyNickname: String = ""
+    fallbackMyNickname: String = "",
+    roomJid: String = ""
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val isOwner = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
@@ -419,13 +440,17 @@ fun RoomConfigurationContent(
     }
     var showPassword by remember { mutableStateOf(false) }
     var notificationMode by remember(initialNotificationMode) { mutableIntStateOf(initialNotificationMode) }
-    var myNickname by remember { mutableStateOf("") }
-    var lastSubmittedNickname by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(fallbackMyNickname) {
+    var myNickname by androidx.compose.runtime.saveable.rememberSaveable(roomJid) { mutableStateOf("") }
+    var lastSubmittedNickname by remember(roomJid) { mutableStateOf<String?>(null) }
+    var isSavingNickname by remember(roomJid) { mutableStateOf(false) }
+    var nicknameError by remember(roomJid) { mutableStateOf<String?>(null) }
+    var nicknameFeedback by remember(roomJid) { mutableStateOf<String?>(null) }
+    LaunchedEffect(roomJid, fallbackMyNickname) {
         val pending = lastSubmittedNickname
-        if (pending != null && fallbackMyNickname.trim().equals(pending, ignoreCase = false)) {
+        if (pending != null && fallbackMyNickname.trim().isNotBlank() && onUpdateNicknameWithResult == null) {
             myNickname = ""
             lastSubmittedNickname = null
+            nicknameFeedback = strings.nicknameUpdatedSuccess
         }
     }
 
@@ -473,9 +498,16 @@ fun RoomConfigurationContent(
         }
         // Section: Personal Identity (Nickname)
         Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.1f)),
-            shape = RoundedCornerShape(12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .clayCard(
+                    cornerRadius = 18.dp,
+                    tintColor = MaterialTheme.colorScheme.surface,
+                    elevation = 5.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                ),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            shape = RoundedCornerShape(18.dp)
         ) {
             Column(
                 modifier = Modifier.padding(8.dp),
@@ -503,7 +535,13 @@ fun RoomConfigurationContent(
                 ) {
                     OutlinedTextField(
                         value = myNickname,
-                        onValueChange = { myNickname = it },
+                        onValueChange = {
+                            myNickname = it
+                            if (nicknameError != null) nicknameError = null
+                            if (nicknameFeedback != null) nicknameFeedback = null
+                        },
+                        enabled = !isSavingNickname,
+                        isError = nicknameError != null,
                         label = { Text(strings.changeNicknameTitle) },
                         placeholder = { Text(fallbackMyNickname.ifBlank { strings.newNicknamePlaceholder }) },
                         singleLine = true,
@@ -514,23 +552,68 @@ fun RoomConfigurationContent(
                     )
 
                     Button(
+                        enabled = !isSavingNickname,
                         onClick = {
                             val trimmed = myNickname.trim()
-                            if (trimmed.isNotBlank()) {
-                                if (trimmed == fallbackMyNickname.trim()) {
-                                    myNickname = ""
-                                    lastSubmittedNickname = null
-                                } else {
-                                    lastSubmittedNickname = trimmed
-                                    onUpdateNickname(trimmed)
+                            nicknameError = null
+                            nicknameFeedback = null
+                            if (trimmed.isBlank()) {
+                                nicknameError = strings.bookmarkNickEmptyError
+                                return@Button
+                            }
+                            if (trimmed.contains('/') || trimmed.any { it.isISOControl() }) {
+                                nicknameError = strings.nicknameInvalidError
+                                return@Button
+                            }
+                            if (trimmed == fallbackMyNickname.trim()) {
+                                nicknameFeedback = strings.nicknameUnchangedNotice
+                                return@Button
+                            }
+                            if (onUpdateNicknameWithResult != null) {
+                                isSavingNickname = true
+                                onUpdateNicknameWithResult(trimmed) { isSuccess, message ->
+                                    isSavingNickname = false
+                                    if (isSuccess) {
+                                        myNickname = ""
+                                        lastSubmittedNickname = null
+                                        nicknameFeedback = message
+                                    } else {
+                                        nicknameError = message
+                                    }
                                 }
+                            } else {
+                                lastSubmittedNickname = trimmed
+                                onUpdateNickname(trimmed)
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.height(56.dp)
                     ) {
-                        Text(strings.changeBtn)
+                        if (isSavingNickname) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text(strings.changeBtn)
+                        }
                     }
+                }
+
+                nicknameError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                nicknameFeedback?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
                 
                 Text(
@@ -545,9 +628,11 @@ fun RoomConfigurationContent(
             if (isOwner) {
                 // Section: Avatar
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -612,9 +697,11 @@ fun RoomConfigurationContent(
 
             // Section 1: Room Identity & Description
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -670,9 +757,11 @@ fun RoomConfigurationContent(
 
             // Section 2: Subject Management (XEP-0045)
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -757,9 +846,11 @@ fun RoomConfigurationContent(
             if (isOwner) {
                 // Section 3: Server MUC Rules - Batas Jumlah Peserta & Visibilitas
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -881,9 +972,11 @@ fun RoomConfigurationContent(
 
                 // Section 4: Privacy, Access & Security Settings
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -1066,9 +1159,16 @@ fun RoomConfigurationContent(
             if (!isOwner) {
                 // Non-Owner Banner
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f)),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clayCard(
+                            cornerRadius = 18.dp,
+                            tintColor = MaterialTheme.colorScheme.errorContainer,
+                            elevation = 5.dp,
+                            accentGlow = MaterialTheme.colorScheme.error
+                        ),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -1098,9 +1198,11 @@ fun RoomConfigurationContent(
         if (!isNicknameOnly) {
             // Section: Notification Preferences (Local - Available to all)
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(cornerRadius = 18.dp, elevation = 5.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -1222,9 +1324,16 @@ fun ModerationTabContent(
         if (isOwnerOrAdmin) {
             // Section: Add Affiliate
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = MaterialTheme.colorScheme.surface,
+                        elevation = 5.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    ),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
             Column(
                 modifier = Modifier.padding(12.dp),
@@ -1387,9 +1496,16 @@ fun ModerationTabContent(
         }
     } else {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f)),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clayCard(
+                        cornerRadius = 18.dp,
+                        tintColor = MaterialTheme.colorScheme.errorContainer,
+                        elevation = 5.dp,
+                        accentGlow = MaterialTheme.colorScheme.error
+                    ),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -1449,9 +1565,15 @@ fun AffiliateItem(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val isServerDomain = affiliate.jid.isNotBlank() && !affiliate.jid.contains("@")
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-        shape = RoundedCornerShape(10.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(
+                cornerRadius = 14.dp,
+                elevation = 4.dp,
+                accentGlow = if (isServerDomain) MaterialTheme.colorScheme.error else null
+            ),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        shape = RoundedCornerShape(14.dp)
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
@@ -1578,9 +1700,11 @@ fun ModerationHistoryContent(messages: List<XmppMessage>) {
 @Composable
 fun ModerationHistoryItem(message: XmppMessage) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
-        shape = RoundedCornerShape(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(cornerRadius = 14.dp, elevation = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        shape = RoundedCornerShape(14.dp)
     ) {
         Row(
             modifier = Modifier.padding(12.dp),

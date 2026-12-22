@@ -91,9 +91,13 @@ import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.RoomOccupant
 import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.ui.theme.AwayAmber
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayOrb
+import com.ndregil.inchat.ui.theme.claySurface
+import androidx.compose.ui.graphics.luminance
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -169,6 +173,7 @@ fun OccupantRosterSheet(
         )
     }
 
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
@@ -177,9 +182,17 @@ fun OccupantRosterSheet(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.90f)
-                .clip(RoundedCornerShape(20.dp)),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp
+                .claySurface(
+                    shape = RoundedCornerShape(24.dp),
+                    isDark = isClayDark,
+                    tintColor = MaterialTheme.colorScheme.surface,
+                    elevation = 12.dp,
+                    borderWidth = 1.4.dp,
+                    cornerRadius = 24.dp,
+                    accentGlow = MaterialTheme.colorScheme.primary
+                ),
+            shape = RoundedCornerShape(24.dp),
+            color = Color.Transparent
         ) {
             Column(
                 modifier = Modifier
@@ -514,14 +527,19 @@ fun OccupantItemRow(
             .testTag("occupant_${occupant.nickname}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Avatar + presence status dot with colored border highlight
+        val isItemDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        // Avatar + presence status dot with clay orb highlight
         Box(contentAlignment = Alignment.BottomEnd) {
             Box(
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
-                    .border(1.5.dp, presenceColor, CircleShape),
+                    .clayOrb(
+                        shape = CircleShape,
+                        ringColor = presenceColor,
+                        isDark = isItemDark,
+                        elevation = 4.dp
+                    )
+                    .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
                 val avatarRequest = rememberAvatarImageRequest(occupant.avatarKey)
@@ -786,7 +804,7 @@ fun OccupantActionDialog(
     }
 
     if (showKickReasonDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showKickReasonDialog = false },
             title = { Text("${strings.kickUserTitlePrefix} ${occupant.nickname}") },
             text = {
@@ -815,8 +833,9 @@ fun OccupantActionDialog(
     }
 
     if (showBanReasonDialog) {
-        AlertDialog(
+        ClayAlertDialog(
             onDismissRequest = { showBanReasonDialog = false },
+            accentGlow = MaterialTheme.colorScheme.error,
             title = { Text("${strings.banOutcastTitlePrefix} ${occupant.nickname}") },
             text = {
                 OutlinedTextField(
@@ -844,7 +863,7 @@ fun OccupantActionDialog(
         )
     }
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {

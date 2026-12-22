@@ -13,6 +13,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.luminance
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1371,14 +1374,18 @@ fun FeedScreen(
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                tonalElevation = 6.dp,
-                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 540.dp)
                     .padding(horizontal = 16.dp, vertical = 24.dp)
                     .imePadding()
+                    .clayCard(
+                        cornerRadius = 24.dp,
+                        elevation = 10.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -1853,17 +1860,21 @@ private fun FeedQuickComposerCard(
     onRecordCameraVideo: () -> Unit,
     takePhotoLabel: String
 ) {
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 2.5.dp,
-            pressedElevation = 4.dp
-        ),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .claySurface(
+                shape = RoundedCornerShape(22.dp),
+                isDark = isClayDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 7.dp,
+                borderWidth = 1.4.dp,
+                cornerRadius = 22.dp,
+                accentGlow = MaterialTheme.colorScheme.primary
+            )
     ) {
         Row(
             modifier = Modifier
@@ -1943,16 +1954,11 @@ private fun FeedStoriesTray(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 2.5.dp,
-            pressedElevation = 4.dp
-        ),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(cornerRadius = 22.dp, elevation = 6.dp)
     ) {
         Column(
             modifier = Modifier
@@ -2184,21 +2190,20 @@ fun FeedPostCard(
     val sdf = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
     var showModMenu by remember { mutableStateOf(false) }
 
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 2.5.dp,
-            pressedElevation = 4.dp
-        ),
-        border = BorderStroke(
-            width = 1.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant
-        ),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
+            .claySurface(
+                shape = RoundedCornerShape(22.dp),
+                isDark = isClayDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 7.dp,
+                borderWidth = 1.4.dp,
+                cornerRadius = 22.dp
+            )
             .testTag("feed_post_card_${post.id}")
     ) {
         Column(
@@ -3214,17 +3219,20 @@ private fun FeedCommentPostSummaryCard(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val sdf = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
 
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 2.dp,
-            pressedElevation = 4.dp
-        ),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .claySurface(
+                shape = RoundedCornerShape(20.dp),
+                isDark = isClayDark,
+                tintColor = MaterialTheme.colorScheme.surface,
+                elevation = 6.dp,
+                borderWidth = 1.3.dp,
+                cornerRadius = 20.dp
+            )
     ) {
         Column(
             modifier = Modifier
@@ -3700,14 +3708,15 @@ private fun TemukanSearchCard(
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 2.5.dp,
-            pressedElevation = 4.dp
-        ),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clayCard(
+                cornerRadius = 22.dp,
+                elevation = 7.dp,
+                accentGlow = MaterialTheme.colorScheme.primary
+            )
     ) {
         Column(
             modifier = Modifier
@@ -3855,15 +3864,15 @@ private fun Xep0055UserResultCard(
     onChatClick: () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 2.5.dp,
-            pressedElevation = 4.dp
-        ),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
+            .clayCard(
+                cornerRadius = 20.dp,
+                elevation = 6.dp,
+                accentGlow = if (isFollowing || isAlreadyContact) MaterialTheme.colorScheme.primary else null
+            )
             .testTag("card_xep0055_${user.jid}")
     ) {
         Column(

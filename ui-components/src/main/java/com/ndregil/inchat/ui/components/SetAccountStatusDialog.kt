@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.luminance
 import com.ndregil.inchat.data.model.AutoStatusConfig
 import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.ui.i18n.LocalAppStrings
@@ -67,6 +68,8 @@ import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
 
 @Composable
 fun SetAccountStatusDialog(
@@ -127,11 +130,21 @@ fun SetAccountStatusDialog(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 480.dp)
                 .heightIn(max = 760.dp)
+                .claySurface(
+                    shape = RoundedCornerShape(24.dp),
+                    isDark = isDark,
+                    tintColor = MaterialTheme.colorScheme.surface,
+                    elevation = 12.dp,
+                    borderWidth = 1.5.dp,
+                    cornerRadius = 24.dp,
+                    accentGlow = selectedColor
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -139,8 +152,8 @@ fun SetAccountStatusDialog(
                 )
                 .testTag("set_status_dialog"),
             shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Header
@@ -267,23 +280,21 @@ fun SetAccountStatusDialog(
                             val isSelected = selectedPresence == presence
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                },
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                                    }
-                                ),
+                                color = Color.Transparent,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clayCard(
+                                        cornerRadius = 14.dp,
+                                        tintColor = if (isSelected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                        },
+                                        elevation = if (isSelected) 6.dp else 3.dp,
+                                        accentGlow = if (isSelected) color else null,
+                                        isSelected = isSelected
+                                    )
                                     .clickable { selectedPresence = presence }
                                     .testTag("set_status_option_${presence.name.lowercase()}")
                             ) {
@@ -328,16 +339,16 @@ fun SetAccountStatusDialog(
                     // Per-JID Auto Status (Idle) Card
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            1.dp,
-                            if (autoStatusConfig.enabled) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clayCard(
+                                cornerRadius = 16.dp,
+                                tintColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                elevation = 4.dp,
+                                accentGlow = if (autoStatusConfig.enabled) MaterialTheme.colorScheme.primary else null,
+                                isSelected = autoStatusConfig.enabled
+                            )
                     ) {
                         Column(
                             modifier = Modifier

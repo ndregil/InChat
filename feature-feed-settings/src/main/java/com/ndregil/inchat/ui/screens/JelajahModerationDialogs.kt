@@ -70,8 +70,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.ndregil.inchat.ui.model.JelajahBannedUser
 import com.ndregil.inchat.ui.model.JelajahReport
 import com.ndregil.inchat.ui.theme.AwayAmber
+import com.ndregil.inchat.ui.theme.ClayAlertDialog
 import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OnlineGreen
+import com.ndregil.inchat.ui.theme.clayBackdrop
+import com.ndregil.inchat.ui.theme.clayCard
+import com.ndregil.inchat.ui.theme.claySurface
+import androidx.compose.ui.graphics.luminance
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -97,19 +102,36 @@ fun JelajahModerationPanelDialog(
     val openCount = remember(reports) { reports.count { it.status == "OPEN" } }
     val bannedSet = remember(bannedUsers) { bannedUsers.map { it.jid.lowercase() }.toSet() }
 
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Scaffold(
+            containerColor = Color.Transparent,
             modifier = Modifier
                 .fillMaxSize()
+                .clayBackdrop(
+                    isDark = isClayDark,
+                    primary = MaterialTheme.colorScheme.primary,
+                    secondary = MaterialTheme.colorScheme.secondary,
+                    tertiary = MaterialTheme.colorScheme.tertiary,
+                    baseColor = MaterialTheme.colorScheme.background
+                )
                 .statusBarsPadding()
                 .navigationBarsPadding(),
             topBar = {
                 Surface(
-                    tonalElevation = 2.dp,
-                    color = MaterialTheme.colorScheme.surface
+                    color = Color.Transparent,
+                    modifier = Modifier.claySurface(
+                        shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                        isDark = isClayDark,
+                        tintColor = MaterialTheme.colorScheme.surface,
+                        elevation = 6.dp,
+                        borderWidth = 1.2.dp,
+                        cornerRadius = 20.dp,
+                        accentGlow = MaterialTheme.colorScheme.primary
+                    )
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -229,13 +251,16 @@ fun JelajahModerationPanelDialog(
                                 else -> AwayAmber
                             }
                             Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                ),
-                                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clayCard(
+                                        cornerRadius = 18.dp,
+                                        tintColor = MaterialTheme.colorScheme.surface,
+                                        elevation = 5.dp,
+                                        accentGlow = statusColor
+                                    )
                                     .testTag("mod_report_card_${report.id}")
                             ) {
                                 Column(
@@ -384,10 +409,16 @@ fun JelajahModerationPanelDialog(
                 } else {
                     item(key = "manual_ban_card") {
                         Card(
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clayCard(
+                                    cornerRadius = 18.dp,
+                                    tintColor = MaterialTheme.colorScheme.surface,
+                                    elevation = 5.dp,
+                                    accentGlow = DndRed
+                                )
                         ) {
                             Column(
                                 modifier = Modifier
@@ -453,10 +484,16 @@ fun JelajahModerationPanelDialog(
                     } else {
                         items(bannedUsers.distinctBy { it.jid }, key = { it.jid }) { banned ->
                             Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, DndRed.copy(alpha = 0.3f)),
-                                modifier = Modifier.fillMaxWidth()
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clayCard(
+                                        cornerRadius = 18.dp,
+                                        tintColor = MaterialTheme.colorScheme.surface,
+                                        elevation = 5.dp,
+                                        accentGlow = DndRed
+                                    )
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -525,8 +562,9 @@ fun JelajahBanUserDialog(
         "Pelecehan"
     )
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
+        accentGlow = DndRed,
         icon = { Icon(Icons.Default.Block, contentDescription = null, tint = DndRed) },
         title = { Text("Blokir Pengguna di Jelajah", fontWeight = FontWeight.Bold) },
         text = {
@@ -589,8 +627,9 @@ fun JelajahReportDialog(
         "Penipuan / Phishing"
     )
 
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
+        accentGlow = MaterialTheme.colorScheme.error,
         icon = { Icon(Icons.Default.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
         title = {
             Text(
@@ -651,8 +690,9 @@ fun JelajahAdminDeleteConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    ClayAlertDialog(
         onDismissRequest = onDismiss,
+        accentGlow = DndRed,
         icon = { Icon(Icons.Default.ReportProblem, contentDescription = null, tint = DndRed) },
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = { Text(message, style = MaterialTheme.typography.bodySmall) },
