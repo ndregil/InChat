@@ -18,7 +18,7 @@ android {
   }
   kotlinOptions {
     jvmTarget = "11"
-    freeCompilerArgs += listOf("-Xbackend-threads=2")
+    freeCompilerArgs += listOf("-Xbackend-threads=4")
   }
 }
 
@@ -27,16 +27,16 @@ dependencies {
   api(project(":core"))
   api(platform(libs.firebase.bom))
   api(libs.firebase.messaging)
-  api(libs.firebase.firestore)
+  implementation(libs.firebase.firestore)
   api(libs.firebase.auth)
-  api(libs.androidx.credentials)
-  api(libs.androidx.credentials.play.services)
-  api(libs.googleid)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
   api(libs.androidx.lifecycle.viewmodel.compose)
   api(libs.androidx.work.runtime.ktx)
-  api(libs.converter.moshi)
+  implementation(libs.converter.moshi)
   api(libs.okhttp)
-  api(libs.retrofit)
+  implementation(libs.retrofit)
   api(libs.stream.webrtc)
   api(libs.smack.android) {
     exclude(group = "xpp3", module = "xpp3")
@@ -61,7 +61,7 @@ dependencies {
     exclude(group = "org.whispersystems", module = "signal-protocol-java")
     exclude(group = "com.google.protobuf", module = "protobuf-java")
   }
-  api("org.whispersystems:curve25519-java:0.4.1")
+  implementation("org.whispersystems:curve25519-java:0.4.1")
   api(files("${rootProject.projectDir}/app/libs/signal-protocol-java-shaded-2.6.2.jar"))
 }
 

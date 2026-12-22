@@ -868,7 +868,16 @@ fun ManageBookmarksScreen(
 
     // Edit Nickname Dialog
     editNickBookmarkRoom?.let { targetRoom ->
-        var editNick by rememberSaveable(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(targetRoom.myNickname) }
+        val fallbackAccountNick = remember(targetRoom.accountJid, availableAccounts, defaultNickname) {
+            val cleanTargetAcct = targetRoom.accountJid.trim().substringBefore("/")
+            val matchedAcct = availableAccounts.find {
+                cleanTargetAcct.isNotBlank() && it.jid.trim().substringBefore("/").equals(cleanTargetAcct, ignoreCase = true)
+            }
+            matchedAcct?.nickname?.ifBlank { matchedAcct.username } ?: defaultNickname
+        }
+        var editNick by rememberSaveable(targetRoom.jid, targetRoom.accountJid) {
+            mutableStateOf(targetRoom.myNickname.ifBlank { fallbackAccountNick })
+        }
         var nickError by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
         var isSavingNick by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
 

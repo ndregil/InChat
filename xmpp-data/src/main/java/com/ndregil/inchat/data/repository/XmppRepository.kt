@@ -6446,20 +6446,25 @@ class XmppRepository(
         nickname: String,
         accountJid: String? = null,
         syncBookmark: Boolean = true
-    ): Result<RoomNicknameResult> {
+    ): Result<RoomNicknameResult> = withContext(Dispatchers.IO) {
         val cleanRoom = normalizeBareJid(roomJid)
         if (cleanRoom.isBlank()) {
-            return Result.failure(IllegalArgumentException("JID room tidak valid."))
+            return@withContext Result.failure(IllegalArgumentException("JID room tidak valid."))
         }
         val acct = resolveAccountForRoom(cleanRoom, accountJid)
         val session = resolveSession(acct, cleanRoom)
         val strings = com.ndregil.inchat.ui.i18n.getAppStrings(session.smackMucManager.activeLanguageCode)
         val cleanNick = nickname.trim()
         if (cleanNick.isBlank()) {
-            return Result.failure(IllegalArgumentException(strings.bookmarkNickEmptyError))
+            return@withContext Result.failure(IllegalArgumentException(strings.bookmarkNickEmptyError))
         }
         if (cleanNick.contains('/') || cleanNick.any { it.isISOControl() }) {
-            return Result.failure(IllegalArgumentException(strings.nicknameInvalidError))
+            return@withContext Result.failure(IllegalArgumentException(strings.nicknameInvalidError))
+        }
+        try {
+            org.jxmpp.jid.parts.Resourcepart.from(cleanNick)
+        } catch (_: Exception) {
+            return@withContext Result.failure(IllegalArgumentException(strings.nicknameInvalidError))
         }
 
         val isOnlineAuth = session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()
@@ -6469,64 +6474,92 @@ class XmppRepository(
         val confirmedNick = if (appliedLive) {
             val changeResult = session.smackMucManager.changeNickname(cleanRoom, cleanNick)
             if (changeResult.isFailure) {
-                return Result.failure(changeResult.exceptionOrNull() ?: IllegalStateException("Failed to change nickname."))
+                return@withContext Result.failure(changeResult.exceptionOrNull() ?: IllegalStateException("Failed to change nickname."))
             }
             changeResult.getOrNull()?.takeIf { it.isNotBlank() } ?: cleanNick
         } else {
             cleanNick
         }
 
-        if (acct.isNotBlank()) {
+        val existingRoom = if (acct.isNotBlank()) {
+            database.roomDao().getRoomByJidForAccount(acct, cleanRoom)
+                ?: database.roomDao().getRoomByJidForAccount("", cleanRoom)
+        } else {
+            database.roomDao().getRoomByJid(cleanRoom)
+        }
+        val existingCfg = if (acct.isNotBlank()) {
+            database.roomConfigDao().getRoomConfigSyncForAccount(acct, cleanRoom)
+                ?: database.roomConfigDao().getRoomConfigSyncForAccount("", cleanRoom)
+        } else {
+            database.roomConfigDao().getRoomConfigSync(cleanRoom)
+        }
+
+        val isGroup = existingRoom?.isGroupChat ?: existingCfg?.isGroupChat ?: isMucJid(cleanRoom, acct)
+        val isBookmarked = existingRoom?.isBookmarked == true || existingCfg?.isBookmarked == true
+        val effectiveAutoJoin = when {
+            existingRoom != null && existingCfg != null -> existingRoom.isAutoJoin && existingCfg.isAutoJoin
+            existingCfg != null -> existingCfg.isAutoJoin
+            existingRoom != null -> existingRoom.isAutoJoin
+            else -> false
+        }
+
+        if (existingCfg != null) {
+            database.roomConfigDao().insertOrUpdateConfig(existingCfg.copy(nickname = confirmedNick))
+        } else if (existingRoom != null) {
+            database.roomConfigDao().insertOrUpdateConfig(
+                RoomConfigEntity(
+                    roomJid = existingRoom.jid,
+                    roomName = existingRoom.name.ifBlank { cleanRoom.substringBefore("@") },
+                    nickname = confirmedNick,
+                    password = existingRoom.password,
+                    isAutoJoin = effectiveAutoJoin,
+                    notificationsEnabled = true,
+                    subject = existingRoom.topic,
+                    isBookmarked = isBookmarked,
+                    colorHex = existingRoom.colorHex,
+                    bubbleTheme = existingRoom.bubbleTheme,
+                    wallpaperStyle = existingRoom.wallpaperStyle,
+                    isGroupChat = isGroup,
+                    accountJid = existingRoom.accountJid.ifBlank { acct }
+                )
+            )
+        } else if (acct.isNotBlank()) {
             database.roomConfigDao().updateNicknameForAccount(acct, cleanRoom, confirmedNick)
-            database.roomDao().updateNicknameForAccount(acct, cleanRoom, confirmedNick)
         } else {
             database.roomConfigDao().updateNickname(cleanRoom, confirmedNick)
+        }
+
+        if (existingRoom != null) {
+            database.roomDao().insertOrUpdateRoom(existingRoom.copy(myNickname = confirmedNick))
+        } else if (acct.isNotBlank()) {
+            database.roomDao().updateNicknameForAccount(acct, cleanRoom, confirmedNick)
+        } else {
             database.roomDao().updateNickname(cleanRoom, confirmedNick)
         }
 
-        if (syncBookmark) {
-            val existingRoom = if (acct.isNotBlank()) {
-                database.roomDao().getRoomByJidForAccount(acct, cleanRoom)
-            } else {
-                database.roomDao().getRoomByJid(cleanRoom)
-            }
-            val existingCfg = if (acct.isNotBlank()) {
-                database.roomConfigDao().getRoomConfigSyncForAccount(acct, cleanRoom)
-            } else {
-                database.roomConfigDao().getRoomConfigSync(cleanRoom)
-            }
-            val isBookmarked = existingRoom?.isBookmarked == true || existingCfg?.isBookmarked == true
-            val isGroup = existingRoom?.isGroupChat ?: existingCfg?.isGroupChat ?: isMucJid(cleanRoom, acct)
-            if (isBookmarked && isGroup) {
-                val targetName = existingCfg?.roomName?.takeIf { it.isNotBlank() }
-                    ?: existingRoom?.name?.takeIf { it.isNotBlank() }
-                    ?: cleanRoom.substringBefore("@")
-                val effectiveAutoJoin = when {
-                    existingRoom != null && existingCfg != null -> existingRoom.isAutoJoin && existingCfg.isAutoJoin
-                    existingCfg != null -> existingCfg.isAutoJoin
-                    existingRoom != null -> existingRoom.isAutoJoin
-                    else -> false
-                }
-                if (isOnlineAuth) {
-                    val saveRes = session.smackMucManager.saveBookmark(
-                        roomJid = cleanRoom,
-                        name = targetName,
-                        nickname = confirmedNick,
-                        password = existingCfg?.password ?: existingRoom?.password,
-                        autoJoin = effectiveAutoJoin
-                    )
-                    if (saveRes.isFailure) {
-                        addPendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
-                    } else {
-                        removePendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
-                    }
-                } else {
+        if (syncBookmark && isBookmarked && isGroup) {
+            val targetName = existingCfg?.roomName?.takeIf { it.isNotBlank() }
+                ?: existingRoom?.name?.takeIf { it.isNotBlank() }
+                ?: cleanRoom.substringBefore("@")
+            if (isOnlineAuth) {
+                val saveRes = session.smackMucManager.saveBookmark(
+                    roomJid = cleanRoom,
+                    name = targetName,
+                    nickname = confirmedNick,
+                    password = existingCfg?.password ?: existingRoom?.password,
+                    autoJoin = effectiveAutoJoin
+                )
+                if (saveRes.isFailure) {
                     addPendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
+                } else {
+                    removePendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
                 }
+            } else {
+                addPendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
             }
         }
 
-        return Result.success(RoomNicknameResult(nickname = confirmedNick, appliedLive = appliedLive))
+        Result.success(RoomNicknameResult(nickname = confirmedNick, appliedLive = appliedLive))
     }
 
     suspend fun updateRoomThemeAndWallpaper(roomJid: String, bubbleTheme: String, wallpaperStyle: String, accountJid: String? = null) {
@@ -6607,10 +6640,15 @@ class XmppRepository(
         Result.success(Unit)
     }
 
-    suspend fun updateBookmarkRoomNameAndNick(roomJid: String, newName: String, newNick: String, accountJid: String? = null): Result<Unit> {
+    suspend fun updateBookmarkRoomNameAndNick(
+        roomJid: String,
+        newName: String,
+        newNick: String,
+        accountJid: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanRoom = normalizeBareJid(roomJid)
         if (cleanRoom.isBlank()) {
-            return Result.failure(IllegalArgumentException("JID room tidak valid."))
+            return@withContext Result.failure(IllegalArgumentException("JID room tidak valid."))
         }
         val acct = resolveAccountForRoom(cleanRoom, accountJid)
         val session = resolveSession(acct, cleanRoom)
@@ -6618,35 +6656,28 @@ class XmppRepository(
         val cleanName = newName.trim()
         val cleanNick = newNick.trim()
 
-        if (cleanNick.isNotBlank() && (cleanNick.contains('/') || cleanNick.any { it.isISOControl() })) {
-            return Result.failure(IllegalArgumentException(strings.nicknameInvalidError))
+        if (cleanNick.isNotBlank()) {
+            if (cleanNick.contains('/') || cleanNick.any { it.isISOControl() }) {
+                return@withContext Result.failure(IllegalArgumentException(strings.nicknameInvalidError))
+            }
+            try {
+                org.jxmpp.jid.parts.Resourcepart.from(cleanNick)
+            } catch (_: Exception) {
+                return@withContext Result.failure(IllegalArgumentException(strings.nicknameInvalidError))
+            }
         }
 
         val existingRoom = if (acct.isNotBlank()) {
             database.roomDao().getRoomByJidForAccount(acct, cleanRoom)
+                ?: database.roomDao().getRoomByJidForAccount("", cleanRoom)
         } else {
             database.roomDao().getRoomByJid(cleanRoom)
         }
         val existingCfg = if (acct.isNotBlank()) {
             database.roomConfigDao().getRoomConfigSyncForAccount(acct, cleanRoom)
+                ?: database.roomConfigDao().getRoomConfigSyncForAccount("", cleanRoom)
         } else {
             database.roomConfigDao().getRoomConfigSync(cleanRoom)
-        }
-
-        val currentStoredNick = existingCfg?.nickname?.takeIf { it.isNotBlank() }
-            ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
-            ?: ""
-        val liveNick = session.smackMucManager.getRoomNickname(cleanRoom)
-        val shouldChangeNick = cleanNick.isNotBlank() &&
-            (cleanNick != currentStoredNick || (liveNick != null && cleanNick != liveNick))
-        val confirmedNick = if (shouldChangeNick) {
-            val nickResult = updateRoomNicknameWithStatus(cleanRoom, cleanNick, acct, syncBookmark = false)
-            if (nickResult.isFailure) {
-                return Result.failure(nickResult.exceptionOrNull() ?: IllegalStateException("Gagal mengganti nickname."))
-            }
-            nickResult.getOrNull()?.nickname
-        } else {
-            null
         }
 
         val isGroup = existingRoom?.isGroupChat ?: existingCfg?.isGroupChat ?: isMucJid(cleanRoom, acct)
@@ -6657,47 +6688,99 @@ class XmppRepository(
             else -> false
         }
 
-        val targetName = cleanName.ifBlank { existingCfg?.roomName?.takeIf { it.isNotBlank() } ?: existingRoom?.name ?: cleanRoom.substringBefore("@") }
-        val targetNick = confirmedNick?.takeIf { it.isNotBlank() }
-            ?: existingCfg?.nickname?.takeIf { it.isNotBlank() }
-            ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
-            ?: session.accountModel.nickname
+        val targetName = cleanName.ifBlank {
+            existingCfg?.roomName?.takeIf { it.isNotBlank() }
+                ?: existingRoom?.name?.takeIf { it.isNotBlank() }
+                ?: cleanRoom.substringBefore("@")
+        }
+        val targetNick = cleanNick.ifBlank {
+            existingCfg?.nickname?.takeIf { it.isNotBlank() }
+                ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
+                ?: session.accountModel.nickname.ifBlank { session.accountModel.username.ifBlank { "User" } }
+        }
 
         val isOnlineAuth = session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()
+        val isJoinedLive = isGroup && isOnlineAuth && session.smackMucManager.isRoomJoined(cleanRoom)
+        val previousLiveNick = if (isJoinedLive) session.smackMucManager.getRoomNickname(cleanRoom) else null
+
+        var changedLiveNick = false
+        val confirmedNick = if (cleanNick.isNotBlank() && isJoinedLive && previousLiveNick != cleanNick) {
+            val nickResult = session.smackMucManager.changeNickname(cleanRoom, cleanNick)
+            if (nickResult.isFailure) {
+                return@withContext Result.failure(nickResult.exceptionOrNull() ?: IllegalStateException("Gagal mengganti nickname."))
+            }
+            val acceptedNick = nickResult.getOrNull()?.takeIf { it.isNotBlank() } ?: cleanNick
+            changedLiveNick = acceptedNick != previousLiveNick
+            acceptedNick
+        } else {
+            targetNick
+        }
+
         if (isGroup && isOnlineAuth) {
             val saveRes = session.smackMucManager.saveBookmark(
                 roomJid = cleanRoom,
                 name = targetName,
-                nickname = targetNick,
+                nickname = confirmedNick,
                 password = existingCfg?.password ?: existingRoom?.password,
                 autoJoin = effectiveAutoJoin
             )
             if (saveRes.isFailure) {
-                if (confirmedNick != null) {
-                    addPendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
+                if (changedLiveNick && !previousLiveNick.isNullOrBlank()) {
+                    runCatching { session.smackMucManager.changeNickname(cleanRoom, previousLiveNick) }
                 }
-                return Result.failure(saveRes.exceptionOrNull() ?: IllegalStateException("Gagal menyimpan bookmark ke server."))
-            } else {
-                removePendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
+                return@withContext Result.failure(saveRes.exceptionOrNull() ?: IllegalStateException("Gagal menyimpan bookmark ke server."))
             }
+            removePendingBookmarkOp("pending_bm_del", acct, cleanRoom)
+            removePendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
         } else if (isGroup) {
+            removePendingBookmarkOp("pending_bm_del", acct, cleanRoom)
             addPendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
         }
 
-        if (cleanName.isNotBlank()) {
-            if (acct.isNotBlank()) {
-                database.roomDao().updateRoomNameForAccount(acct, cleanRoom, cleanName)
-                if (existingCfg != null) {
-                    database.roomConfigDao().insertOrUpdateConfig(existingCfg.copy(roomName = cleanName, nickname = targetNick))
-                }
-            } else {
-                database.roomDao().updateRoomName(cleanRoom, cleanName)
-                if (existingCfg != null) {
-                    database.roomConfigDao().insertOrUpdateConfig(existingCfg.copy(roomName = cleanName, nickname = targetNick))
-                }
-            }
+        val resolvedConfigName = if (cleanName.isNotBlank()) {
+            cleanName
+        } else {
+            existingCfg?.roomName?.takeIf { it.isNotBlank() } ?: targetName
         }
-        return Result.success(Unit)
+        val resolvedConfigNick = if (cleanNick.isNotBlank()) {
+            confirmedNick
+        } else {
+            existingCfg?.nickname?.takeIf { it.isNotBlank() } ?: confirmedNick
+        }
+
+        val updatedCfg = (existingCfg ?: RoomConfigEntity(
+            roomJid = existingRoom?.jid ?: cleanRoom,
+            roomName = resolvedConfigName,
+            nickname = resolvedConfigNick,
+            password = existingRoom?.password,
+            isAutoJoin = effectiveAutoJoin,
+            notificationsEnabled = true,
+            subject = existingRoom?.topic.orEmpty(),
+            isBookmarked = true,
+            colorHex = existingRoom?.colorHex ?: randomColorForRoom(cleanRoom),
+            bubbleTheme = existingRoom?.bubbleTheme ?: "dregil-theme",
+            wallpaperStyle = existingRoom?.wallpaperStyle ?: "default",
+            isGroupChat = isGroup,
+            accountJid = existingRoom?.accountJid?.takeIf { it.isNotBlank() } ?: acct
+        )).copy(
+            roomName = resolvedConfigName,
+            nickname = resolvedConfigNick,
+            isBookmarked = true
+        )
+        database.roomConfigDao().insertOrUpdateConfig(updatedCfg)
+        roomConfigGroupChatCache[compositeRoomKey(updatedCfg.accountJid, cleanRoom)] = updatedCfg.isGroupChat
+
+        if (existingRoom != null) {
+            database.roomDao().insertOrUpdateRoom(
+                existingRoom.copy(
+                    name = if (cleanName.isNotBlank()) cleanName else existingRoom.name,
+                    myNickname = if (cleanNick.isNotBlank()) confirmedNick else existingRoom.myNickname.ifBlank { confirmedNick },
+                    isBookmarked = true
+                )
+            )
+        }
+
+        Result.success(Unit)
     }
 
     suspend fun getRoomEntity(roomJid: String, accountJid: String? = null): com.ndregil.inchat.data.local.entity.RoomEntity? {
