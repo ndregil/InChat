@@ -803,6 +803,9 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             if (cfg != null) {
                 room.copy(
+                    name = cfg.roomName.takeIf { it.isNotBlank() } ?: room.name,
+                    myNickname = cfg.nickname.takeIf { it.isNotBlank() } ?: room.myNickname,
+                    password = cfg.password ?: room.password,
                     isBookmarked = room.isBookmarked || cfg.isBookmarked,
                     isAutoJoin = room.isAutoJoin && cfg.isAutoJoin
                 )
@@ -1747,16 +1750,23 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val acctModel = savedAccounts.value.find {
                 normalizeAccountKey(it.jid) == resolvedAcct
             } ?: currentAccount.value
-            val isGroup = room?.isGroupChat ?: anyAccountRoom?.isGroupChat ?: repository.isMucJid(canonicalJid, resolvedAcct.ifBlank { null })
+            val roomCfg = roomConfigs.value.firstOrNull {
+                it.roomJid.equals(canonicalJid, ignoreCase = true) &&
+                    (resolvedAcct.isBlank() || it.accountJid.equals(resolvedAcct, ignoreCase = true) || it.accountJid.isBlank())
+            }
+            val isGroup = room?.isGroupChat ?: anyAccountRoom?.isGroupChat ?: roomCfg?.isGroupChat ?: repository.isMucJid(canonicalJid, resolvedAcct.ifBlank { null })
             if (!skipAutoJoin && isGroup && (room == null || !room.isJoined)) {
                 Log.i("XmppViewModel", "[$resolvedAcct] Selected room $canonicalJid is not joined. Triggering manual join...")
+                val resolvedNick = roomCfg?.nickname?.takeIf { it.isNotBlank() }
+                    ?: room?.myNickname?.takeIf { it.isNotBlank() }
+                    ?: acctModel.nickname
                 joinOrCreateRoom(
                     roomJid = room?.jid ?: canonicalJid,
-                    roomName = room?.name ?: anyAccountRoom?.name ?: canonicalJid.substringBefore("@"),
-                    nickname = room?.myNickname?.ifBlank { acctModel.nickname } ?: acctModel.nickname,
-                    topic = room?.topic ?: anyAccountRoom?.topic ?: "",
-                    password = room?.password ?: "",
-                    saveToBookmarks = room?.isBookmarked ?: false,
+                    roomName = roomCfg?.roomName?.takeIf { it.isNotBlank() } ?: room?.name ?: anyAccountRoom?.name ?: canonicalJid.substringBefore("@"),
+                    nickname = resolvedNick,
+                    topic = room?.topic ?: roomCfg?.subject ?: anyAccountRoom?.topic ?: "",
+                    password = roomCfg?.password ?: room?.password ?: "",
+                    saveToBookmarks = room?.isBookmarked ?: roomCfg?.isBookmarked ?: false,
                     selectOnSuccess = false,
                     accountJid = resolvedAcct.ifBlank { null }
                 )

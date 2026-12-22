@@ -57,7 +57,7 @@ android {
   }
   kotlinOptions {
     jvmTarget = "11"
-    freeCompilerArgs += listOf("-Xbackend-threads=2")
+    freeCompilerArgs += listOf("-Xbackend-threads=4")
   }
   buildFeatures {
     compose = true
@@ -114,6 +114,8 @@ dependencies {
   // implementation(libs.androidx.navigation.compose) // Unused in source; commented out to reduce APK size
   // implementation(libs.logging.interceptor)
   // implementation(libs.protobuf.java) // Replaced by shaded protobuf inside signal-protocol-java-shaded-2.6.2.jar to avoid VerifyError with Firebase protobuf-javalite
+  testImplementation(platform(libs.firebase.bom))
+  testImplementation(libs.firebase.firestore)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
