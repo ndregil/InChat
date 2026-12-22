@@ -65,6 +65,7 @@ fun RoomConfigurationDialog(
     initialNotificationMode: Int = 0,
     onDismiss: () -> Unit,
     onUpdateNickname: (String) -> Unit = {},
+    onUpdateNicknameWithResult: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onUpdateTopic: (String) -> Unit = {},
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
@@ -151,9 +152,11 @@ fun RoomConfigurationDialog(
                     myAffiliation = myAffiliation,
                     onSaveConfig = onSaveConfig,
                     onUpdateNickname = onUpdateNickname,
+                    onUpdateNicknameWithResult = onUpdateNicknameWithResult,
                     onUpdateTopic = onUpdateTopic,
                     onUpdateRoomAvatar = onUpdateRoomAvatar,
-                    roomAvatar = roomAvatar
+                    roomAvatar = roomAvatar,
+                    roomJid = roomJid
                 )
             },
             confirmButton = {},
@@ -282,9 +285,11 @@ fun RoomConfigurationDialog(
                                 myAffiliation = myAffiliation,
                                 onSaveConfig = onSaveConfig,
                                 onUpdateNickname = onUpdateNickname,
+                                onUpdateNicknameWithResult = onUpdateNicknameWithResult,
                                 onUpdateTopic = onUpdateTopic,
                                 onUpdateRoomAvatar = onUpdateRoomAvatar,
-                                roomAvatar = roomAvatar
+                                roomAvatar = roomAvatar,
+                                roomJid = roomJid
                             )
                         } else {
                             val isOwner = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
@@ -347,6 +352,7 @@ fun RoomConfigurationContent(
         whois: String?
     ) -> Unit,
     onUpdateNickname: (String) -> Unit = {},
+    onUpdateNicknameWithResult: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onUpdateTopic: (String) -> Unit = {},
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
@@ -355,7 +361,8 @@ fun RoomConfigurationContent(
     fallbackRoomName: String = "",
     fallbackSubject: String = "",
     fallbackPassword: String = "",
-    fallbackMyNickname: String = ""
+    fallbackMyNickname: String = "",
+    roomJid: String = ""
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val isOwner = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
@@ -419,13 +426,17 @@ fun RoomConfigurationContent(
     }
     var showPassword by remember { mutableStateOf(false) }
     var notificationMode by remember(initialNotificationMode) { mutableIntStateOf(initialNotificationMode) }
-    var myNickname by remember { mutableStateOf("") }
-    var lastSubmittedNickname by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(fallbackMyNickname) {
+    var myNickname by androidx.compose.runtime.saveable.rememberSaveable(roomJid) { mutableStateOf("") }
+    var lastSubmittedNickname by remember(roomJid) { mutableStateOf<String?>(null) }
+    var isSavingNickname by remember(roomJid) { mutableStateOf(false) }
+    var nicknameError by remember(roomJid) { mutableStateOf<String?>(null) }
+    var nicknameFeedback by remember(roomJid) { mutableStateOf<String?>(null) }
+    LaunchedEffect(roomJid, fallbackMyNickname) {
         val pending = lastSubmittedNickname
-        if (pending != null && fallbackMyNickname.trim().equals(pending, ignoreCase = false)) {
+        if (pending != null && fallbackMyNickname.trim().isNotBlank() && onUpdateNicknameWithResult == null) {
             myNickname = ""
             lastSubmittedNickname = null
+            nicknameFeedback = strings.nicknameUpdatedSuccess
         }
     }
 
@@ -503,7 +514,13 @@ fun RoomConfigurationContent(
                 ) {
                     OutlinedTextField(
                         value = myNickname,
-                        onValueChange = { myNickname = it },
+                        onValueChange = {
+                            myNickname = it
+                            if (nicknameError != null) nicknameError = null
+                            if (nicknameFeedback != null) nicknameFeedback = null
+                        },
+                        enabled = !isSavingNickname,
+                        isError = nicknameError != null,
                         label = { Text(strings.changeNicknameTitle) },
                         placeholder = { Text(fallbackMyNickname.ifBlank { strings.newNicknamePlaceholder }) },
                         singleLine = true,
@@ -514,23 +531,68 @@ fun RoomConfigurationContent(
                     )
 
                     Button(
+                        enabled = !isSavingNickname,
                         onClick = {
                             val trimmed = myNickname.trim()
-                            if (trimmed.isNotBlank()) {
-                                if (trimmed == fallbackMyNickname.trim()) {
-                                    myNickname = ""
-                                    lastSubmittedNickname = null
-                                } else {
-                                    lastSubmittedNickname = trimmed
-                                    onUpdateNickname(trimmed)
+                            nicknameError = null
+                            nicknameFeedback = null
+                            if (trimmed.isBlank()) {
+                                nicknameError = strings.bookmarkNickEmptyError
+                                return@Button
+                            }
+                            if (trimmed.contains('/') || trimmed.any { it.isISOControl() }) {
+                                nicknameError = strings.nicknameInvalidError
+                                return@Button
+                            }
+                            if (trimmed == fallbackMyNickname.trim()) {
+                                nicknameFeedback = strings.nicknameUnchangedNotice
+                                return@Button
+                            }
+                            if (onUpdateNicknameWithResult != null) {
+                                isSavingNickname = true
+                                onUpdateNicknameWithResult(trimmed) { isSuccess, message ->
+                                    isSavingNickname = false
+                                    if (isSuccess) {
+                                        myNickname = ""
+                                        lastSubmittedNickname = null
+                                        nicknameFeedback = message
+                                    } else {
+                                        nicknameError = message
+                                    }
                                 }
+                            } else {
+                                lastSubmittedNickname = trimmed
+                                onUpdateNickname(trimmed)
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.height(56.dp)
                     ) {
-                        Text(strings.changeBtn)
+                        if (isSavingNickname) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text(strings.changeBtn)
+                        }
                     }
+                }
+
+                nicknameError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                nicknameFeedback?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
                 
                 Text(

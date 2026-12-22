@@ -75,7 +75,8 @@ sealed class RegistrationState {
 data class WhisperNotificationToken(
     val token: Long = System.nanoTime(),
     val roomJid: String,
-    val senderNickname: String
+    val senderNickname: String,
+    val accountJid: String = ""
 )
 
 data class FeedNotificationToken(
@@ -206,6 +207,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val rosterPresenceMap: StateFlow<Map<String, UserPresence>> = repository.rosterPresenceMap
     val isRosterLoading: StateFlow<Boolean> = repository.isRosterLoading
     val blockedJids: StateFlow<Set<String>> = repository.blockedJids
+    val pendingSubscriptionRequests: StateFlow<Map<String, Set<String>>> = repository.pendingSubscriptionRequests
     val autoApproveSubscription: StateFlow<Boolean> = repository.autoApproveSubscription
     fun setAutoApproveSubscription(enabled: Boolean) {
         repository.setAutoApproveSubscription(enabled)
@@ -1501,8 +1503,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                             name = roomJid.substringBefore("@"),
                             topic = "",
                             myNickname = accNick,
-                            myRole = OccupantRole.OWNER,
-                            myAffiliation = OccupantAffiliation.OWNER,
+                            myRole = OccupantRole.NONE,
+                            myAffiliation = OccupantAffiliation.NONE,
                             colorHex = "#6366F1",
                             accountJid = acct
                         )
@@ -1518,20 +1520,23 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     owners.any { it.jid.trim().substringBefore("/").lowercase() == currentJid }
                 } else if (knownRoom.myAffiliation == OccupantAffiliation.OWNER || knownRoom.myRole == OccupantRole.OWNER) {
                     true
-                } else if (knownRoom.myAffiliation == OccupantAffiliation.ADMIN || knownRoom.myRole == OccupantRole.ADMIN) {
-                    false
                 } else {
-                    val errMsg = ownersResult.exceptionOrNull()?.message.orEmpty()
-                    val isDenied = errMsg.contains("forbidden", ignoreCase = true) ||
-                        errMsg.contains("not-allowed", ignoreCase = true) ||
-                        errMsg.contains("not_allowed", ignoreCase = true)
-                    !isDenied
+                    false
                 }
 
                 val isAdmin = if (admins.isNotEmpty()) {
                     admins.any { it.jid.trim().substringBefore("/").lowercase() == currentJid }
                 } else {
                     knownRoom.myAffiliation == OccupantAffiliation.ADMIN || knownRoom.myRole == OccupantRole.ADMIN
+                }
+
+                if (ownersResult.isFailure && adminsResult.isFailure && !isOwner && !isAdmin) {
+                    val errMsg = ownersResult.exceptionOrNull()?.localizedMessage
+                        ?: adminsResult.exceptionOrNull()?.localizedMessage
+                        ?: "Tidak dapat memeriksa hak akses room saat ini."
+                    roomConfigStatus.value = errMsg
+                    isRoomConfigLoading.value = false
+                    return@launch
                 }
 
                 val canManage = if (actionType == "config") {
@@ -1707,7 +1712,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         whisperTargetOccupant.value = null
     }
 
-    fun selectRoom(jid: String, accountJid: String? = null) {
+    fun selectRoom(jid: String, accountJid: String? = null, skipAutoJoin: Boolean = false) {
         val trimmedJid = jid.trim()
         if (trimmedJid.isBlank()) return
         val requestedAcct = normalizeAccountKey(accountJid)
@@ -1743,7 +1748,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 normalizeAccountKey(it.jid) == resolvedAcct
             } ?: currentAccount.value
             val isGroup = room?.isGroupChat ?: anyAccountRoom?.isGroupChat ?: repository.isMucJid(canonicalJid, resolvedAcct.ifBlank { null })
-            if (isGroup && (room == null || !room.isJoined)) {
+            if (!skipAutoJoin && isGroup && (room == null || !room.isJoined)) {
                 Log.i("XmppViewModel", "[$resolvedAcct] Selected room $canonicalJid is not joined. Triggering manual join...")
                 joinOrCreateRoom(
                     roomJid = room?.jid ?: canonicalJid,
@@ -1899,7 +1904,66 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
         val myNick = room.myNickname.ifBlank { accModel.nickname }
         viewModelScope.launch(Dispatchers.IO) {
-            repository.sendWhisper(room.jid, targetNickname, trimmed, myNick, accountJid = acct.ifBlank { null })
+            val outcome = repository.sendWhisperWithOutcome(room.jid, targetNickname, trimmed, myNick, accountJid = acct.ifBlank { null })
+            if (outcome is SendMessageOutcome.Failed) {
+                autoJoinToastStatus.value = outcome.reason
+            }
+        }
+    }
+
+    fun sendWhisperFile(
+        targetNickname: String,
+        uri: android.net.Uri,
+        fileName: String,
+        fileSize: Long,
+        mimeType: String,
+        description: String = ""
+    ) {
+        val room = activeRoom.value ?: return
+        if (targetNickname.isBlank()) return
+        val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
+        val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
+        val myNick = room.myNickname.ifBlank { accModel.nickname }
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = repository.sendWhisperFile(
+                roomJid = room.jid,
+                targetNickname = targetNickname,
+                uri = uri,
+                fileName = fileName,
+                fileSize = fileSize,
+                mimeType = mimeType,
+                myNickname = myNick,
+                description = description,
+                accountJid = acct.ifBlank { null }
+            )
+            if (outcome is SendMessageOutcome.Failed) {
+                autoJoinToastStatus.value = outcome.reason
+            }
+        }
+    }
+
+    fun sendWhisperVoice(
+        targetNickname: String,
+        audioFile: java.io.File,
+        durationSeconds: Int
+    ) {
+        val room = activeRoom.value ?: return
+        if (targetNickname.isBlank()) return
+        val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
+        val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
+        val myNick = room.myNickname.ifBlank { accModel.nickname }
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = repository.sendWhisperVoice(
+                roomJid = room.jid,
+                targetNickname = targetNickname,
+                audioFile = audioFile,
+                durationSeconds = durationSeconds,
+                myNickname = myNick,
+                accountJid = acct.ifBlank { null }
+            )
+            if (outcome is SendMessageOutcome.Failed) {
+                autoJoinToastStatus.value = outcome.reason
+            }
         }
     }
 
@@ -2385,13 +2449,24 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         val acct = normalizeAccountKey(accountJid ?: currentAccount.value.jid)
         val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
         viewModelScope.launch {
-            val cleanInput = roomJid.trim().substringBefore("/")
+            val cleanInput = roomJid.trim()
+            if (cleanInput.contains("/") || cleanInput.contains(" ")) {
+                val err = Result.failure<Unit>(IllegalArgumentException("Format JID room tidak valid."))
+                if (onResult == null) roomConfigStatus.value = err.exceptionOrNull()?.message
+                onResult?.invoke(err)
+                return@launch
+            }
             val validJid = if (cleanInput.contains("@")) {
                 cleanInput
             } else {
                 val accountDomain = accModel.domain.trim()
-                val fallbackMucDomain = if (accountDomain.isNotBlank()) "conference.$accountDomain" else "conference.conversations.im"
-                "$cleanInput@$fallbackMucDomain"
+                if (accountDomain.isBlank()) {
+                    val err = Result.failure<Unit>(IllegalArgumentException("Masukkan JID room lengkap (contoh: room@conference.server.com)."))
+                    if (onResult == null) roomConfigStatus.value = err.exceptionOrNull()?.message
+                    onResult?.invoke(err)
+                    return@launch
+                }
+                "$cleanInput@conference.$accountDomain"
             }
             val validNick = if (nickname.isNotBlank()) nickname.trim() else accModel.nickname
             val res = repository.saveRoom(
@@ -2415,10 +2490,18 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun removeSavedRoom(roomJid: String, accountJid: String? = null) {
+    fun removeSavedRoom(
+        roomJid: String,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         viewModelScope.launch {
-            repository.removeSavedRoom(roomJid, acct.ifBlank { null })
+            val res = repository.removeSavedRoom(roomJid, acct.ifBlank { null })
+            if (res.isFailure && onResult == null) {
+                roomConfigStatus.value = res.exceptionOrNull()?.localizedMessage ?: res.exceptionOrNull()?.message
+            }
+            onResult?.invoke(res)
         }
     }
 
@@ -2471,9 +2554,22 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateTopic(newTopic: String) {
-        val room = targetManagementRoom.value ?: activeRoom.value ?: return
-        val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
+    fun updateTopic(newTopic: String, roomJid: String? = null, accountJid: String? = null) {
+        val explicitJid = roomJid?.trim()?.takeIf { it.isNotBlank() }
+        val room = if (explicitJid != null) {
+            val reqAcct = normalizeAccountKey(accountJid)
+            targetManagementRoom.value?.takeIf {
+                it.jid.equals(explicitJid, ignoreCase = true) &&
+                    (reqAcct.isBlank() || it.accountJid.equals(reqAcct, ignoreCase = true))
+            } ?: allRooms.value.find {
+                it.jid.equals(explicitJid, ignoreCase = true) &&
+                    (reqAcct.isBlank() || it.accountJid.equals(reqAcct, ignoreCase = true))
+            }
+        } else {
+            targetManagementRoom.value ?: activeRoom.value
+        } ?: return
+        val acct = accountJid?.trim()?.takeIf { it.isNotBlank() }
+            ?: room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
         val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
         viewModelScope.launch {
             val myNick = room.myNickname.ifBlank { accModel.nickname }
@@ -3068,10 +3164,16 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         isRosterSheetOpen.value = false
     }
 
-    fun setWhisperTargetByNickname(roomJid: String, nickname: String) {
+    fun setWhisperTargetByNickname(roomJid: String, nickname: String, accountJid: String? = null) {
         val cleanJid = roomJid.trim()
         val cleanNick = nickname.trim()
-        val occupants = allRoomOccupants.value[cleanJid] ?: emptyList()
+        val acct = resolveSelectedAccount(cleanJid, accountJid)
+        val norm = cleanJid.lowercase()
+        val composite = if (acct.isNotBlank()) "$acct|$norm" else ""
+        val occupants = (if (composite.isNotBlank()) allRoomOccupants.value[composite] else null)
+            ?: allRoomOccupants.value[cleanJid]
+            ?: allRoomOccupants.value[norm]
+            ?: emptyList()
         val occupant = occupants.find { it.nickname.equals(cleanNick, ignoreCase = true) }
             ?: RoomOccupant(nickname = cleanNick, jid = "$cleanJid/$cleanNick")
         setWhisperTarget(occupant)
@@ -3100,7 +3202,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         _whisperNotificationToken.value = WhisperNotificationToken(
             token = System.nanoTime(),
             roomJid = cleanJid,
-            senderNickname = cleanNick
+            senderNickname = cleanNick,
+            accountJid = acct
         )
     }
 
@@ -3220,17 +3323,37 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun blockContact(jid: String, accountJid: String? = null) {
+    fun blockContact(
+        jid: String,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(jid, accountJid)
         viewModelScope.launch {
-            repository.blockContact(jid, acct.ifBlank { null })
+            val result = repository.blockContact(jid, acct.ifBlank { null })
+            if (result.isFailure && onResult == null) {
+                val strings = com.ndregil.inchat.ui.i18n.getAppStrings(themePreferences.value.appLanguage)
+                val msg = result.exceptionOrNull()?.localizedMessage ?: result.exceptionOrNull()?.message ?: ""
+                autoJoinToastStatus.value = if (msg.isNotBlank()) "${strings.contactBlockFailedPrefix} $msg" else strings.contactBlockFailedPrefix
+            }
+            onResult?.invoke(result)
         }
     }
 
-    fun unblockContact(jid: String, accountJid: String? = null) {
+    fun unblockContact(
+        jid: String,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(jid, accountJid)
         viewModelScope.launch {
-            repository.unblockContact(jid, acct.ifBlank { null })
+            val result = repository.unblockContact(jid, acct.ifBlank { null })
+            if (result.isFailure && onResult == null) {
+                val strings = com.ndregil.inchat.ui.i18n.getAppStrings(themePreferences.value.appLanguage)
+                val msg = result.exceptionOrNull()?.localizedMessage ?: result.exceptionOrNull()?.message ?: ""
+                autoJoinToastStatus.value = if (msg.isNotBlank()) "${strings.contactUnblockFailedPrefix} $msg" else strings.contactUnblockFailedPrefix
+            }
+            onResult?.invoke(result)
         }
     }
 
@@ -3239,17 +3362,39 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         return repository.isContactBlocked(jid, acct.ifBlank { null })
     }
 
-    fun acceptSubscriptionRequest(jid: String, accountJid: String? = null) {
+    fun acceptSubscriptionRequest(
+        jid: String,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(jid, accountJid)
         viewModelScope.launch {
-            repository.acceptSubscriptionRequest(jid, acct.ifBlank { null })
+            val result = repository.acceptSubscriptionRequest(jid, acct.ifBlank { null })
+            val strings = com.ndregil.inchat.ui.i18n.getAppStrings(themePreferences.value.appLanguage)
+            if (result.isSuccess && onResult == null) {
+                autoJoinToastStatus.value = strings.subscriptionAcceptedToast
+            } else if (result.isFailure && onResult == null) {
+                autoJoinToastStatus.value = result.exceptionOrNull()?.localizedMessage ?: "Gagal menerima permintaan pertemanan."
+            }
+            onResult?.invoke(result)
         }
     }
 
-    fun rejectSubscriptionRequest(jid: String, accountJid: String? = null) {
+    fun rejectSubscriptionRequest(
+        jid: String,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(jid, accountJid)
         viewModelScope.launch {
-            repository.rejectSubscriptionRequest(jid, acct.ifBlank { null })
+            val result = repository.rejectSubscriptionRequest(jid, acct.ifBlank { null })
+            val strings = com.ndregil.inchat.ui.i18n.getAppStrings(themePreferences.value.appLanguage)
+            if (result.isSuccess && onResult == null) {
+                autoJoinToastStatus.value = strings.subscriptionRejectedToast
+            } else if (result.isFailure && onResult == null) {
+                autoJoinToastStatus.value = result.exceptionOrNull()?.localizedMessage ?: "Gagal menolak permintaan pertemanan."
+            }
+            onResult?.invoke(result)
         }
     }
 
@@ -3287,10 +3432,19 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Room Configuration & Chat History Persistence operations
      */
-    fun updateRoomAutoJoin(roomJid: String, isAutoJoin: Boolean, accountJid: String? = null) {
+    fun updateRoomAutoJoin(
+        roomJid: String,
+        isAutoJoin: Boolean,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         viewModelScope.launch {
-            repository.updateRoomAutoJoin(roomJid, isAutoJoin, acct.ifBlank { null })
+            val res = repository.updateRoomAutoJoin(roomJid, isAutoJoin, acct.ifBlank { null })
+            if (res.isFailure && onResult == null) {
+                roomConfigStatus.value = res.exceptionOrNull()?.localizedMessage ?: res.exceptionOrNull()?.message
+            }
+            onResult?.invoke(res)
         }
     }
 
@@ -3305,19 +3459,29 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         roomJid: String,
         nickname: String,
         accountJid: String? = null,
-        onResult: ((Result<String>) -> Unit)? = null
+        onResult: ((Result<String>) -> Unit)? = null,
+        onResultWithStatus: ((Result<XmppRepository.RoomNicknameResult>) -> Unit)? = null
     ) {
         val acct = resolveSelectedAccount(roomJid, accountJid)
         viewModelScope.launch {
-            val result = repository.updateRoomNickname(roomJid, nickname, acct.ifBlank { null })
+            val result = repository.updateRoomNicknameWithStatus(roomJid, nickname, acct.ifBlank { null })
             if (result.isFailure) {
                 val msg = result.exceptionOrNull()?.localizedMessage ?: result.exceptionOrNull()?.message
                 Log.e("XmppViewModel", "Gagal mengganti nickname di room $roomJid: $msg")
-                if (onResult == null) {
+                if (onResult == null && onResultWithStatus == null) {
                     roomConfigStatus.value = msg?.takeIf { it.isNotBlank() } ?: "Gagal mengganti nickname"
                 }
+            } else if (onResult == null && onResultWithStatus == null) {
+                val strings = com.ndregil.inchat.ui.i18n.getAppStrings(themePreferences.value.appLanguage)
+                val appliedLive = result.getOrNull()?.appliedLive == true
+                roomConfigStatus.value = if (appliedLive) {
+                    strings.nicknameUpdatedSuccess
+                } else {
+                    strings.nicknameSavedOfflineNotice
+                }
             }
-            onResult?.invoke(result)
+            onResult?.invoke(result.map { it.nickname })
+            onResultWithStatus?.invoke(result)
         }
     }
 
@@ -3356,6 +3520,26 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 Log.e("XmppViewModel", "Gagal memperbarui nickname bookmark $roomJid: $msg")
                 if (onResult == null) {
                     roomConfigStatus.value = msg?.takeIf { it.isNotBlank() } ?: "Gagal mengganti nickname"
+                }
+            }
+            onResult?.invoke(result)
+        }
+    }
+
+    fun updateBookmarkPassword(
+        roomJid: String,
+        password: String?,
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
+        val acct = resolveSelectedAccount(roomJid, accountJid)
+        viewModelScope.launch {
+            val result = repository.updateBookmarkPassword(roomJid, password, acct.ifBlank { null })
+            if (result.isFailure) {
+                val msg = result.exceptionOrNull()?.localizedMessage ?: result.exceptionOrNull()?.message
+                Log.e("XmppViewModel", "Gagal memperbarui password bookmark $roomJid: $msg")
+                if (onResult == null) {
+                    roomConfigStatus.value = msg?.takeIf { it.isNotBlank() } ?: "Gagal menyimpan password bookmark"
                 }
             }
             onResult?.invoke(result)

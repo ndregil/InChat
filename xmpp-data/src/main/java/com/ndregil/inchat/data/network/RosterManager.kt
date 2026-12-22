@@ -60,6 +60,11 @@ class RosterManager(
     private val _autoApproveSubscription = MutableStateFlow(true)
     val autoApproveSubscription: StateFlow<Boolean> = _autoApproveSubscription.asStateFlow()
 
+    private val _pendingSubscriptionRequests = MutableStateFlow<Set<String>>(emptySet())
+    val pendingSubscriptionRequests: StateFlow<Set<String>> = _pendingSubscriptionRequests.asStateFlow()
+
+    private val rosterRefreshLock = Any()
+
     fun setInitialContacts(persistedContacts: List<RosterContact>) {
         if (persistedContacts.isNotEmpty()) {
             val offlineContacts = persistedContacts.map {
@@ -221,7 +226,7 @@ class RosterManager(
                     }
                     contact.copy(
                         presence = pending.presence,
-                        statusMessage = if (pending.statusMessage.isNotBlank()) pending.statusMessage else contact.statusMessage,
+                        statusMessage = pending.statusMessage,
                         clientCaps = nextCaps,
                         nickname = pending.nickname ?: contact.nickname
                     )
@@ -395,7 +400,7 @@ class RosterManager(
                 prevPending?.clientCaps ?: contactCaps
             }
             val mergedNick = extractedNick ?: prevPending?.nickname
-            val mergedStatus = if (statusMsg.isNotBlank()) statusMsg else (prevPending?.statusMessage ?: "")
+            val mergedStatus = if (userPresence == UserPresence.OFFLINE) "" else statusMsg
 
             pendingPresences[bareKey] = PendingPresence(
                 bareJid = fromJid,
@@ -514,11 +519,14 @@ class RosterManager(
             val presence = stanza as? org.jivesoftware.smack.packet.Presence ?: return@StanzaListener
             when (presence.type) {
                 org.jivesoftware.smack.packet.Presence.Type.subscribe -> {
+                    val fromJid = presence.from?.asBareJid() ?: return@StanzaListener
+                    val fromKey = normalizeBareJidKey(fromJid.toString())
                     if (!_autoApproveSubscription.value) {
-                        Log.i(TAG, "Auto-approve subscription is disabled. Ignoring auto-accept for $presence")
+                        Log.i(TAG, "Auto-approve subscription is disabled. Queuing incoming request from $fromKey")
+                        _pendingSubscriptionRequests.update { it + fromKey }
                         return@StanzaListener
                     }
-                    val fromJid = presence.from?.asBareJid() ?: return@StanzaListener
+                    _pendingSubscriptionRequests.update { it - fromKey }
                     Log.i(TAG, "Auto-accepting subscription request from $fromJid with mutual subscription")
                     try {
                         val roster = activeRoster ?: Roster.getInstanceFor(connection)
@@ -563,7 +571,12 @@ class RosterManager(
                         refreshContactsFromRoster()
                     }
                 }
+                org.jivesoftware.smack.packet.Presence.Type.unsubscribe,
                 org.jivesoftware.smack.packet.Presence.Type.unsubscribed -> {
+                    presence.from?.asBareJid()?.toString()?.let { from ->
+                        val fromKey = normalizeBareJidKey(from)
+                        _pendingSubscriptionRequests.update { it - fromKey }
+                    }
                     Log.i(TAG, "Subscription removed by peer: ${presence.from}")
                     coroutineScope.launch {
                         refreshContactsFromRoster()
@@ -665,9 +678,9 @@ class RosterManager(
 
             if (!roster.isLoaded || forceReload) {
                 try {
-                    roster.reload()
+                    roster.reloadAndWait()
                 } catch (e: Exception) {
-                    Log.w(TAG, "Roster reload caught non-fatal exception: ${e.message}")
+                    Log.w(TAG, "Roster reloadAndWait caught non-fatal exception: ${e.message}")
                 }
             }
 
@@ -846,6 +859,7 @@ class RosterManager(
                 val bareJidStr = bareJid.toString()
                 val bareKey = normalizeBareJidKey(bareJidStr)
                 pendingPresences.remove(bareKey)
+                _pendingSubscriptionRequests.update { it - bareKey }
                 _contacts.update { list -> list.filterNot { it.jid.equals(bareJidStr, ignoreCase = true) } }
                 _presenceMap.update { map -> map.filterKeys { !it.equals(bareKey, ignoreCase = true) } }
 
@@ -881,10 +895,9 @@ class RosterManager(
                 val bareJid = JidCreate.bareFrom(cleanJid)
                 val roster = ensureRosterAttached(connection)
                 val entry = roster.getEntry(bareJid)
-                if (entry != null) {
-                    entry.name = cleanName
-                    Log.i(TAG, "Contact renamed in Smack roster: $bareJid -> $cleanName")
-                }
+                    ?: return@withContext Result.failure(IllegalStateException("Kontak tidak ditemukan di roster."))
+                entry.name = cleanName
+                Log.i(TAG, "Contact renamed in Smack roster: $bareJid -> $cleanName")
                 refreshContactsFromRoster()
                 Result.success(Unit)
             } catch (e: Exception) {
@@ -966,7 +979,9 @@ class RosterManager(
      */
     suspend fun sendSubscriptionRequest(jidString: String): Result<Unit> = withContext(Dispatchers.IO) {
         val connection = connectionManager.getRawConnection()
-            ?: return@withContext Result.failure(IllegalStateException("Connection not available"))
+        if (connection == null || !connection.isConnected || !connection.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
+        }
 
         try {
             val bareJid = JidCreate.bareFrom(jidString.trim())
@@ -988,11 +1003,15 @@ class RosterManager(
      */
     suspend fun acceptSubscriptionRequest(jidString: String): Result<Unit> = withContext(Dispatchers.IO) {
         val connection = connectionManager.getRawConnection()
-            ?: return@withContext Result.failure(IllegalStateException("Connection not available"))
+        if (connection == null || !connection.isConnected || !connection.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
+        }
 
         try {
             val bareJid = JidCreate.bareFrom(jidString.trim())
-            
+            val bareKey = normalizeBareJidKey(bareJid.toString())
+            val roster = ensureRosterAttached(connection)
+
             // 1. Send subscribed response
             val response = PresenceBuilder.buildPresence()
                 .ofType(Presence.Type.subscribed)
@@ -1000,17 +1019,25 @@ class RosterManager(
                 .build()
             connection.sendStanza(response)
 
-            // 2. Send subscribe back for mutual presence
-            val subscribeBack = PresenceBuilder.buildPresence()
-                .ofType(Presence.Type.subscribe)
-                .to(bareJid)
-                .build()
-            connection.sendStanza(subscribeBack)
-
-            val roster = activeRoster ?: Roster.getInstanceFor(connection)
+            // 2. Ensure roster item exists
             if (!roster.contains(bareJid)) {
                 roster.createItem(bareJid, bareJid.localpartOrNull?.asUnescapedString() ?: bareJid.toString(), null)
             }
+
+            // 3. Send subscribe back only if not already 'to' or 'both'
+            val existingEntry = roster.getEntry(bareJid)
+            val alreadySubscribedToPeer = existingEntry != null &&
+                (existingEntry.type == org.jivesoftware.smack.roster.packet.RosterPacket.ItemType.to ||
+                    existingEntry.type == org.jivesoftware.smack.roster.packet.RosterPacket.ItemType.both)
+            if (!alreadySubscribedToPeer) {
+                val subscribeBack = PresenceBuilder.buildPresence()
+                    .ofType(Presence.Type.subscribe)
+                    .to(bareJid)
+                    .build()
+                connection.sendStanza(subscribeBack)
+            }
+
+            _pendingSubscriptionRequests.update { it - bareKey }
             refreshContactsFromRoster()
             Log.i(TAG, "Accepted subscription request from $bareJid")
             Result.success(Unit)
@@ -1025,15 +1052,19 @@ class RosterManager(
      */
     suspend fun rejectSubscriptionRequest(jidString: String): Result<Unit> = withContext(Dispatchers.IO) {
         val connection = connectionManager.getRawConnection()
-            ?: return@withContext Result.failure(IllegalStateException("Connection not available"))
+        if (connection == null || !connection.isConnected || !connection.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
+        }
 
         try {
             val bareJid = JidCreate.bareFrom(jidString.trim())
+            val bareKey = normalizeBareJidKey(bareJid.toString())
             val response = PresenceBuilder.buildPresence()
                 .ofType(Presence.Type.unsubscribed)
                 .to(bareJid)
                 .build()
             connection.sendStanza(response)
+            _pendingSubscriptionRequests.update { it - bareKey }
             refreshContactsFromRoster()
             Log.i(TAG, "Rejected subscription request from $bareJid")
             Result.success(Unit)
@@ -1048,8 +1079,8 @@ class RosterManager(
      * Internal helper to convert Smack Roster entries to [RosterContact] list
      * and update [_contacts] and [_presenceMap].
      */
-    private fun refreshContactsFromRoster(): List<RosterContact> {
-        val roster = activeRoster ?: return _contacts.value
+    private fun refreshContactsFromRoster(): List<RosterContact> = synchronized(rosterRefreshLock) {
+        val roster = activeRoster ?: return@synchronized _contacts.value
 
         val entries: Set<RosterEntry> = try {
             roster.entries
@@ -1059,11 +1090,11 @@ class RosterManager(
         }
 
         if (!roster.isLoaded && entries.isEmpty()) {
-            return _contacts.value
+            return@synchronized _contacts.value
         }
 
         if (entries.isEmpty() && !connectionManager.isAuthenticated()) {
-            return _contacts.value
+            return@synchronized _contacts.value
         }
 
         val existingMap = _contacts.value.associateBy { it.jid.lowercase() }
@@ -1074,7 +1105,7 @@ class RosterManager(
             val existing = existingMap[jidString.lowercase()]
             val presence = roster.getPresence(bareJid)
             val userPresence = presence.toUserPresence()
-            val statusMsg = presence.status ?: existing?.statusMessage ?: ""
+            val statusMsg = if (userPresence == UserPresence.OFFLINE) "" else (presence.status ?: "")
             val groupNames = entry.groups.map { it.name }
 
             // XEP-0115 Entity Capabilities
@@ -1186,7 +1217,7 @@ class RosterManager(
                 isPendingApproval = entry.isSubscriptionPending ||
                     entry.type == org.jivesoftware.smack.roster.packet.RosterPacket.ItemType.none ||
                     entry.type == org.jivesoftware.smack.roster.packet.RosterPacket.ItemType.from,
-                avatar = avatarManager.getAvatar(jidString),
+                avatar = existing?.avatar ?: avatarManager.getCachedAvatarOnly(jidString) ?: avatarManager.getAvatar(jidString),
                 clientCaps = contactCaps,
                 pepActivity = existing?.pepActivity,
                 pepMood = existing?.pepMood,
@@ -1198,7 +1229,7 @@ class RosterManager(
 
         _contacts.update { mappedContacts }
         _presenceMap.update { mappedContacts.associate { normalizeBareJidKey(it.jid) to it.presence } }
-        return mappedContacts
+        return@synchronized mappedContacts
     }
 
     /**
@@ -1307,6 +1338,7 @@ class RosterManager(
             _isLoaded.value = false
             _contacts.update { emptyList() }
             _presenceMap.update { emptyMap() }
+            _pendingSubscriptionRequests.update { emptySet() }
             pendingPresences.clear()
         }
     }

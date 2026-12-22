@@ -90,6 +90,9 @@ object FcmPushManager {
     private const val KEY_FEED_NOTIF_ENABLED = "feed_notif_enabled"
     private const val KEY_FEED_COMMENTS_ENABLED = "feed_comments_enabled"
     private const val KEY_FEED_LIKES_ENABLED = "feed_likes_enabled"
+    private const val KEY_PRIVATE_SOUND = "private_notification_sound"
+    private const val KEY_MUC_SOUND = "muc_notification_sound"
+    private const val KEY_VIBRATION_ENABLED = "notification_vibration_enabled"
     private const val KEY_USER_CLOSED_APP = "user_closed_app"
     private const val KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested"
     private const val KEY_BATTERY_OPT_PROMPT_SHOWN = "battery_opt_prompt_shown"
@@ -174,6 +177,15 @@ object FcmPushManager {
     private val _isFeedLikesNotifEnabled = MutableStateFlow(true)
     val isFeedLikesNotifEnabled: StateFlow<Boolean> = _isFeedLikesNotifEnabled.asStateFlow()
 
+    private val _privateSound = MutableStateFlow("Default")
+    val privateSound: StateFlow<String> = _privateSound.asStateFlow()
+
+    private val _mucSound = MutableStateFlow("Default")
+    val mucSound: StateFlow<String> = _mucSound.asStateFlow()
+
+    private val _isVibrationEnabled = MutableStateFlow(true)
+    val isVibrationEnabled: StateFlow<Boolean> = _isVibrationEnabled.asStateFlow()
+
     private val _pushServiceJid = MutableStateFlow(DEFAULT_PUSH_SERVICE_JID)
     val pushServiceJid: StateFlow<String> = _pushServiceJid.asStateFlow()
 
@@ -239,6 +251,9 @@ object FcmPushManager {
         _isFeedNotifEnabled.value = prefs.getBoolean(KEY_FEED_NOTIF_ENABLED, true)
         _isFeedCommentsNotifEnabled.value = prefs.getBoolean(KEY_FEED_COMMENTS_ENABLED, true)
         _isFeedLikesNotifEnabled.value = prefs.getBoolean(KEY_FEED_LIKES_ENABLED, true)
+        _privateSound.value = prefs.getString(KEY_PRIVATE_SOUND, "Default")?.takeIf { it.isNotBlank() } ?: "Default"
+        _mucSound.value = prefs.getString(KEY_MUC_SOUND, "Default")?.takeIf { it.isNotBlank() } ?: "Default"
+        _isVibrationEnabled.value = prefs.getBoolean(KEY_VIBRATION_ENABLED, true)
 
         val savedServiceJid = prefs.getString(KEY_PUSH_SERVICE_JID, null)
         if (!savedServiceJid.isNullOrBlank()) {
@@ -297,6 +312,35 @@ object FcmPushManager {
         _isFeedLikesNotifEnabled.value = enabled
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_FEED_LIKES_ENABLED, enabled).apply()
+    }
+
+    fun setPrivateSound(context: Context, sound: String) {
+        val appContext = context.applicationContext
+        val sanitized = sound.trim().ifBlank { "Default" }
+        _privateSound.value = sanitized
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_PRIVATE_SOUND, sanitized).apply()
+    }
+
+    fun setMucSound(context: Context, sound: String) {
+        val appContext = context.applicationContext
+        val sanitized = sound.trim().ifBlank { "Default" }
+        _mucSound.value = sanitized
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_MUC_SOUND, sanitized).apply()
+    }
+
+    fun setVibrationEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        _isVibrationEnabled.value = enabled
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_VIBRATION_ENABLED, enabled).apply()
+    }
+
+    fun canPostNotifications(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val notificationManager = NotificationManagerCompat.from(appContext)
+        return canPostNotifications(appContext, notificationManager)
     }
 
     fun setPushServiceJid(context: Context, serviceJid: String) {
@@ -543,9 +587,13 @@ object FcmPushManager {
     /**
      * Shows an Android system notification for an incoming message (live XMPP or FCM).
      */
-    fun showSystemNotification(context: Context, payload: PushMessagePayload) {
+    fun showSystemNotification(
+        context: Context,
+        payload: PushMessagePayload,
+        bypassDedup: Boolean = false
+    ): Boolean {
         ensureInitialized(context)
-        if (!_isPushEnabled.value) return
+        if (!_isPushEnabled.value) return false
 
         // If the user is currently viewing this room for this account in foreground, suppress notification
         val cleanPayloadAcct = normalizeAccountKey(payload.accountJid)
@@ -553,8 +601,8 @@ object FcmPushManager {
         val matchesActiveAccount = activeAccountJid.isNullOrBlank() ||
             cleanPayloadAcct.isBlank() ||
             activeAccountJid.equals(cleanPayloadAcct, ignoreCase = true)
-        if (isAppInForeground && matchesActiveRoom && matchesActiveAccount) {
-            return
+        if (!bypassDedup && isAppInForeground && matchesActiveRoom && matchesActiveAccount) {
+            return false
         }
 
         val appContext = context.applicationContext
@@ -574,17 +622,19 @@ object FcmPushManager {
         val roundedBucket = payload.timestamp / 5_000L
         val fallbackHash = sha256Hex("${payload.senderNickname.trim().lowercase(Locale.ROOT)}|${payload.body.trim()}|$roundedBucket")
         val fallbackDedupKey = "$normalizedKey|hash|$fallbackHash"
-        val primaryDedupKey = idDedupKey ?: fallbackDedupKey
+        val primaryDedupKey = if (bypassDedup) "$normalizedKey|test|${payload.messageId}" else (idDedupKey ?: fallbackDedupKey)
 
         val snapshot = synchronized(historyLock) {
-            val isDuplicateByKey = if (idDedupKey != null) {
-                recentNotificationKeys.containsKey(idDedupKey) ||
-                    (recentNotificationKeys.containsKey(fallbackDedupKey) && recentNotificationKeys[fallbackDedupKey] == null)
-            } else {
-                recentNotificationKeys.containsKey(fallbackDedupKey)
-            }
-            if (isDuplicateByKey) {
-                return
+            if (!bypassDedup) {
+                val isDuplicateByKey = if (idDedupKey != null) {
+                    recentNotificationKeys.containsKey(idDedupKey) ||
+                        (recentNotificationKeys.containsKey(fallbackDedupKey) && recentNotificationKeys[fallbackDedupKey] == null)
+                } else {
+                    recentNotificationKeys.containsKey(fallbackDedupKey)
+                }
+                if (isDuplicateByKey) {
+                    return false
+                }
             }
 
             val state = roomHistories.getOrPut(normalizedKey) {
@@ -602,19 +652,20 @@ object FcmPushManager {
                 state.accountJid = cleanPayloadAcct
             }
 
-            val alreadyInRoomHistory = state.messages.any { item ->
-                item.messageId == payload.messageId ||
-                    item.dedupKey == primaryDedupKey ||
-                    (idDedupKey != null && item.dedupKey == fallbackDedupKey)
+            if (!bypassDedup) {
+                val alreadyInRoomHistory = state.messages.any { item ->
+                    item.messageId == payload.messageId ||
+                        item.dedupKey == primaryDedupKey ||
+                        (idDedupKey != null && item.dedupKey == fallbackDedupKey)
+                }
+                if (alreadyInRoomHistory) {
+                    return false
+                }
+                if (idDedupKey != null) {
+                    recentNotificationKeys[idDedupKey] = explicitServerOrStanzaId
+                }
+                recentNotificationKeys.putIfAbsent(fallbackDedupKey, explicitServerOrStanzaId)
             }
-            if (alreadyInRoomHistory) {
-                return
-            }
-
-            if (idDedupKey != null) {
-                recentNotificationKeys[idDedupKey] = explicitServerOrStanzaId
-            }
-            recentNotificationKeys.putIfAbsent(fallbackDedupKey, explicitServerOrStanzaId)
 
             state.channelId = channelId
             if (!payload.roomTitle.isNullOrBlank()) {
@@ -641,7 +692,7 @@ object FcmPushManager {
         }
 
         _lastReceivedPayload.value = payload
-        postConversationAndSummary(appContext, notificationId, snapshot, onlyAlertOnce = false)
+        return postConversationAndSummary(appContext, notificationId, snapshot, onlyAlertOnce = false)
     }
 
     /**
@@ -668,14 +719,15 @@ object FcmPushManager {
         postId: String? = null,
         commentId: String? = null,
         openComments: Boolean = false,
-        feedType: FeedNotificationType = FeedNotificationType.COMMENT
-    ) {
+        feedType: FeedNotificationType = FeedNotificationType.COMMENT,
+        bypassDedup: Boolean = false
+    ): Boolean {
         ensureInitialized(context)
-        if (!shouldNotifyFeed(feedType)) return
+        if (!shouldNotifyFeed(feedType)) return false
 
         val appContext = context.applicationContext
         val notificationManager = NotificationManagerCompat.from(appContext)
-        if (!canPostNotifications(appContext, notificationManager)) return
+        if (!canPostNotifications(appContext, notificationManager)) return false
 
         val cleanSenderJid = senderJid.trim().substringBefore("/").lowercase(Locale.ROOT)
         val cleanTitle = senderName.trim().ifBlank {
@@ -687,14 +739,16 @@ object FcmPushManager {
         val idDedupKey = messageId.trim().takeIf { it.isNotBlank() }?.let { "$normalizedFeedKey|id|$it" }
         val fallbackDedupKey = "$normalizedFeedKey|hash|${sha256Hex("$cleanSenderJid|$cleanBody|$roundedBucket")}"
 
-        synchronized(historyLock) {
-            val isDuplicate = (idDedupKey != null && recentNotificationKeys.containsKey(idDedupKey)) ||
-                recentNotificationKeys.containsKey(fallbackDedupKey)
-            if (isDuplicate) return
-            if (idDedupKey != null) {
-                recentNotificationKeys[idDedupKey] = messageId
+        if (!bypassDedup) {
+            synchronized(historyLock) {
+                val isDuplicate = (idDedupKey != null && recentNotificationKeys.containsKey(idDedupKey)) ||
+                    recentNotificationKeys.containsKey(fallbackDedupKey)
+                if (isDuplicate) return false
+                if (idDedupKey != null) {
+                    recentNotificationKeys[idDedupKey] = messageId
+                }
+                recentNotificationKeys.putIfAbsent(fallbackDedupKey, messageId)
             }
-            recentNotificationKeys.putIfAbsent(fallbackDedupKey, messageId)
         }
 
         val notificationId = getNotificationId("feed_notif:${cleanSenderJid}:${postId.orEmpty()}")
@@ -749,12 +803,20 @@ object FcmPushManager {
             .setAutoCancel(true)
             .setGroup("com.ndregil.inchat.FEED_GROUP")
             .setContentIntent(contentPendingIntent)
+            .apply {
+                if (!_isVibrationEnabled.value) {
+                    setVibrate(longArrayOf(0L))
+                }
+            }
             .build()
 
-        try {
+        return try {
             notificationManager.notify(notificationId, notification)
+            true
         } catch (_: SecurityException) {
+            false
         } catch (_: Exception) {
+            false
         }
     }
 
@@ -951,10 +1013,10 @@ object FcmPushManager {
         snapshot: RoomNotificationSnapshot,
         onlyAlertOnce: Boolean,
         subTextOverride: String? = null
-    ) {
+    ): Boolean {
         val notificationManager = NotificationManagerCompat.from(appContext)
         if (!canPostNotifications(appContext, notificationManager)) {
-            return
+            return false
         }
 
         val notification = buildConversationNotification(
@@ -969,13 +1031,16 @@ object FcmPushManager {
             roomHistories.values.map { it.toSnapshot() }
         }
 
-        try {
+        return try {
             notificationManager.notify(notificationId, notification)
             updateOrCancelSummary(appContext, notificationManager, activeSnapshots)
+            true
         } catch (e: SecurityException) {
             // Missing POST_NOTIFICATIONS permission
+            false
         } catch (e: Exception) {
             // Handled safely
+            false
         }
     }
 
@@ -1132,6 +1197,9 @@ object FcmPushManager {
 
         val effectiveSubText = subTextOverride?.takeIf { it.isNotBlank() }
             ?: snapshot.accountJid.takeIf { it.isNotBlank() && hasMultipleAccounts }
+        val selectedSound = if (snapshot.isDirect || snapshot.isWhisper) _privateSound.value else _mucSound.value
+        val isSilentSound = selectedSound.equals("Silent", ignoreCase = true)
+        val vibEnabled = _isVibrationEnabled.value
         return NotificationCompat.Builder(appContext, snapshot.channelId)
             .setSmallIcon(smallIconId)
             .apply {
@@ -1140,6 +1208,11 @@ object FcmPushManager {
                 }
                 if (!effectiveSubText.isNullOrBlank()) {
                     setSubText(effectiveSubText)
+                }
+                if (isSilentSound) {
+                    setSilent(true)
+                } else if (!vibEnabled) {
+                    setVibrate(longArrayOf(0L))
                 }
             }
             .setColor(NOTIFICATION_COLOR)

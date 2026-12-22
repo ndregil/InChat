@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +76,7 @@ import coil.compose.AsyncImage
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.ndregil.inchat.data.network.GoogleAdminAuthHelper
 import com.ndregil.inchat.ui.model.GoogleAdminState
 import com.ndregil.inchat.ui.model.JelajahAdminEntry
@@ -211,15 +214,25 @@ fun SettingsScreen(
     onSetStatus: (String) -> Unit = {},
     onEditProfile: (String) -> Unit = {},
     getAccountAvatar: (String) -> ByteArray? = { null },
+    avatarRevision: Int = 0,
     blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
-    onUnblockContactWithAccount: ((String, String) -> Unit)? = null
+    onUnblockContactWithAccount: ((String, String) -> Unit)? = null,
+    onUnblockContactWithResult: ((String, String?, (Result<Unit>) -> Unit) -> Unit)? = null
 ) {
-    var selectedCategory by remember { mutableStateOf<SubSettingCategory?>(null) }
+    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCategory = remember(selectedCategoryName) {
+        selectedCategoryName?.let { name ->
+            runCatching { SubSettingCategory.valueOf(name) }.getOrNull()
+        }
+    }
+    val setSelectedCategory: (SubSettingCategory?) -> Unit = { cat ->
+        selectedCategoryName = cat?.name
+    }
 
     // Intercept back button when inside a sub-setting category
     if (selectedCategory != null) {
         BackHandler {
-            selectedCategory = null
+            setSelectedCategory(null)
         }
     }
 
@@ -233,7 +246,7 @@ fun SettingsScreen(
                 currentAccount = currentAccount,
                 connectionStatus = connectionStatus,
                 myAvatar = myAvatar,
-                onSelectCategory = { selectedCategory = it },
+                onSelectCategory = { setSelectedCategory(it) },
                 onUpdateAvatar = onUpdateAvatar,
                 onSwitchToAccountTab = onSwitchToAccountTab,
                 onSignOut = onSignOut,
@@ -275,7 +288,7 @@ fun SettingsScreen(
                 onOpenUpdateDialog = onOpenUpdateDialog,
                 buildUnknownAppsSettingsIntent = buildUnknownAppsSettingsIntent,
                 onUnknownAppsSettingsReturned = onUnknownAppsSettingsReturned,
-                onBack = { selectedCategory = null },
+                onBack = { setSelectedCategory(null) },
                 modifier = modifier,
                 autoTrustOmemo = autoTrustOmemo,
                 ownOmemoFingerprint = ownOmemoFingerprint,
@@ -307,8 +320,10 @@ fun SettingsScreen(
                 onSetStatus = onSetStatus,
                 onEditProfile = onEditProfile,
                 getAccountAvatar = getAccountAvatar,
+                avatarRevision = avatarRevision,
                 blockedJidsByAccount = blockedJidsByAccount,
-                onUnblockContactWithAccount = onUnblockContactWithAccount
+                onUnblockContactWithAccount = onUnblockContactWithAccount,
+                onUnblockContactWithResult = onUnblockContactWithResult
             )
         }
     }
@@ -336,11 +351,11 @@ fun MainSubSettingsMenu(
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    var showSignOutDialog by remember { mutableStateOf(false) }
-    var showExitDialog by remember { mutableStateOf(false) }
+    var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
+    var showExitDialog by rememberSaveable { mutableStateOf(false) }
 
     val avatarPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         uri?.let { onUpdateAvatar(it) }
     }
@@ -356,7 +371,7 @@ fun MainSubSettingsMenu(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = if (onOpenDrawer != null) 48.dp else 34.dp)
+                        .heightIn(min = 48.dp)
                         .padding(horizontal = if (onOpenDrawer != null) 4.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -397,7 +412,9 @@ fun MainSubSettingsMenu(
                     connectionStatus = focusedStatus,
                     myAvatar = myAvatar,
                     onManageAccountClick = { onSelectCategory(SubSettingCategory.ACCOUNT) },
-                    onUpdateAvatarClick = { avatarPicker.launch("image/*") }
+                    onUpdateAvatarClick = {
+                        avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
                 )
             }
 
@@ -558,8 +575,6 @@ fun MainSubSettingsMenu(
             onConfirm = {
                 showExitDialog = false
                 onExitApp()
-                activity?.finishAffinity()
-                kotlin.system.exitProcess(0)
             },
             onDismiss = { showExitDialog = false }
         )
@@ -583,7 +598,8 @@ fun SubSettingTileCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 1.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -694,9 +710,28 @@ fun SubSettingDetailScreen(
     onSetStatus: (String) -> Unit = {},
     onEditProfile: (String) -> Unit = {},
     getAccountAvatar: (String) -> ByteArray? = { null },
+    avatarRevision: Int = 0,
     blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
-    onUnblockContactWithAccount: ((String, String) -> Unit)? = null
+    onUnblockContactWithAccount: ((String, String) -> Unit)? = null,
+    onUnblockContactWithResult: ((String, String?, (Result<Unit>) -> Unit) -> Unit)? = null
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var fontHasUnsavedChanges by remember { mutableStateOf(false) }
+    var showUnsavedFontDialog by rememberSaveable { mutableStateOf(false) }
+    val handleBack: () -> Unit = {
+        if (category == SubSettingCategory.FONT && fontHasUnsavedChanges) {
+            showUnsavedFontDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    if (category == SubSettingCategory.FONT && fontHasUnsavedChanges) {
+        BackHandler {
+            showUnsavedFontDialog = true
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -705,25 +740,24 @@ fun SubSettingDetailScreen(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.fillMaxWidth().statusBarsPadding()
             ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.size(32.dp)
+                        onClick = handleBack,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = strings.backToSettings,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(2.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = category.localizedTitle(),
                         style = MaterialTheme.typography.titleMedium,
@@ -766,7 +800,8 @@ fun SubSettingDetailScreen(
                     onCreateStory = onCreateStory,
                     onSetStatus = onSetStatus,
                     onEditProfile = onEditProfile,
-                    getAccountAvatar = getAccountAvatar
+                    getAccountAvatar = getAccountAvatar,
+                    avatarRevision = avatarRevision
                 )
                 SubSettingCategory.INCHAT_ACCOUNT -> InChatAccountSubSettings(
                     currentAccount = currentAccount,
@@ -797,7 +832,8 @@ fun SubSettingDetailScreen(
                 )
                 SubSettingCategory.FONT -> FontSettings(
                     themePreferences = themePreferences,
-                    onUpdateThemePreferences = onUpdateThemePreferences
+                    onUpdateThemePreferences = onUpdateThemePreferences,
+                    onUnsavedChangesChanged = { fontHasUnsavedChanges = it }
                 )
                 SubSettingCategory.CONNECTION -> ConnectionSubSettings(
                     currentAccount = currentAccount,
@@ -820,7 +856,8 @@ fun SubSettingDetailScreen(
                     rosterContacts = rosterContacts,
                     onUnblockContact = onUnblockContact,
                     blockedJidsByAccount = blockedJidsByAccount,
-                    onUnblockContactWithAccount = onUnblockContactWithAccount
+                    onUnblockContactWithAccount = onUnblockContactWithAccount,
+                    onUnblockContactWithResult = onUnblockContactWithResult
                 )
                 SubSettingCategory.UPDATE -> UpdateSubSettings(
                     updateUiState = updateUiState,
@@ -841,6 +878,30 @@ fun SubSettingDetailScreen(
                 )
             }
         }
+    }
+
+    if (showUnsavedFontDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedFontDialog = false },
+            title = { Text(strings.unsavedChangesTitle, fontWeight = FontWeight.Bold) },
+            text = { Text(strings.unsavedChangesMessage) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnsavedFontDialog = false
+                        fontHasUnsavedChanges = false
+                        onBack()
+                    }
+                ) {
+                    Text(strings.discardChangesBtn, color = DndRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnsavedFontDialog = false }) {
+                    Text(strings.keepEditingBtn)
+                }
+            }
+        )
     }
 }
 
@@ -1152,7 +1213,8 @@ fun AccountSubSettings(
     onCreateStory: (String) -> Unit = {},
     onSetStatus: (String) -> Unit = {},
     onEditProfile: (String) -> Unit = {},
-    getAccountAvatar: (String) -> ByteArray? = { null }
+    getAccountAvatar: (String) -> ByteArray? = { null },
+    avatarRevision: Int = 0
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
@@ -1167,25 +1229,45 @@ fun AccountSubSettings(
             st == ConnectionStatus.CONNECTED
         }
     }
-    var accountToRemove by remember { mutableStateOf<XmppAccount?>(null) }
+    var accountToRemoveJid by rememberSaveable { mutableStateOf<String?>(null) }
+    val accountToRemove = remember(accountToRemoveJid, savedAccounts) {
+        accountToRemoveJid?.let { target ->
+            savedAccounts.find { it.jid.equals(target, ignoreCase = true) }
+        }
+    }
     val accountMenuScope = rememberCoroutineScope()
-    var backupPassphrase by remember { mutableStateOf("") }
-    var backupValidationError by remember { mutableStateOf<String?>(null) }
+    var backupPassphrase by rememberSaveable { mutableStateOf("") }
+    var showBackupPassphrase by rememberSaveable { mutableStateOf(false) }
+    var backupValidationError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        uri?.let { onExportBackup(it, backupPassphrase) }
+        uri?.let {
+            if (backupPassphrase.isBlank()) {
+                backupValidationError = strings.backupPassphraseEmptyExportError
+            } else {
+                backupValidationError = null
+                onExportBackup(it, backupPassphrase)
+            }
+        }
     }
 
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
-        uri?.let { onImportBackup(it, backupPassphrase) }
+        uri?.let {
+            if (backupPassphrase.isBlank()) {
+                backupValidationError = strings.backupPassphraseEmptyImportError
+            } else {
+                backupValidationError = null
+                onImportBackup(it, backupPassphrase)
+            }
+        }
     }
 
     val avatarPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         uri?.let { onUpdateAvatar(it) }
     }
@@ -1201,7 +1283,9 @@ fun AccountSubSettings(
                 connectionStatus = focusedStatus,
                 myAvatar = myAvatar,
                 onManageAccountClick = onSwitchToAccountTab,
-                onUpdateAvatarClick = { avatarPicker.launch("image/*") }
+                onUpdateAvatarClick = {
+                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
             )
         }
 
@@ -1263,7 +1347,7 @@ fun AccountSubSettings(
                         val accStatus = accountConnectionStatuses[accKey]
                             ?: if (isFocused) focusedStatus else ConnectionStatus.DISCONNECTED
                         val accError = accountConnectionErrors[accKey]
-                        val accAvatarBytes = remember(acc.jid, myAvatar) {
+                        val accAvatarBytes = remember(acc.jid, myAvatar, avatarRevision, isFocused) {
                             getAccountAvatar(acc.jid) ?: if (isFocused) myAvatar else null
                         }
                         val accBmp = remember(accAvatarBytes) {
@@ -1487,7 +1571,7 @@ fun AccountSubSettings(
                                                     )
                                                 },
                                                 onClick = {
-                                                    runAfterAccountMenuDismiss { accountToRemove = acc }
+                                                    runAfterAccountMenuDismiss { accountToRemoveJid = acc.jid }
                                                 },
                                                 modifier = Modifier.testTag("settings_remove_account_${acc.jid}")
                                             )
@@ -1502,7 +1586,7 @@ fun AccountSubSettings(
                         onClick = onAddAccount,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1543,7 +1627,19 @@ fun AccountSubSettings(
                         },
                         label = { Text(strings.aesKeyLabel, fontSize = 12.sp) },
                         leadingIcon = { Icon(Icons.Default.Key, null, modifier = Modifier.size(18.dp)) },
-                        visualTransformation = PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showBackupPassphrase = !showBackupPassphrase },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showBackupPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showBackupPassphrase) strings.hidePasswordDesc else strings.showPasswordDesc,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        visualTransformation = if (showBackupPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp)
@@ -1579,7 +1675,7 @@ fun AccountSubSettings(
                                 )
                                 IconButton(
                                     onClick = onClearBackupStatus,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
                                 }
@@ -1593,14 +1689,14 @@ fun AccountSubSettings(
                         Button(
                             onClick = {
                                 if (backupPassphrase.isBlank()) {
-                                    backupValidationError = "Passphrase AES-256 tidak boleh kosong sebelum ekspor cadangan"
+                                    backupValidationError = strings.backupPassphraseEmptyExportError
                                 } else {
                                     backupValidationError = null
                                     exportBackupLauncher.launch("inchat_backup_${System.currentTimeMillis()}.enc")
                                 }
                             },
                             enabled = !isBackupLoading,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.SystemUpdateAlt, null, modifier = Modifier.size(16.dp))
@@ -1610,14 +1706,14 @@ fun AccountSubSettings(
                         OutlinedButton(
                             onClick = {
                                 if (backupPassphrase.isBlank()) {
-                                    backupValidationError = "Passphrase AES-256 tidak boleh kosong sebelum impor cadangan"
+                                    backupValidationError = strings.backupPassphraseEmptyImportError
                                 } else {
                                     backupValidationError = null
                                     importBackupLauncher.launch("*/*")
                                 }
                             },
                             enabled = !isBackupLoading,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.Sync, null, modifier = Modifier.size(16.dp))
@@ -1632,7 +1728,7 @@ fun AccountSubSettings(
 
     accountToRemove?.let { targetAcc ->
         AlertDialog(
-            onDismissRequest = { accountToRemove = null },
+            onDismissRequest = { accountToRemoveJid = null },
             icon = {
                 Icon(
                     Icons.Default.DeleteOutline,
@@ -1648,7 +1744,7 @@ fun AccountSubSettings(
                 Button(
                     onClick = {
                         val jid = targetAcc.jid
-                        accountToRemove = null
+                        accountToRemoveJid = null
                         onRemoveAccount(jid)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
@@ -1657,7 +1753,7 @@ fun AccountSubSettings(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { accountToRemove = null }) {
+                TextButton(onClick = { accountToRemoveJid = null }) {
                     Text(strings.cancel)
                 }
             }
@@ -1719,7 +1815,10 @@ fun DisplaySubSettings(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onNavigateToBookmarks() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onNavigateToBookmarks() },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1737,7 +1836,10 @@ fun DisplaySubSettings(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onNavigateToCustomTheme() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onNavigateToCustomTheme() },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2205,6 +2307,7 @@ fun UpdateSubSettings(
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var canInstallUnknownApps by remember {
         mutableStateOf(
@@ -2214,6 +2317,22 @@ fun UpdateSubSettings(
                 true
             }
         )
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canInstallUnknownApps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.packageManager.canRequestPackageInstalls()
+                } else {
+                    true
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val unknownAppsLauncher = rememberLauncherForActivityResult(
@@ -2564,12 +2683,16 @@ fun UpdateSubSettings(
                                     try {
                                         unknownAppsLauncher.launch(buildUnknownAppsSettingsIntent())
                                     } catch (_: Exception) {
-                                        context.startActivity(buildUnknownAppsSettingsIntent().apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        })
+                                        try {
+                                            context.startActivity(buildUnknownAppsSettingsIntent().apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            })
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, strings.openSettingsFailedToast, Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 },
-                                modifier = Modifier.testTag("btn_settings_unknown_apps")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("btn_settings_unknown_apps")
                             ) {
                                 Text(strings.openInstallSettingsBtn)
                             }
@@ -2638,12 +2761,16 @@ fun NotificationSubSettings() {
         hasNotificationPermission = isGranted
     }
 
-    // Notification Sound & Vibration States
-    var privateSound by remember { mutableStateOf("Default") }
-    var mucSound by remember { mutableStateOf("Default") }
-    var vibrationEnabled by remember { mutableStateOf(true) }
+    // Notification Sound & Vibration States (persisted via FcmPushManager)
+    LaunchedEffect(context) {
+        FcmPushManager.ensureInitialized(context)
+    }
+    val privateSound by FcmPushManager.privateSound.collectAsStateWithLifecycle()
+    val mucSound by FcmPushManager.mucSound.collectAsStateWithLifecycle()
+    val vibrationEnabled by FcmPushManager.isVibrationEnabled.collectAsStateWithLifecycle()
     var soundPreviewToast by remember { mutableStateOf<String?>(null) }
     var testNotifFeedback by remember { mutableStateOf<String?>(null) }
+    var testNotifIsError by remember { mutableStateOf(false) }
 
     val soundOptions = listOf("Default", "Whistle", "Pop", "Ping", "Chime", "Silent")
     val mucSoundOptions = listOf("Default", "Group Beep", "Chime", "Bubble", "Silent")
@@ -3204,16 +3331,30 @@ fun NotificationSubSettings() {
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val testPayload = PushMessagePayload(
-                                    roomJid = "general@conference.xmpp.today",
-                                    senderNickname = "Budi (MUC)",
-                                    body = strings.testNotifMucSampleBody,
-                                    isWhisper = false,
-                                    isDirect = false,
-                                    roomTitle = strings.testNotifMucSampleTitle
-                                )
-                                FcmPushManager.showSystemNotification(context, testPayload)
-                                testNotifFeedback = strings.testNotifMucToast
+                                FcmPushManager.ensureInitialized(context)
+                                when {
+                                    !isAllMessagesPushEnabled -> {
+                                        testNotifFeedback = strings.testNotifPushDisabledToast
+                                        testNotifIsError = true
+                                    }
+                                    !FcmPushManager.canPostNotifications(context) -> {
+                                        testNotifFeedback = strings.testNotifPermDeniedToast
+                                        testNotifIsError = true
+                                    }
+                                    else -> {
+                                        val testPayload = PushMessagePayload(
+                                            roomJid = "general@conference.xmpp.today",
+                                            senderNickname = "Budi (MUC)",
+                                            body = strings.testNotifMucSampleBody,
+                                            isWhisper = false,
+                                            isDirect = false,
+                                            roomTitle = strings.testNotifMucSampleTitle
+                                        )
+                                        val posted = FcmPushManager.showSystemNotification(context, testPayload, bypassDedup = true)
+                                        testNotifFeedback = if (posted) strings.testNotifMucToast else strings.testNotifFailedToast
+                                        testNotifIsError = !posted
+                                    }
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -3239,16 +3380,30 @@ fun NotificationSubSettings() {
 
                         OutlinedButton(
                             onClick = {
-                                val testPayload = PushMessagePayload(
-                                    roomJid = "alice@xmpp.today",
-                                    senderNickname = "Alice W.",
-                                    body = strings.testNotifDirectSampleBody,
-                                    isWhisper = false,
-                                    isDirect = true,
-                                    roomTitle = "Alice Wonderland"
-                                )
-                                FcmPushManager.showSystemNotification(context, testPayload)
-                                testNotifFeedback = strings.testNotifDirectToast
+                                FcmPushManager.ensureInitialized(context)
+                                when {
+                                    !isAllMessagesPushEnabled -> {
+                                        testNotifFeedback = strings.testNotifPushDisabledToast
+                                        testNotifIsError = true
+                                    }
+                                    !FcmPushManager.canPostNotifications(context) -> {
+                                        testNotifFeedback = strings.testNotifPermDeniedToast
+                                        testNotifIsError = true
+                                    }
+                                    else -> {
+                                        val testPayload = PushMessagePayload(
+                                            roomJid = "alice@xmpp.today",
+                                            senderNickname = "Alice W.",
+                                            body = strings.testNotifDirectSampleBody,
+                                            isWhisper = false,
+                                            isDirect = true,
+                                            roomTitle = "Alice Wonderland"
+                                        )
+                                        val posted = FcmPushManager.showSystemNotification(context, testPayload, bypassDedup = true)
+                                        testNotifFeedback = if (posted) strings.testNotifDirectToast else strings.testNotifFailedToast
+                                        testNotifIsError = !posted
+                                    }
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -3281,16 +3436,30 @@ fun NotificationSubSettings() {
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val testPayload = PushMessagePayload(
-                                    roomJid = "general@conference.xmpp.today",
-                                    senderNickname = "Charlie",
-                                    body = strings.testNotifWhisperSampleBody,
-                                    isWhisper = true,
-                                    isDirect = false,
-                                    roomTitle = strings.testNotifMucSampleTitle
-                                )
-                                FcmPushManager.showSystemNotification(context, testPayload)
-                                testNotifFeedback = strings.testNotifWhisperToast
+                                FcmPushManager.ensureInitialized(context)
+                                when {
+                                    !isAllMessagesPushEnabled -> {
+                                        testNotifFeedback = strings.testNotifPushDisabledToast
+                                        testNotifIsError = true
+                                    }
+                                    !FcmPushManager.canPostNotifications(context) -> {
+                                        testNotifFeedback = strings.testNotifPermDeniedToast
+                                        testNotifIsError = true
+                                    }
+                                    else -> {
+                                        val testPayload = PushMessagePayload(
+                                            roomJid = "general@conference.xmpp.today",
+                                            senderNickname = "Charlie",
+                                            body = strings.testNotifWhisperSampleBody,
+                                            isWhisper = true,
+                                            isDirect = false,
+                                            roomTitle = strings.testNotifMucSampleTitle
+                                        )
+                                        val posted = FcmPushManager.showSystemNotification(context, testPayload, bypassDedup = true)
+                                        testNotifFeedback = if (posted) strings.testNotifWhisperToast else strings.testNotifFailedToast
+                                        testNotifIsError = !posted
+                                    }
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -3317,20 +3486,34 @@ fun NotificationSubSettings() {
                         OutlinedButton(
                             onClick = {
                                 FcmPushManager.ensureInitialized(context)
-                                if (FcmPushManager.shouldNotifyFeed(FeedNotificationType.COMMENT)) {
-                                    FcmPushManager.showFeedNotification(
-                                        context = context,
-                                        eventKey = "test_feed_preview",
-                                        messageId = "test_feed_${System.currentTimeMillis()}",
-                                        senderJid = "test@inchat.app",
-                                        senderName = strings.feedMenuTitle,
-                                        bodyText = strings.testNotifFeedSampleBody,
-                                        openComments = true,
-                                        feedType = FeedNotificationType.COMMENT
-                                    )
-                                    testNotifFeedback = strings.testNotifFeedToast
-                                } else {
-                                    testNotifFeedback = strings.testNotifFeedBlockedToast
+                                when {
+                                    !isAllMessagesPushEnabled -> {
+                                        testNotifFeedback = strings.testNotifPushDisabledToast
+                                        testNotifIsError = true
+                                    }
+                                    !FcmPushManager.canPostNotifications(context) -> {
+                                        testNotifFeedback = strings.testNotifPermDeniedToast
+                                        testNotifIsError = true
+                                    }
+                                    !FcmPushManager.shouldNotifyFeed(FeedNotificationType.COMMENT) -> {
+                                        testNotifFeedback = strings.testNotifFeedBlockedToast
+                                        testNotifIsError = true
+                                    }
+                                    else -> {
+                                        val posted = FcmPushManager.showFeedNotification(
+                                            context = context,
+                                            eventKey = "test_feed_preview",
+                                            messageId = "test_feed_${System.currentTimeMillis()}",
+                                            senderJid = "test@inchat.app",
+                                            senderName = strings.feedMenuTitle,
+                                            bodyText = strings.testNotifFeedSampleBody,
+                                            openComments = true,
+                                            feedType = FeedNotificationType.COMMENT,
+                                            bypassDedup = true
+                                        )
+                                        testNotifFeedback = if (posted) strings.testNotifFeedToast else strings.testNotifFailedToast
+                                        testNotifIsError = !posted
+                                    }
                                 }
                             },
                             modifier = Modifier
@@ -3360,7 +3543,11 @@ fun NotificationSubSettings() {
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            color = if (testNotifIsError) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -3368,16 +3555,16 @@ fun NotificationSubSettings() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.CheckCircle,
+                                    imageVector = if (testNotifIsError) Icons.Default.Warning else Icons.Default.CheckCircle,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = if (testNotifIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = feedback,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = if (testNotifIsError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -3451,7 +3638,7 @@ fun NotificationSubSettings() {
                         Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = vibrationEnabled,
-                            onCheckedChange = { vibrationEnabled = it },
+                            onCheckedChange = { FcmPushManager.setVibrationEnabled(context, it) },
                             modifier = Modifier.testTag("switch_notification_vibration")
                         )
                     }
@@ -3482,7 +3669,7 @@ fun NotificationSubSettings() {
                             FilterChip(
                                 selected = isSelected,
                                 onClick = {
-                                    privateSound = sound
+                                    FcmPushManager.setPrivateSound(context, sound)
                                     soundPreviewToast = "${strings.privateSoundSetToastPrefix} $soundLabel"
                                 },
                                 label = { Text(soundLabel, fontSize = 12.sp) },
@@ -3518,7 +3705,7 @@ fun NotificationSubSettings() {
                             FilterChip(
                                 selected = isSelected,
                                 onClick = {
-                                    mucSound = sound
+                                    FcmPushManager.setMucSound(context, sound)
                                     soundPreviewToast = "${strings.mucSoundSetToastPrefix} $soundLabel"
                                 },
                                 label = { Text(soundLabel, fontSize = 12.sp) },
@@ -3821,18 +4008,28 @@ fun AntiKillMethodRow(
                 Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Text(description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 IconButton(
                     onClick = onStart,
-                    modifier = Modifier.size(36.dp).background(primaryColor, CircleShape)
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = strings.startAction, tint = onPrimaryColor, modifier = Modifier.size(20.dp))
+                    Box(
+                        modifier = Modifier.size(36.dp).background(primaryColor, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = strings.startAction, tint = onPrimaryColor, modifier = Modifier.size(20.dp))
+                    }
                 }
                 IconButton(
                     onClick = onStop,
-                    modifier = Modifier.size(36.dp).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), CircleShape)
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
-                    Icon(Icons.Default.Stop, contentDescription = strings.stopAction, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                    Box(
+                        modifier = Modifier.size(36.dp).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = strings.stopAction, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
         }
@@ -3977,7 +4174,7 @@ fun TranslationSubSettings(
     onUpdateTranslationPreferences: (com.ndregil.inchat.data.model.TranslationPreferences) -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    var showLanguagePicker by remember { mutableStateOf(false) }
+    var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
     val supportedLangs = com.ndregil.inchat.data.network.TranslationService.SUPPORTED_LANGUAGES
 
     LazyColumn(
@@ -4038,6 +4235,7 @@ fun TranslationSubSettings(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clickable { showLanguagePicker = true },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -4147,7 +4345,7 @@ fun TranslationSubSettings(
     }
 
     if (showLanguagePicker) {
-        var langQuery by remember { mutableStateOf("") }
+        var langQuery by rememberSaveable { mutableStateOf("") }
         val filteredLangs = remember(langQuery, supportedLangs) {
             val q = langQuery.trim()
             if (q.isEmpty()) supportedLangs
@@ -4257,21 +4455,29 @@ fun TranslationSubSettings(
 @Composable
 fun FontSettings(
     themePreferences: com.ndregil.inchat.data.model.ThemePreferences,
-    onUpdateThemePreferences: (com.ndregil.inchat.data.model.ThemePreferences) -> Unit
+    onUpdateThemePreferences: (com.ndregil.inchat.data.model.ThemePreferences) -> Unit,
+    onUnsavedChangesChanged: (Boolean) -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
 
-    var draftMessageSize by remember(themePreferences) { mutableStateOf(themePreferences.messageFontSizeSp) }
-    var draftAppSize by remember(themePreferences) { mutableStateOf(themePreferences.appFontSizeSp) }
-    var draftContactSize by remember(themePreferences) { mutableStateOf(themePreferences.contactFontSizeSp) }
-    var draftFontFamily by remember(themePreferences) { mutableStateOf(themePreferences.fontFamily) }
-    var justSaved by remember { mutableStateOf(false) }
+    var draftMessageSize by rememberSaveable { mutableFloatStateOf(themePreferences.messageFontSizeSp) }
+    var draftAppSize by rememberSaveable { mutableFloatStateOf(themePreferences.appFontSizeSp) }
+    var draftContactSize by rememberSaveable { mutableFloatStateOf(themePreferences.contactFontSizeSp) }
+    var draftFontFamily by rememberSaveable { mutableStateOf(themePreferences.fontFamily) }
+    var justSaved by rememberSaveable { mutableStateOf(false) }
 
     val hasChanges = draftMessageSize != themePreferences.messageFontSizeSp ||
         draftAppSize != themePreferences.appFontSizeSp ||
         draftContactSize != themePreferences.contactFontSizeSp ||
         draftFontFamily != themePreferences.fontFamily
+
+    LaunchedEffect(hasChanges) {
+        onUnsavedChangesChanged(hasChanges)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onUnsavedChangesChanged(false) }
+    }
 
     val previewFamily = remember(draftFontFamily) { resolveAppFontFamily(draftFontFamily) }
 
@@ -4836,12 +5042,15 @@ fun InChatAccountSubSettings(
     val coroutineScope = rememberCoroutineScope()
     var isSigningIn by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
-    var newAdminEmail by remember { mutableStateOf("") }
-    var newAdminName by remember { mutableStateOf("") }
+    var newAdminEmail by rememberSaveable { mutableStateOf("") }
+    var newAdminName by rememberSaveable { mutableStateOf("") }
     var isSubmittingAdmin by remember { mutableStateOf(false) }
     var manageAdminError by remember { mutableStateOf<String?>(null) }
     var manageAdminSuccess by remember { mutableStateOf<String?>(null) }
-    var pendingRemoveAdmin by remember { mutableStateOf<JelajahAdminEntry?>(null) }
+    var pendingRemoveAdminId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingRemoveAdmin = remember(pendingRemoveAdminId, jelajahAdmins) {
+        pendingRemoveAdminId?.let { id -> jelajahAdmins.find { it.id == id } }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -5269,7 +5478,7 @@ fun InChatAccountSubSettings(
                                         )
                                     } else {
                                         manageAdminError = res.exceptionOrNull()?.message
-                                            ?: "Gagal menambahkan admin."
+                                            ?: strings.inchatAccountAddAdminFailedDefault
                                     }
                                 }
                             },
@@ -5368,7 +5577,7 @@ fun InChatAccountSubSettings(
                                                 )
                                             }
                                             IconButton(
-                                                onClick = { pendingRemoveAdmin = adminEntry },
+                                                onClick = { pendingRemoveAdminId = adminEntry.id },
                                                 enabled = !isSubmittingAdmin,
                                                 modifier = Modifier
                                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -5396,7 +5605,7 @@ fun InChatAccountSubSettings(
     val targetRemove = pendingRemoveAdmin
     if (targetRemove != null) {
         AlertDialog(
-            onDismissRequest = { if (!isSubmittingAdmin) pendingRemoveAdmin = null },
+            onDismissRequest = { if (!isSubmittingAdmin) pendingRemoveAdminId = null },
             title = { Text(strings.inchatAccountRemoveAdminConfirmTitle) },
             text = {
                 Text(
@@ -5411,7 +5620,7 @@ fun InChatAccountSubSettings(
                 TextButton(
                     onClick = {
                         val removing = targetRemove
-                        pendingRemoveAdmin = null
+                        pendingRemoveAdminId = null
                         isSubmittingAdmin = true
                         manageAdminError = null
                         manageAdminSuccess = null
@@ -5425,7 +5634,7 @@ fun InChatAccountSubSettings(
                                 )
                             } else {
                                 manageAdminError = res.exceptionOrNull()?.message
-                                    ?: "Gagal menghapus admin."
+                                    ?: strings.inchatAccountRemoveAdminFailedDefault
                             }
                         }
                     },
@@ -5436,7 +5645,7 @@ fun InChatAccountSubSettings(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { pendingRemoveAdmin = null },
+                    onClick = { pendingRemoveAdminId = null },
                     modifier = Modifier.testTag("btn_cancel_remove_admin")
                 ) {
                     Text(strings.cancel)
@@ -5452,10 +5661,12 @@ fun BlockedContactsSubSettings(
     rosterContacts: List<com.ndregil.inchat.data.model.RosterContact>,
     onUnblockContact: (String) -> Unit,
     blockedJidsByAccount: Map<String, Set<String>> = emptyMap(),
-    onUnblockContactWithAccount: ((String, String) -> Unit)? = null
+    onUnblockContactWithAccount: ((String, String) -> Unit)? = null,
+    onUnblockContactWithResult: ((String, String?, (Result<Unit>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var unblockingKeys by remember { mutableStateOf(emptySet<String>()) }
     val blockedEntries = remember(blockedJids, blockedJidsByAccount) {
         if (blockedJidsByAccount.isNotEmpty()) {
             blockedJidsByAccount.entries
@@ -5568,10 +5779,14 @@ fun BlockedContactsSubSettings(
                     }
                 }
 
+                val itemKey = "${acctJid.lowercase()}|${blockedJid.lowercase()}"
+                val safeTagSuffix = if (acctJid.isNotBlank()) "${acctJid}_$blockedJid" else blockedJid
+                val isUnblocking = itemKey in unblockingKeys
+
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("blocked_contact_item_$blockedJid"),
+                        .testTag("blocked_contact_item_$safeTagSuffix"),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
@@ -5639,26 +5854,48 @@ fun BlockedContactsSubSettings(
                         Spacer(modifier = Modifier.width(8.dp))
 
                         OutlinedButton(
+                            enabled = !isUnblocking,
                             onClick = {
-                                if (acctJid.isNotBlank() && onUnblockContactWithAccount != null) {
+                                if (onUnblockContactWithResult != null) {
+                                    unblockingKeys = unblockingKeys + itemKey
+                                    onUnblockContactWithResult(blockedJid, acctJid.ifBlank { null }) { result ->
+                                        unblockingKeys = unblockingKeys - itemKey
+                                        if (result.isSuccess) {
+                                            Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val err = result.exceptionOrNull()?.localizedMessage
+                                                ?: result.exceptionOrNull()?.message
+                                                ?: ""
+                                            val msg = if (err.isNotBlank()) "${strings.contactUnblockFailedPrefix} $err" else strings.contactUnblockFailedPrefix
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else if (acctJid.isNotBlank() && onUnblockContactWithAccount != null) {
                                     onUnblockContactWithAccount(blockedJid, acctJid)
                                 } else {
                                     onUnblockContact(blockedJid)
                                 }
-                                Toast.makeText(context, strings.contactUnblockedToast, Toast.LENGTH_SHORT).show()
                             },
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = OnlineGreen
                             ),
                             border = BorderStroke(1.dp, OnlineGreen.copy(alpha = 0.5f)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("btn_unblock_$blockedJid")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("btn_unblock_$safeTagSuffix")
                         ) {
-                            Text(
-                                text = strings.unblockContact,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            if (isUnblocking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = OnlineGreen
+                                )
+                            } else {
+                                Text(
+                                    text = strings.unblockContact,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }

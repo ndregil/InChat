@@ -80,6 +80,7 @@ fun RoomAdminPanel(
     onKickUser: (String, String?) -> Unit,
     moderationMessages: List<com.ndregil.inchat.data.model.XmppMessage> = emptyList(),
     onUpdateNickname: (String) -> Unit = {},
+    onUpdateNicknameWithResult: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onUpdateRoomAvatar: (android.net.Uri) -> Unit = {},
     roomAvatar: ByteArray? = null,
     myRole: OccupantRole = OccupantRole.NONE,
@@ -212,6 +213,8 @@ fun RoomAdminPanel(
                             roomAvatar = roomAvatar,
                             onUpdateRoomAvatar = onUpdateRoomAvatar,
                             onUpdateNickname = onUpdateNickname,
+                            onUpdateNicknameWithResult = onUpdateNicknameWithResult,
+                            roomJid = roomJid,
                             onUpdateTopic = onUpdateTopic,
                             onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, notifMode, maxUsers, enableLogging, allowInvites, whois ->
                                 onSaveConfig(name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pwd, maxUsers, enableLogging, allowInvites, whois)

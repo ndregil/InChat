@@ -91,8 +91,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -157,6 +159,7 @@ fun WhisperFloatingBubbleOverlay(
     onSendWhisper: (targetNickname: String, text: String) -> Unit,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
     onAttachClick: (() -> Unit)? = null,
+    onAttachFile: ((android.net.Uri, String, Long, String, String) -> Unit)? = null,
     onAttachPhoto: ((android.net.Uri, String, Long) -> Unit)? = null,
     onShareLocation: ((Double, Double, String, String) -> Unit)? = null,
     onSendVoice: ((java.io.File, Int) -> Unit)? = null,
@@ -213,11 +216,13 @@ fun WhisperFloatingBubbleOverlay(
         val defaultX = maxX
         val defaultY = with(density) { 84.dp.toPx() }.coerceIn(edgeMarginPx, maxY)
 
-        var dragOffsetX by remember { mutableFloatStateOf(-1f) }
-        var dragOffsetY by remember { mutableFloatStateOf(-1f) }
+        var dragOffsetX by rememberSaveable { mutableFloatStateOf(-1f) }
+        var dragOffsetY by rememberSaveable { mutableFloatStateOf(-1f) }
 
         val currentX = if (dragOffsetX < 0f) defaultX else dragOffsetX.coerceIn(edgeMarginPx, maxX)
         val currentY = if (dragOffsetY < 0f) defaultY else dragOffsetY.coerceIn(edgeMarginPx, maxY)
+        val latestDefaultX by rememberUpdatedState(defaultX)
+        val latestDefaultY by rememberUpdatedState(defaultY)
 
         // Expanded Full-Size Whisper Overlay
         AnimatedVisibility(
@@ -237,6 +242,7 @@ fun WhisperFloatingBubbleOverlay(
                 onSendWhisper = { text -> onSendWhisper(targetOccupant.nickname, text) },
                 onTranslateClick = onTranslateClick,
                 onAttachClick = onAttachClick,
+                onAttachFile = onAttachFile,
                 onAttachPhoto = onAttachPhoto,
                 onShareLocation = onShareLocation,
                 onSendVoice = onSendVoice
@@ -255,8 +261,10 @@ fun WhisperFloatingBubbleOverlay(
                         change.consume()
                         val boundMaxX = (containerWidthPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
                         val boundMaxY = (containerHeightPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                        dragOffsetX = (currentX + dragAmount.x).coerceIn(edgeMarginPx, boundMaxX)
-                        dragOffsetY = (currentY + dragAmount.y).coerceIn(edgeMarginPx, boundMaxY)
+                        val baseX = if (dragOffsetX < 0f) latestDefaultX else dragOffsetX
+                        val baseY = if (dragOffsetY < 0f) latestDefaultY else dragOffsetY
+                        dragOffsetX = (baseX + dragAmount.x).coerceIn(edgeMarginPx, boundMaxX)
+                        dragOffsetY = (baseY + dragAmount.y).coerceIn(edgeMarginPx, boundMaxY)
                     }
                 }
         ) {
@@ -396,25 +404,31 @@ private fun AirBubbleChatHead(
             }
         }
 
-        // Dismiss "x" mini pill at top-left
-        Surface(
-            shape = CircleShape,
-            color = Color(0xFF1E293B).copy(alpha = 0.88f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+        // Dismiss "x" mini pill at top-left (48.dp touch target around 22.dp visual badge)
+        Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .size(22.dp)
+                .offset(x = (-10).dp, y = (-10).dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onClose)
-                .testTag("whisper_bubble_dismiss_mini")
+                .testTag("whisper_bubble_dismiss_mini"),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = strings.closeWhisperBubbleDesc,
-                    tint = Color.White,
-                    modifier = Modifier.size(12.dp)
-                )
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFF1E293B).copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                modifier = Modifier.size(22.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = strings.closeWhisperBubbleDesc,
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
 
@@ -453,6 +467,7 @@ private fun WhisperExpandedCard(
     onSendWhisper: (String) -> Unit,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
     onAttachClick: (() -> Unit)? = null,
+    onAttachFile: ((android.net.Uri, String, Long, String, String) -> Unit)? = null,
     onAttachPhoto: ((android.net.Uri, String, Long) -> Unit)? = null,
     onShareLocation: ((Double, Double, String, String) -> Unit)? = null,
     onSendVoice: ((java.io.File, Int) -> Unit)? = null
@@ -466,12 +481,24 @@ private fun WhisperExpandedCard(
     var showAttachMenu by remember(activePartner.nickname) { mutableStateOf(false) }
     var showTranslationMenu by remember(activePartner.nickname) { mutableStateOf(false) }
     var showLocationDialog by remember(activePartner.nickname) { mutableStateOf(false) }
-    var pendingAttachment by remember { mutableStateOf<PendingAttachment?>(null) }
+    var pendingAttachment by remember(activePartner.nickname) { mutableStateOf<PendingAttachment?>(null) }
+    var pendingTempAttachmentPath by remember(activePartner.nickname) { mutableStateOf<String?>(null) }
 
-    // Voice recording states
-    var isRecording by remember(activePartner.nickname) { mutableStateOf(false) }
-    var recordingSeconds by remember(activePartner.nickname) { mutableIntStateOf(0) }
-    var currentAmpRatio by remember(activePartner.nickname) { mutableFloatStateOf(0f) }
+    // Voice recording states (kept unkeyed so partner switches can cleanly cancel active recording)
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var currentAmpRatio by remember { mutableFloatStateOf(0f) }
+    val latestIsRecording by rememberUpdatedState(isRecording)
+
+    // Cancel any active voice recording if the user switches whisper partner
+    LaunchedEffect(activePartner.nickname) {
+        if (latestIsRecording) {
+            VoiceRecorderManager.cancelRecording()
+            isRecording = false
+            recordingSeconds = 0
+            currentAmpRatio = 0f
+        }
+    }
 
     // Translation preferences sync
     val translationPrefsManager = remember { TranslationPreferencesManager(context) }
@@ -493,7 +520,7 @@ private fun WhisperExpandedCard(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (isRecording) {
+            if (latestIsRecording) {
                 VoiceRecorderManager.cancelRecording()
             }
         }
@@ -518,6 +545,7 @@ private fun WhisperExpandedCard(
                 if (onAttachPhoto != null) {
                     onAttachPhoto(uri, fileName, fileSize)
                 } else {
+                    pendingTempAttachmentPath = file?.absolutePath
                     pendingAttachment = resolvePendingAttachment(
                         context = context,
                         uri = uri,
@@ -543,6 +571,7 @@ private fun WhisperExpandedCard(
         val uri = pendingVideoUri
         val file = pendingVideoFilePath?.let { File(it) }
         if (success && uri != null && file != null && file.exists() && file.length() > 0L) {
+            pendingTempAttachmentPath = file.absolutePath
             pendingAttachment = resolvePendingAttachment(
                 context = context,
                 uri = uri,
@@ -813,55 +842,52 @@ private fun WhisperExpandedCard(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // Minimize to Floating Air Bubble
+                    IconButton(
+                        onClick = onMinimize,
+                        modifier = Modifier.testTag("btn_minimize_whisper_bubble")
                     ) {
-                        // Minimize to Floating Air Bubble
-                        IconButton(
-                            onClick = onMinimize,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("btn_minimize_whisper_bubble")
+                        Icon(
+                            imageVector = Icons.Default.Remove,
+                            contentDescription = strings.minimizeToAirBubbleDesc,
+                            tint = cardTextColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    // Explicit 'Akhiri' Button Pill
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = closeBgColor,
+                        border = BorderStroke(0.8.dp, closeBorderColor),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onClose)
+                            .testTag("btn_close_whisper_bubble")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Remove,
-                                contentDescription = strings.minimizeToAirBubbleDesc,
-                                tint = cardTextColor,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Default.Close,
+                                contentDescription = strings.endWhisper,
+                                tint = closeAccentColor,
+                                modifier = Modifier.size(12.dp)
                             )
-                        }
-
-                        // Explicit 'Akhiri' Button Pill
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = closeBgColor,
-                            border = BorderStroke(0.8.dp, closeBorderColor),
-                            modifier = Modifier
-                                .heightIn(min = 30.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onClose)
-                                .testTag("btn_close_whisper_bubble")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = strings.endWhisper,
-                                    tint = closeAccentColor,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = strings.endWhisper,
-                                    color = closeAccentColor,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            Text(
+                                text = strings.endWhisper,
+                                color = closeAccentColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -990,13 +1016,12 @@ private fun WhisperExpandedCard(
                                         translationPreferences.copy(translateOutgoing = false)
                                     )
                                 }
-                            },
-                            modifier = Modifier.size(22.dp)
+                            }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = null,
-                                modifier = Modifier.size(13.dp),
+                                contentDescription = strings.close,
+                                modifier = Modifier.size(15.dp),
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -1035,7 +1060,8 @@ private fun WhisperExpandedCard(
                             if (onSendVoice != null) {
                                 onSendVoice(file, duration)
                             } else {
-                                onSendWhisper("🎤 ${strings.voiceMessage} (${duration}s)")
+                                runCatching { file.delete() }
+                                Toast.makeText(context, strings.audioRecordFailedPrefix, Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             Toast.makeText(context, strings.voiceRecordingTooShort, Toast.LENGTH_SHORT).show()
@@ -1169,7 +1195,15 @@ private fun WhisperExpandedCard(
                                             )
                                         }
                                     },
-                                    onClick = { }
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            translationPrefsManager.updatePreferences(
+                                                translationPreferences.copy(
+                                                    translateOutgoing = !translationPreferences.translateOutgoing
+                                                )
+                                            )
+                                        }
+                                    }
                                 )
 
                                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -1384,7 +1418,7 @@ private fun WhisperExpandedCard(
                         if (onShareLocation != null) {
                             onShareLocation(lat, lng, label, desc)
                         } else {
-                            val cleanLabel = label.trim().ifBlank { "Lokasi Terkini" }
+                            val cleanLabel = label.trim().ifBlank { strings.currentLocationTitle }
                             val cleanDesc = desc.trim()
                             val header = if (cleanDesc.isNotBlank()) "📍 $cleanLabel\n$cleanDesc" else "📍 $cleanLabel"
                             val coordsFormatted = String.format(Locale.US, "%.6f,%.6f", lat, lng)
@@ -1401,10 +1435,20 @@ private fun WhisperExpandedCard(
                 AttachmentSendDialog(
                     attachment = pending,
                     initialDescription = draft,
-                    onDismiss = { pendingAttachment = null },
+                    onDismiss = {
+                        pendingTempAttachmentPath?.let { path ->
+                            runCatching { File(path).delete() }
+                        }
+                        pendingTempAttachmentPath = null
+                        pendingAttachment = null
+                    },
                     onConfirm = { desc ->
-                        val textToSend = if (desc.isNotBlank()) "[${strings.attachment}] ${pending.fileName}: $desc" else "[${strings.attachment}] ${pending.fileName}"
-                        onSendWhisper(textToSend)
+                        if (onAttachFile != null) {
+                            onAttachFile(pending.uri, pending.fileName, pending.fileSize, pending.mimeType, desc)
+                        } else {
+                            Toast.makeText(context, strings.attachment, Toast.LENGTH_SHORT).show()
+                        }
+                        pendingTempAttachmentPath = null
                         pendingAttachment = null
                         draft = ""
                     }
@@ -1443,7 +1487,8 @@ private fun VoiceRecordingActiveBar(
         // Cancel / Delete Trash Button
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .minimumInteractiveComponentSize()
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f))
                 .clickable(onClick = onCancel)
@@ -1515,7 +1560,8 @@ private fun VoiceRecordingActiveBar(
         IconButton(
             onClick = onSend,
             modifier = Modifier
-                .size(38.dp)
+                .minimumInteractiveComponentSize()
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primary)
                 .testTag("btn_send_voice_whisper")
