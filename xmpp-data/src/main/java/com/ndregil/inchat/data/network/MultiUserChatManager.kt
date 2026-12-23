@@ -167,6 +167,9 @@ class MultiUserChatManager(
     // Per-room join lock to prevent concurrent joins attaching duplicate listeners
     private val joinMutexes = ConcurrentHashMap<String, Mutex>()
 
+    // Lock to serialize XEP-0048 BookmarkManager reads/mutations per session
+    private val bookmarkMutex = Mutex()
+
     // Count of join-history messages received during MUC join per normalized room JID
     private val joinHistoryCounts = ConcurrentHashMap<String, AtomicInteger>()
 
@@ -1365,17 +1368,19 @@ class MultiUserChatManager(
             return@withContext Result.failure(IllegalStateException("User not authenticated."))
         }
 
-        try {
-            val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
-            val bookmarks = bookmarkManager.bookmarkedConferences
-            _serverBookmarks.value = bookmarks
-            Log.i(TAG, "Successfully fetched ${bookmarks.size} bookmarks from server.")
-            Result.success(bookmarks)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to fetch bookmarks from server: ${t.message}", t)
-            Result.failure(if (t is Exception) t else Exception(t.message ?: t.javaClass.simpleName, t))
+        bookmarkMutex.withLock {
+            try {
+                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
+                val bookmarks = bookmarkManager.bookmarkedConferences
+                _serverBookmarks.value = bookmarks
+                Log.i(TAG, "Successfully fetched ${bookmarks.size} bookmarks from server.")
+                Result.success(bookmarks)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to fetch bookmarks from server: ${t.message}", t)
+                Result.failure(if (t is Exception) t else Exception(t.message ?: t.javaClass.simpleName, t))
+            }
         }
     }
 
@@ -1395,22 +1400,25 @@ class MultiUserChatManager(
             return@withContext Result.failure(IllegalStateException("User not authenticated."))
         }
 
-        try {
-            val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
-            val cleanJidStr = roomJid.substringBefore("/").trim()
-            val bareJid = JidCreate.entityBareFrom(cleanJidStr)
-            val nick = nickname?.trim()?.takeIf { it.isNotEmpty() }?.let { Resourcepart.from(it) }
-            val pass = password?.trim()?.takeIf { it.isNotEmpty() }
-            val bookmarkName = name.trim().ifEmpty { bareJid.localpartOrNull?.toString() ?: "Room" }
-            
-            bookmarkManager.addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
-            Log.i(TAG, "Successfully saved bookmark for $cleanJidStr to server (autojoin=$autoJoin).")
-            Result.success(Unit)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to save bookmark to server for $roomJid: ${t.message}", t)
-            Result.failure(if (t is Exception) t else Exception(t.message ?: t.javaClass.simpleName, t))
+        bookmarkMutex.withLock {
+            try {
+                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
+                val cleanJidStr = roomJid.substringBefore("/").trim()
+                val bareJid = JidCreate.entityBareFrom(cleanJidStr)
+                val nick = nickname?.trim()?.takeIf { it.isNotEmpty() }?.let { Resourcepart.from(it) }
+                val pass = password?.trim()?.takeIf { it.isNotEmpty() }
+                val bookmarkName = name.trim().ifEmpty { bareJid.localpartOrNull?.toString() ?: "Room" }
+
+                bookmarkManager.addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
+                runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
+                Log.i(TAG, "Successfully saved bookmark for $cleanJidStr to server (autojoin=$autoJoin).")
+                Result.success(Unit)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to save bookmark to server for $roomJid: ${t.message}", t)
+                Result.failure(if (t is Exception) t else Exception(t.message ?: t.javaClass.simpleName, t))
+            }
         }
     }
 
@@ -1424,18 +1432,21 @@ class MultiUserChatManager(
             return@withContext Result.failure(IllegalStateException("User not authenticated."))
         }
 
-        try {
-            val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
-            val cleanJidStr = roomJid.substringBefore("/").trim()
-            val bareJid = JidCreate.entityBareFrom(cleanJidStr)
-            bookmarkManager.removeBookmarkedConference(bareJid)
-            Log.i(TAG, "Successfully removed bookmark for $cleanJidStr from server.")
-            Result.success(Unit)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to remove bookmark from server for $roomJid: ${t.message}", t)
-            Result.failure(if (t is Exception) t else Exception(t.message ?: t.javaClass.simpleName, t))
+        bookmarkMutex.withLock {
+            try {
+                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
+                val cleanJidStr = roomJid.substringBefore("/").trim()
+                val bareJid = JidCreate.entityBareFrom(cleanJidStr)
+                bookmarkManager.removeBookmarkedConference(bareJid)
+                runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
+                Log.i(TAG, "Successfully removed bookmark for $cleanJidStr from server.")
+                Result.success(Unit)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to remove bookmark from server for $roomJid: ${t.message}", t)
+                Result.failure(if (t is Exception) t else Exception(t.message ?: t.javaClass.simpleName, t))
+            }
         }
     }
 
