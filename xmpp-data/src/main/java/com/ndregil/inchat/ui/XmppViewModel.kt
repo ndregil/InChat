@@ -56,6 +56,8 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
@@ -77,6 +79,21 @@ data class WhisperNotificationToken(
     val roomJid: String,
     val senderNickname: String,
     val accountJid: String = ""
+)
+
+data class WhisperSessionContext(
+    val roomJid: String,
+    val accountJid: String = ""
+)
+
+data class WhisperFloatingSession(
+    val sessionKey: String,
+    val roomJid: String,
+    val accountJid: String = "",
+    val occupant: RoomOccupant,
+    val roomName: String = "",
+    val lastActivityMs: Long = System.currentTimeMillis(),
+    val baselineUnreadSinceMs: Long = System.currentTimeMillis()
 )
 
 data class FeedNotificationToken(
@@ -170,17 +187,23 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val foregroundServiceMutex = Mutex()
+
     fun setAccountEnabled(jid: String, enabled: Boolean) {
         viewModelScope.launch {
             if (!enabled && _selectedRoomAccountJid.value?.equals(normalizeAccountKey(jid), ignoreCase = true) == true) {
                 clearSelectedRoom()
             }
             if (enabled) {
-                ensureForegroundServiceIfRunningAllowed()
+                foregroundServiceMutex.withLock {
+                    ensureForegroundServiceIfRunningAllowed()
+                }
             }
             repository.setAccountEnabled(jid, enabled)
             if (!enabled) {
-                stopForegroundServiceIfNoEnabledAccounts()
+                foregroundServiceMutex.withLock {
+                    stopForegroundServiceIfNoEnabledAccounts()
+                }
             }
         }
     }
@@ -1322,6 +1345,76 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     val whisperTargetOccupant = MutableStateFlow<RoomOccupant?>(null)
+    val whisperSessionContext = MutableStateFlow<WhisperSessionContext?>(null)
+    private val _whisperFloatingSessions = MutableStateFlow<List<WhisperFloatingSession>>(emptyList())
+    val whisperFloatingSessions: StateFlow<List<WhisperFloatingSession>> = _whisperFloatingSessions.asStateFlow()
+    private val _activeWhisperSessionKey = MutableStateFlow<String?>(null)
+    val activeWhisperSessionKey: StateFlow<String?> = _activeWhisperSessionKey.asStateFlow()
+    private val _isWhisperBubbleExpanded = MutableStateFlow(false)
+    val isWhisperBubbleExpanded: StateFlow<Boolean> = _isWhisperBubbleExpanded.asStateFlow()
+    val expandedWhisperSessionKey: StateFlow<String?> = combine(
+        _isWhisperBubbleExpanded,
+        _activeWhisperSessionKey
+    ) { expanded, activeKey ->
+        if (expanded) activeKey else null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val whisperMessagesByRoom: StateFlow<Map<String, List<XmppMessage>>> = _whisperFloatingSessions
+        .map { sessions ->
+            sessions.map {
+                val acct = normalizeAccountKey(it.accountJid)
+                val room = it.roomJid.trim()
+                acct to room
+            }.filter { (_, room) -> room.isNotBlank() }
+                .distinctBy { (acct, room) -> roomCompositeKey(acct, room) }
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { rooms ->
+            if (rooms.isEmpty()) {
+                flowOf(emptyMap())
+            } else {
+                val flows = rooms.map { (acct, room) ->
+                    val key = roomCompositeKey(acct, room)
+                    repository.getWhisperMessagesForRoom(
+                        roomJid = room,
+                        maxCount = 60,
+                        accountJid = acct.ifBlank { null }
+                    ).map { list -> key to list }
+                }
+                combine(flows) { entries -> entries.toMap() }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val whisperRoomMessages: StateFlow<List<XmppMessage>> = whisperSessionContext
+        .flatMapLatest { ctx ->
+            if (ctx == null || ctx.roomJid.isBlank()) {
+                flowOf(emptyList())
+            } else {
+                repository.getWhisperMessagesForRoom(
+                    roomJid = ctx.roomJid,
+                    maxCount = 60,
+                    accountJid = ctx.accountJid.ifBlank { null }
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val whisperRoomOccupants: StateFlow<List<RoomOccupant>> = combine(
+        whisperSessionContext,
+        allRoomOccupants
+    ) { ctx, allOcc ->
+        if (ctx == null || ctx.roomJid.isBlank()) {
+            emptyList()
+        } else {
+            val normRoom = ctx.roomJid.trim().lowercase()
+            val normAcct = normalizeAccountKey(ctx.accountJid)
+            val composite = if (normAcct.isNotBlank()) "$normAcct|$normRoom" else ""
+            (if (composite.isNotBlank()) allOcc[composite] else null)
+                ?: allOcc[ctx.roomJid]
+                ?: allOcc[normRoom]
+                ?: emptyList()
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val replyingToMessage = MutableStateFlow<XmppMessage?>(null)
     private val _inputFocusTrigger = MutableStateFlow(0)
     val inputFocusTrigger: StateFlow<Int> = _inputFocusTrigger.asStateFlow()
@@ -1331,6 +1424,33 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             isStanzaConsoleOpen.collect { isOpen ->
                 repository.setStanzaLoggingEnabled(isOpen)
+            }
+        }
+        viewModelScope.launch {
+            repository.liveIncomingWhispers.collect { msg ->
+                val senderNick = msg.senderNickname.trim()
+                val rJid = msg.roomJid.trim()
+                val acct = normalizeAccountKey(msg.accountJid)
+                if (senderNick.isBlank() || rJid.isBlank()) return@collect
+                val normRoom = rJid.lowercase()
+                val composite = if (acct.isNotBlank()) "$acct|$normRoom" else ""
+                val occMap = allRoomOccupants.value
+                val occupants = (if (composite.isNotBlank()) occMap[composite] else null)
+                    ?: occMap[rJid]
+                    ?: occMap[normRoom]
+                    ?: emptyList()
+                val matched = occupants.find { it.nickname.equals(senderNick, ignoreCase = true) }
+                    ?: RoomOccupant(
+                        nickname = senderNick,
+                        jid = msg.senderJid,
+                        avatarKey = msg.avatarKey
+                    )
+                upsertIncomingWhisperSource(
+                    occupant = matched,
+                    roomJid = rJid,
+                    accountJid = acct,
+                    activityTimestampMs = msg.timestamp
+                )
             }
         }
     }
@@ -1714,7 +1834,6 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         setSelectedRoomJid(null, null)
         replyingToMessage.value = null
         lastReplyMentionPrefix = null
-        whisperTargetOccupant.value = null
     }
 
     fun selectRoom(jid: String, accountJid: String? = null, skipAutoJoin: Boolean = false) {
@@ -1908,15 +2027,44 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendWhisper(targetNickname: String, text: String) {
+    private fun resolveWhisperRoomTarget(
+        explicitRoomJid: String? = null,
+        explicitAccountJid: String? = null
+    ): Triple<String, String, String>? {
+        val ctx = whisperSessionContext.value
+        val active = activeRoom.value
+        val targetRoomJid = explicitRoomJid?.trim()?.takeIf { it.isNotBlank() }
+            ?: ctx?.roomJid?.takeIf { it.isNotBlank() }
+            ?: active?.jid
+            ?: return null
+        val targetAcct = normalizeAccountKey(
+            explicitAccountJid?.takeIf { it.isNotBlank() }
+                ?: (if (ctx != null && ctx.roomJid.equals(targetRoomJid, ignoreCase = true)) ctx.accountJid else null)
+                ?: active?.takeIf { it.jid.equals(targetRoomJid, ignoreCase = true) }?.accountJid
+                ?: resolveSelectedAccount(targetRoomJid)
+        )
+        val matchedRoom = allRooms.value.firstOrNull { room ->
+            room.jid.equals(targetRoomJid, ignoreCase = true) &&
+                (targetAcct.isBlank() || room.accountJid.isBlank() || room.accountJid.equals(targetAcct, ignoreCase = true))
+        } ?: if (active?.jid.equals(targetRoomJid, ignoreCase = true)) active else null
+        val accModel = savedAccounts.value.find {
+            it.jid.equals(targetAcct, ignoreCase = true)
+        } ?: currentAccount.value
+        val myNick = matchedRoom?.myNickname?.ifBlank { accModel.nickname } ?: accModel.nickname
+        return Triple(targetRoomJid, targetAcct, myNick)
+    }
+
+    fun sendWhisper(
+        targetNickname: String,
+        text: String,
+        roomJid: String? = null,
+        accountJid: String? = null
+    ) {
         val trimmed = text.trim()
-        val room = activeRoom.value ?: return
+        val (resolvedRoomJid, acct, myNick) = resolveWhisperRoomTarget(roomJid, accountJid) ?: return
         if (trimmed.isBlank() || targetNickname.isBlank()) return
-        val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
-        val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
-        val myNick = room.myNickname.ifBlank { accModel.nickname }
         viewModelScope.launch(Dispatchers.IO) {
-            val outcome = repository.sendWhisperWithOutcome(room.jid, targetNickname, trimmed, myNick, accountJid = acct.ifBlank { null })
+            val outcome = repository.sendWhisperWithOutcome(resolvedRoomJid, targetNickname, trimmed, myNick, accountJid = acct.ifBlank { null })
             if (outcome is SendMessageOutcome.Failed) {
                 autoJoinToastStatus.value = outcome.reason
             }
@@ -1929,16 +2077,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         fileName: String,
         fileSize: Long,
         mimeType: String,
-        description: String = ""
+        description: String = "",
+        roomJid: String? = null,
+        accountJid: String? = null
     ) {
-        val room = activeRoom.value ?: return
+        val (resolvedRoomJid, acct, myNick) = resolveWhisperRoomTarget(roomJid, accountJid) ?: return
         if (targetNickname.isBlank()) return
-        val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
-        val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
-        val myNick = room.myNickname.ifBlank { accModel.nickname }
         viewModelScope.launch(Dispatchers.IO) {
             val outcome = repository.sendWhisperFile(
-                roomJid = room.jid,
+                roomJid = resolvedRoomJid,
                 targetNickname = targetNickname,
                 uri = uri,
                 fileName = fileName,
@@ -1957,16 +2104,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun sendWhisperVoice(
         targetNickname: String,
         audioFile: java.io.File,
-        durationSeconds: Int
+        durationSeconds: Int,
+        roomJid: String? = null,
+        accountJid: String? = null
     ) {
-        val room = activeRoom.value ?: return
+        val (resolvedRoomJid, acct, myNick) = resolveWhisperRoomTarget(roomJid, accountJid) ?: return
         if (targetNickname.isBlank()) return
-        val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
-        val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
-        val myNick = room.myNickname.ifBlank { accModel.nickname }
         viewModelScope.launch(Dispatchers.IO) {
             val outcome = repository.sendWhisperVoice(
-                roomJid = room.jid,
+                roomJid = resolvedRoomJid,
                 targetNickname = targetNickname,
                 audioFile = audioFile,
                 durationSeconds = durationSeconds,
@@ -3177,8 +3323,201 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         repository.sendRawStanza(xml)
     }
 
-    fun setWhisperTarget(occupant: RoomOccupant?) {
-        whisperTargetOccupant.value = occupant
+    private fun buildWhisperSessionKey(accountJid: String, roomJid: String, nickname: String): String {
+        return "${normalizeAccountKey(accountJid)}|${roomJid.trim().lowercase()}|${nickname.trim().lowercase()}"
+    }
+
+    private fun resolveWhisperRoomDisplayName(roomJid: String, accountJid: String): String {
+        val cleanRoom = roomJid.trim()
+        val normAcct = normalizeAccountKey(accountJid)
+        val matched = allRooms.value.firstOrNull { room ->
+            room.jid.equals(cleanRoom, ignoreCase = true) &&
+                (normAcct.isBlank() || room.accountJid.isBlank() || room.accountJid.equals(normAcct, ignoreCase = true))
+        } ?: activeRoom.value?.takeIf {
+            it.jid.equals(cleanRoom, ignoreCase = true) &&
+                (normAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(normAcct, ignoreCase = true))
+        }
+        return matched?.name?.takeIf { it.isNotBlank() } ?: cleanRoom.substringBefore("@")
+    }
+
+    private fun syncLegacyWhisperFlows() {
+        val sessions = _whisperFloatingSessions.value
+        val activeKey = _activeWhisperSessionKey.value
+        val focused = sessions.firstOrNull { it.sessionKey == activeKey } ?: sessions.lastOrNull()
+        whisperTargetOccupant.value = focused?.occupant
+        whisperSessionContext.value = focused?.let { WhisperSessionContext(it.roomJid, it.accountJid) }
+    }
+
+    private fun upsertIncomingWhisperSource(
+        occupant: RoomOccupant,
+        roomJid: String,
+        accountJid: String,
+        activityTimestampMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanRoom = roomJid.trim()
+        if (cleanRoom.isBlank() || occupant.nickname.isBlank()) return
+        val resolvedAcct = normalizeAccountKey(accountJid)
+        val key = buildWhisperSessionKey(resolvedAcct, cleanRoom, occupant.nickname)
+        val roomName = resolveWhisperRoomDisplayName(cleanRoom, resolvedAcct)
+        val current = _whisperFloatingSessions.value
+        val existingIdx = current.indexOfFirst { it.sessionKey == key }
+        if (existingIdx >= 0) {
+            _whisperFloatingSessions.value = current.mapIndexed { idx, s ->
+                if (idx == existingIdx) {
+                    val bestOccupant = if (s.occupant.jid.isNotBlank() && occupant.jid.isBlank()) s.occupant else occupant
+                    s.copy(
+                        occupant = bestOccupant,
+                        roomName = roomName.ifBlank { s.roomName },
+                        lastActivityMs = maxOf(s.lastActivityMs, activityTimestampMs)
+                    )
+                } else s
+            }
+        } else {
+            _whisperFloatingSessions.value = current + WhisperFloatingSession(
+                sessionKey = key,
+                roomJid = cleanRoom,
+                accountJid = resolvedAcct,
+                occupant = occupant,
+                roomName = roomName,
+                lastActivityMs = activityTimestampMs,
+                baselineUnreadSinceMs = activityTimestampMs
+            )
+        }
+        if (_activeWhisperSessionKey.value == null || current.none { it.sessionKey == _activeWhisperSessionKey.value }) {
+            _activeWhisperSessionKey.value = key
+        }
+        syncLegacyWhisperFlows()
+    }
+
+    fun expandWhisperSession(sessionKey: String? = null) {
+        val sessions = _whisperFloatingSessions.value
+        if (sessions.isEmpty()) return
+        val targetKey = when {
+            sessionKey != null && sessions.any { it.sessionKey == sessionKey } -> sessionKey
+            _activeWhisperSessionKey.value != null && sessions.any { it.sessionKey == _activeWhisperSessionKey.value } ->
+                _activeWhisperSessionKey.value
+            else -> sessions.lastOrNull()?.sessionKey
+        }
+        _activeWhisperSessionKey.value = targetKey
+        _isWhisperBubbleExpanded.value = true
+        syncLegacyWhisperFlows()
+    }
+
+    fun selectWhisperSession(sessionKey: String) {
+        if (_whisperFloatingSessions.value.any { it.sessionKey == sessionKey }) {
+            _activeWhisperSessionKey.value = sessionKey
+            syncLegacyWhisperFlows()
+        }
+    }
+
+    fun minimizeWhisperSessions() {
+        _isWhisperBubbleExpanded.value = false
+    }
+
+    fun closeWhisperSession(sessionKey: String) {
+        val remaining = _whisperFloatingSessions.value.filterNot { it.sessionKey == sessionKey }
+        _whisperFloatingSessions.value = remaining
+        if (remaining.isEmpty()) {
+            _activeWhisperSessionKey.value = null
+            _isWhisperBubbleExpanded.value = false
+        } else if (_activeWhisperSessionKey.value == sessionKey || remaining.none { it.sessionKey == _activeWhisperSessionKey.value }) {
+            _activeWhisperSessionKey.value = remaining.lastOrNull()?.sessionKey
+        }
+        syncLegacyWhisperFlows()
+    }
+
+    fun closeAllWhisperSessions() {
+        _whisperFloatingSessions.value = emptyList()
+        _activeWhisperSessionKey.value = null
+        _isWhisperBubbleExpanded.value = false
+        syncLegacyWhisperFlows()
+    }
+
+    fun switchPartnerInWhisperSession(sessionKey: String, newOccupant: RoomOccupant) {
+        val current = _whisperFloatingSessions.value
+        val existing = current.firstOrNull { it.sessionKey == sessionKey } ?: return
+        val newKey = buildWhisperSessionKey(existing.accountJid, existing.roomJid, newOccupant.nickname)
+        if (newKey == sessionKey) {
+            _whisperFloatingSessions.value = current.map {
+                if (it.sessionKey == sessionKey) it.copy(occupant = newOccupant) else it
+            }
+        } else if (current.any { it.sessionKey == newKey }) {
+            _whisperFloatingSessions.value = current.map {
+                if (it.sessionKey == newKey) it.copy(occupant = newOccupant) else it
+            }
+            if (_activeWhisperSessionKey.value == sessionKey) {
+                _activeWhisperSessionKey.value = newKey
+            }
+        } else {
+            _whisperFloatingSessions.value = current.map {
+                if (it.sessionKey == sessionKey) it.copy(sessionKey = newKey, occupant = newOccupant) else it
+            }
+            if (_activeWhisperSessionKey.value == sessionKey) {
+                _activeWhisperSessionKey.value = newKey
+            }
+        }
+        syncLegacyWhisperFlows()
+    }
+
+    fun enrichWhisperOccupant(sessionKey: String, matchedOccupant: RoomOccupant) {
+        val current = _whisperFloatingSessions.value
+        if (current.none { it.sessionKey == sessionKey }) return
+        _whisperFloatingSessions.value = current.map {
+            if (it.sessionKey == sessionKey) it.copy(occupant = matchedOccupant) else it
+        }
+        syncLegacyWhisperFlows()
+    }
+
+    fun setWhisperTarget(
+        occupant: RoomOccupant?,
+        roomJid: String? = null,
+        accountJid: String? = null,
+        expand: Boolean = true
+    ) {
+        if (occupant == null) {
+            closeAllWhisperSessions()
+        } else {
+            val existingCtx = whisperSessionContext.value
+            val resolvedRoomJid = roomJid?.trim()?.takeIf { it.isNotBlank() }
+                ?: existingCtx?.roomJid?.takeIf { it.isNotBlank() }
+                ?: activeRoom.value?.jid.orEmpty()
+            val resolvedAcct = normalizeAccountKey(
+                accountJid?.takeIf { it.isNotBlank() }
+                    ?: (if (existingCtx != null && existingCtx.roomJid.equals(resolvedRoomJid, ignoreCase = true)) existingCtx.accountJid else null)
+                    ?: activeRoom.value?.takeIf { it.jid.equals(resolvedRoomJid, ignoreCase = true) }?.accountJid
+                    ?: resolveSelectedAccount(resolvedRoomJid)
+            )
+            val resolvedRoomName = resolveWhisperRoomDisplayName(resolvedRoomJid, resolvedAcct)
+            val key = buildWhisperSessionKey(resolvedAcct, resolvedRoomJid, occupant.nickname)
+            val nowMs = System.currentTimeMillis()
+            val current = _whisperFloatingSessions.value
+            val existingIdx = current.indexOfFirst { it.sessionKey == key }
+            if (existingIdx >= 0) {
+                _whisperFloatingSessions.value = current.mapIndexed { idx, s ->
+                    if (idx == existingIdx) {
+                        s.copy(
+                            occupant = occupant,
+                            roomName = resolvedRoomName.ifBlank { s.roomName },
+                            lastActivityMs = nowMs
+                        )
+                    } else s
+                }
+            } else {
+                _whisperFloatingSessions.value = current + WhisperFloatingSession(
+                    sessionKey = key,
+                    roomJid = resolvedRoomJid,
+                    accountJid = resolvedAcct,
+                    occupant = occupant,
+                    roomName = resolvedRoomName,
+                    lastActivityMs = nowMs
+                )
+            }
+            _activeWhisperSessionKey.value = key
+            if (expand) {
+                _isWhisperBubbleExpanded.value = true
+            }
+            syncLegacyWhisperFlows()
+        }
         isRosterSheetOpen.value = false
     }
 
@@ -3194,7 +3533,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             ?: emptyList()
         val occupant = occupants.find { it.nickname.equals(cleanNick, ignoreCase = true) }
             ?: RoomOccupant(nickname = cleanNick, jid = "$cleanJid/$cleanNick")
-        setWhisperTarget(occupant)
+        setWhisperTarget(occupant, roomJid = cleanJid, accountJid = acct)
     }
 
     private val _whisperNotificationToken = MutableStateFlow<WhisperNotificationToken?>(null)
@@ -3214,8 +3553,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             ?: emptyList()
         val occupant = occupants.find { it.nickname.equals(cleanNick, ignoreCase = true) }
             ?: RoomOccupant(nickname = cleanNick, jid = "$cleanJid/$cleanNick")
-        whisperTargetOccupant.value = occupant
-        isRosterSheetOpen.value = false
+        setWhisperTarget(occupant, roomJid = cleanJid, accountJid = acct, expand = true)
 
         _whisperNotificationToken.value = WhisperNotificationToken(
             token = System.nanoTime(),

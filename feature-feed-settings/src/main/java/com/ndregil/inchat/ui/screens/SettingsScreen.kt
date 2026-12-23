@@ -1377,8 +1377,13 @@ fun AccountSubSettings(
                     savedAccounts.forEach { acc ->
                         val isFocused = acc.jid.equals(currentAccount.jid, ignoreCase = true)
                         val accKey = acc.jid.trim().substringBefore("/").lowercase()
-                        val accStatus = accountConnectionStatuses[accKey]
-                            ?: if (isFocused) focusedStatus else ConnectionStatus.DISCONNECTED
+                        key(accKey.ifBlank { acc.jid }) {
+                        val accStatus = if (!acc.isActive) {
+                            ConnectionStatus.DISCONNECTED
+                        } else {
+                            accountConnectionStatuses[accKey]
+                                ?: if (isFocused) focusedStatus else ConnectionStatus.DISCONNECTED
+                        }
                         val accError = accountConnectionErrors[accKey]
                         val accAvatarBytes = remember(acc.jid, myAvatar, avatarRevision, isFocused) {
                             getAccountAvatar(acc.jid) ?: if (isFocused) myAvatar else null
@@ -1488,9 +1493,16 @@ fun AccountSubSettings(
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    var lastToggleMs by remember(accKey) { mutableLongStateOf(0L) }
                                     Switch(
                                         checked = acc.isActive,
-                                        onCheckedChange = { enabled -> onSetAccountEnabled(acc.jid, enabled) },
+                                        onCheckedChange = { enabled ->
+                                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                                            if (enabled != acc.isActive && nowMs - lastToggleMs > 350L) {
+                                                lastToggleMs = nowMs
+                                                onSetAccountEnabled(acc.jid, enabled)
+                                            }
+                                        },
                                         modifier = Modifier.testTag("settings_switch_account_${acc.jid}")
                                     )
                                     var showAccountMenu by remember(acc.jid) { mutableStateOf(false) }
@@ -1612,6 +1624,7 @@ fun AccountSubSettings(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 

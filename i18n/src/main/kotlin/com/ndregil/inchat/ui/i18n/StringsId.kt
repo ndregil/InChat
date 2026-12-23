@@ -1334,4 +1334,10 @@ object IndonesianStrings : AppStrings {
     override val keepEditingBtn = "Lanjut Edit"
     override val showPasswordDesc = "Tampilkan passphrase"
     override val hidePasswordDesc = "Sembunyikan passphrase"
+    override val whisperSourcesCountFormat = "%1\$d sumber"
+    override val whisperMoreSourcesFormat = "+%1\$d sumber"
+    override val whisperEndAllSources = "Akhiri Semua"
+    override val whisperCloseSourceDesc = "Tutup obrolan pribadi ini"
+    override val whisperSourceRoomPrefix = "Room"
+    override val whisperSourceAccountPrefix = "Akun"
 }

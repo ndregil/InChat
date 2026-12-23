@@ -390,6 +390,9 @@ class XmppRepository(
     private val _allAvatarUpdates = MutableSharedFlow<String>(extraBufferCapacity = 512)
     val allAvatarUpdates: SharedFlow<String> = _allAvatarUpdates.asSharedFlow()
 
+    private val _liveIncomingWhispers = MutableSharedFlow<XmppMessage>(extraBufferCapacity = 64)
+    val liveIncomingWhispers: SharedFlow<XmppMessage> = _liveIncomingWhispers.asSharedFlow()
+
     private val _accountConnectionStatuses = MutableStateFlow<Map<String, ConnectionStatus>>(emptyMap())
     val accountConnectionStatuses: StateFlow<Map<String, ConnectionStatus>> = _accountConnectionStatuses.asStateFlow()
 
@@ -1512,14 +1515,19 @@ class XmppRepository(
                                 if (staggerMs > 0L) {
                                     delay(staggerMs)
                                 }
+                                val freshEntity = database.accountDao().getAccountByJidSync(cleanAcct)
+                                if (freshEntity == null || !freshEntity.isActive) {
+                                    Log.i("XmppRepository", "[$cleanAcct] Skipping startup auto-login: account disabled during stagger.")
+                                    return@launch
+                                }
                                 if (!hasNetworkConnection()) {
                                     Log.i("XmppRepository", "[$cleanAcct] Startup auto-login deferred: network unavailable.")
                                     return@launch
                                 }
                                 Log.i("XmppRepository", "[$cleanAcct] Starting account connection (index=$index, stagger=${staggerMs}ms, trigger=startup).")
                                 connectAccountInternal(
-                                    account = acctEntity.toModel(),
-                                    password = acctEntity.password,
+                                    account = freshEntity.toModel(),
+                                    password = freshEntity.password,
                                     focusIfUnset = true,
                                     setExplicitFocus = false
                                 )
@@ -1994,8 +2002,12 @@ class XmppRepository(
                         val acctKey = normalizeBareJid(savedAccountEntity.jid)
                         if (acctKey.isBlank()) return@async
                         try {
-                            val session = getOrCreateSession(acctKey, savedAccountEntity.toModel())
-                            if (savedAccountEntity.password.isBlank()) {
+                            val freshEntity = database.accountDao().getAccountByJidSync(acctKey)
+                            if (freshEntity == null || !freshEntity.isActive) {
+                                return@async
+                            }
+                            val session = getOrCreateSession(acctKey, freshEntity.toModel())
+                            if (freshEntity.password.isBlank()) {
                                 session.smackConnectionManager.setLastError(
                                     "Autentikasi gagal: Password diperlukan untuk akun ini.",
                                     ConnectionErrorType.AUTH_FAILED
@@ -2041,13 +2053,18 @@ class XmppRepository(
                                     return@withLock
                                 }
                                 if (!session.smackConnectionManager.isConnected() || !session.smackConnectionManager.isAuthenticated()) {
+                                    val latestEntity = database.accountDao().getAccountByJidSync(acctKey)
+                                    if (latestEntity == null || !latestEntity.isActive || session.isReleased) {
+                                        Log.i("XmppRepository", "[$acctKey] Skipping reconnect ($trigger): account disabled or released.")
+                                        return@withLock
+                                    }
                                     Log.i(
                                         "XmppRepository",
                                         "[$acctKey] Executing reconnect (status=$status, errorType=$currentErrorType, trigger=$trigger)."
                                     )
                                     connectAccountInternal(
-                                        account = savedAccountEntity.toModel(),
-                                        password = savedAccountEntity.password,
+                                        account = latestEntity.toModel(),
+                                        password = latestEntity.password,
                                         focusIfUnset = true,
                                         setExplicitFocus = false
                                     )
@@ -2089,6 +2106,34 @@ class XmppRepository(
             Log.e("XmppRepository", "Error accessing messageDao for $roomJid ($resolvedAcct)", e)
             flowOf(emptyList())
         }
+        return mapRoomMessageEntitiesFlow(roomJid, resolvedAcct, roomFlow)
+    }
+
+    fun getWhisperMessagesForRoom(roomJid: String, maxCount: Int = 60, accountJid: String? = null): Flow<List<XmppMessage>> {
+        if (roomJid.isBlank()) return flowOf(emptyList())
+        val resolvedAcct = normalizeBareJid(accountJid).ifBlank {
+            resolveSession(null, roomJid).accountJid
+        }
+        val roomFlow = try {
+            if (resolvedAcct.isNotBlank()) {
+                database.messageDao().getRecentWhisperMessagesForRoomForAccount(resolvedAcct, roomJid, maxCount)
+            } else {
+                database.messageDao().getRecentWhisperMessagesForRoom(roomJid, maxCount)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.e("XmppRepository", "Error accessing whisper messageDao for $roomJid ($resolvedAcct)", e)
+            flowOf(emptyList())
+        }
+        return mapRoomMessageEntitiesFlow(roomJid, resolvedAcct, roomFlow)
+    }
+
+    private fun mapRoomMessageEntitiesFlow(
+        roomJid: String,
+        resolvedAcct: String,
+        roomFlow: Flow<List<com.ndregil.inchat.data.local.entity.MessageEntity>>
+    ): Flow<List<XmppMessage>> {
         return combine(
             roomFlow,
             translationPreferencesManager.translationPreferences.distinctUntilChanged(),
@@ -2520,37 +2565,81 @@ class XmppRepository(
         val now = System.currentTimeMillis()
         database.accountDao().setAccountEnabled(cleanJid, enabled, now)
 
+        val session = if (enabled) {
+            getOrCreateSession(cleanJid, entity.toModel().copy(isActive = true, lastActiveTime = now))
+        } else {
+            sessions[cleanJid]
+        }
+        val mySeq = session?.toggleGeneration?.incrementAndGet()
+
         if (enabled) {
+            session!!.accountToggleMutex.withLock {
+                if (session.toggleGeneration.get() != mySeq) return@withContext
+                val freshEntity = database.accountDao().getAccountByJidSync(cleanJid) ?: return@withContext
+                if (!freshEntity.isActive) return@withContext
+            }
+            if (session.toggleGeneration.get() != mySeq) return@withContext
+            val latestEntity = database.accountDao().getAccountByJidSync(cleanJid) ?: return@withContext
+            if (!latestEntity.isActive) return@withContext
             connectAccountInternal(
-                account = entity.toModel().copy(isActive = true, lastActiveTime = now),
-                password = entity.password,
+                account = latestEntity.toModel().copy(isActive = true, lastActiveTime = now),
+                password = latestEntity.password,
                 focusIfUnset = true,
                 setExplicitFocus = _currentAccount.value.jid.isBlank()
             )
         } else {
-            val session = sessions[cleanJid]
             if (session != null) {
+                // Immediately invalidate session and halt auto-reconnect outside mutex
+                // so any in-flight connect attempt aborts right away without blocking.
                 setActiveSelectedRoom(null, cleanJid)
                 session.isReleased = true
                 session.sessionEpoch.incrementAndGet()
                 session.activeConnectJob?.cancel()
                 session.activeConnectJob = null
-                if (session.smackConnectionManager.isAuthenticated()) {
-                    withTimeoutOrNull(3_000L) {
-                        session.pushRegistrationMutex.withLock {
-                            disablePushNotificationsInternal(
-                                conn = session.smackConnectionManager.getRawConnection(),
-                                accountJid = cleanJid
-                            )
-                        }
+                session.postConnectJoinJob?.cancel()
+                session.postConnectJoinJob = null
+                session.fallbackReconnectJob?.cancel()
+                session.fallbackReconnectJob = null
+                session.conflictRecoveryJob?.cancel()
+                session.conflictRecoveryJob = null
+                session.conflictRecoveryInProgress = false
+                session.smackConnectionManager.disableAutoReconnection("account_disabled")
+
+                session.accountToggleMutex.withLock {
+                    if (session.toggleGeneration.get() != mySeq) {
+                        runCatching { session.smackConnectionManager.disconnect() }
+                        return@withContext
                     }
-                } else {
-                    runCatching { session.smackConnectionManager.disconnect() }
+                    if (session.smackConnectionManager.isAuthenticated()) {
+                        withTimeoutOrNull(1_200L) {
+                            session.pushRegistrationMutex.withLock {
+                                if (session.toggleGeneration.get() == mySeq) {
+                                    disablePushNotificationsInternal(
+                                        conn = session.smackConnectionManager.getRawConnection(),
+                                        accountJid = cleanJid
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        runCatching { session.smackConnectionManager.disconnect() }
+                    }
+                    if (session.toggleGeneration.get() != mySeq) {
+                        runCatching { session.smackConnectionManager.disconnect() }
+                        return@withContext
+                    }
+                    omemoEncryptionManager.cleanupAccount(cleanJid)
+                    session.disconnectAndRelease(leaveRooms = true)
+                    database.roomDao().resetGroupJoinedForAccount(cleanJid)
                 }
-                omemoEncryptionManager.cleanupAccount(cleanJid)
-                session.disconnectAndRelease(leaveRooms = true)
+            } else {
+                database.roomDao().resetGroupJoinedForAccount(cleanJid)
             }
-            database.roomDao().resetGroupJoinedForAccount(cleanJid)
+
+            if (session != null && session.toggleGeneration.get() != mySeq) return@withContext
+            val latestDisabled = database.accountDao().getAccountByJidSync(cleanJid)?.isActive == false
+            if (!latestDisabled) return@withContext
+
             if (_currentAccount.value.jid.equals(cleanJid, ignoreCase = true)) {
                 val nextEnabled = database.accountDao().getEnabledAccountsSync()
                     .firstOrNull { !it.jid.equals(cleanJid, ignoreCase = true) }
@@ -4188,6 +4277,9 @@ class XmppRepository(
                 }
 
                 database.messageDao().insertMessage(finalMsg.toEntity(acct))
+                if (!finalMsg.isHistory && !finalMsg.isMine && finalMsg.messageType == MessageType.WHISPER) {
+                    _liveIncomingWhispers.tryEmit(finalMsg.copy(accountJid = acct))
+                }
 
                 if (!finalMsg.isMine && finalMsg.body.isNotBlank() &&
                     !OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(finalMsg.messageType, finalMsg.body) &&

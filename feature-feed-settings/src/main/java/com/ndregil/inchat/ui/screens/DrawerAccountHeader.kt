@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,17 +58,24 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,21 +96,26 @@ import java.util.Locale
 @Composable
 fun DrawerBrandHeader(modifier: Modifier = Modifier) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("drawer_brand_header"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             color = Color.Transparent,
             modifier = Modifier
-                .size(40.dp)
+                .size(44.dp)
                 .clayCard(
-                    cornerRadius = 12.dp,
-                    elevation = 4.dp,
-                    accentGlow = MaterialTheme.colorScheme.primary
+                    cornerRadius = 14.dp,
+                    elevation = 6.dp,
+                    accentGlow = primaryColor
                 )
         ) {
             Box(
@@ -112,22 +125,108 @@ fun DrawerBrandHeader(modifier: Modifier = Modifier) {
                 Image(
                     painter = painterResource(id = XmppDataR.drawable.ic_client_inchat),
                     contentDescription = strings.appLogoDesc,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(30.dp),
                     contentScale = ContentScale.Fit
                 )
             }
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(12.dp))
 
-        Text(
-            text = strings.appName,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val base3dStyle = TextStyle(
+                fontSize = 23.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.4).sp
+            )
+            val depthFarColor = lerp(primaryColor, Color.Black, if (isDark) 0.65f else 0.50f)
+                .copy(alpha = if (isDark) 0.85f else 0.42f)
+            val depthNearColor = lerp(primaryColor, secondaryColor, 0.50f)
+                .copy(alpha = if (isDark) 0.72f else 0.55f)
+            val highlightBevelColor = Color.White.copy(alpha = if (isDark) 0.32f else 0.85f)
+            val faceGradient = remember(primaryColor, secondaryColor, isDark) {
+                if (isDark) {
+                    Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFE0F2FE),
+                            Color(0xFF7DD3FC),
+                            Color(0xFFC4B5FD)
+                        )
+                    )
+                } else {
+                    Brush.linearGradient(
+                        colors = listOf(
+                            primaryColor,
+                            lerp(primaryColor, secondaryColor, 0.55f),
+                            Color(0xFF5B21B6)
+                        )
+                    )
+                }
+            }
+
+            Box {
+                // Deep 3D extrusion shadow layer
+                Text(
+                    text = strings.appName,
+                    style = base3dStyle,
+                    color = depthFarColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .offset(x = 2.dp, y = 2.2.dp)
+                        .clearAndSetSemantics {}
+                )
+                // Mid 3D extrusion bevel layer
+                Text(
+                    text = strings.appName,
+                    style = base3dStyle,
+                    color = depthNearColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .offset(x = 1.dp, y = 1.1.dp)
+                        .clearAndSetSemantics {}
+                )
+                // Top-left crisp highlight edge
+                Text(
+                    text = strings.appName,
+                    style = base3dStyle,
+                    color = highlightBevelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .offset(x = (-0.6).dp, y = (-0.6).dp)
+                        .clearAndSetSemantics {}
+                )
+                // Glossy 3D foreground face
+                Text(
+                    text = strings.appName,
+                    style = base3dStyle.copy(
+                        brush = faceGradient,
+                        shadow = Shadow(
+                            color = primaryColor.copy(alpha = if (isDark) 0.55f else 0.28f),
+                            offset = Offset(1.5f, 3f),
+                            blurRadius = 6f
+                        )
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Text(
+                text = "is a full featured XMPP Client for android",
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -319,10 +418,6 @@ fun DrawerAccountHeader(
                             }
 
                             Surface(
-                                onClick = {
-                                    showAccountSwitcher = false
-                                    onSwitchAccount(acc.jid)
-                                },
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (isFocused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else Color.Transparent,
                                 modifier = Modifier
@@ -331,9 +426,20 @@ fun DrawerAccountHeader(
                                     .testTag("drawer_account_item_${acc.jid}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                showAccountSwitcher = false
+                                                onSwitchAccount(acc.jid)
+                                            }
+                                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                     Box(contentAlignment = Alignment.BottomEnd) {
                                         Box(
                                             modifier = Modifier
@@ -400,12 +506,20 @@ fun DrawerAccountHeader(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    }
 
+                                    var lastToggleMs by remember(accKey) { mutableLongStateOf(0L) }
                                     Switch(
                                         checked = acc.isActive,
-                                        onCheckedChange = { enabled -> onSetAccountEnabled(acc.jid, enabled) },
+                                        onCheckedChange = { enabled ->
+                                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                                            if (enabled != acc.isActive && nowMs - lastToggleMs > 350L) {
+                                                lastToggleMs = nowMs
+                                                onSetAccountEnabled(acc.jid, enabled)
+                                            }
+                                        },
                                         modifier = Modifier
-                                            .scale(0.75f)
+                                            .padding(start = 4.dp)
                                             .testTag("drawer_switch_account_${acc.jid}")
                                     )
 

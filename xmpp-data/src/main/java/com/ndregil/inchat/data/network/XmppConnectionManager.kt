@@ -1175,6 +1175,14 @@ class XmppConnectionManager(
         }
     }
 
+    fun disableAutoReconnection(reason: String) {
+        disableReconnectionQuietly(tcpConnection, reason)
+        val inflight = connectingConnection
+        if (inflight !== tcpConnection) {
+            disableReconnectionQuietly(inflight, reason)
+        }
+    }
+
     private fun disableReconnectionQuietly(conn: XMPPConnection?, reason: String) {
         isSmackReconnecting = false
         smackReconnectStartedAtMs = 0L

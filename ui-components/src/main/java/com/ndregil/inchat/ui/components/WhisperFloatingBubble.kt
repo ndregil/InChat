@@ -24,6 +24,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -110,6 +112,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -146,68 +149,113 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Floating translucent air-bubble ("Gelembung Udara") overlay for Room private whispers.
- * Collapses into a draggable iridescent air bubble so users can keep chatting in the main room,
- * and expands into a floating glass mini-chat card when tapped.
+ * Represents a single private whisper source inside the unified floating Air Bubble.
+ */
+data class WhisperBubbleSource(
+    val sessionKey: String,
+    val occupant: RoomOccupant,
+    val roomJid: String,
+    val roomName: String = "",
+    val accountJid: String = "",
+    val unreadCount: Int = 0,
+    val lastMessageTime: Long = 0L
+) {
+    val roomShort: String
+        get() = roomName.takeIf { it.isNotBlank() } ?: roomJid.substringBefore("@")
+    val accountShort: String
+        get() = accountJid.substringBefore("@")
+    val effectiveAvatarKey: String
+        get() = occupant.avatarKey.ifBlank {
+            occupant.jid.ifBlank {
+                if (roomJid.isNotBlank()) "$roomJid/${occupant.nickname}" else ""
+            }
+        }
+}
+
+private val SOURCE_ORIGIN_ACCENTS = listOf(
+    Color(0xFF38BDF8), // Cyan
+    Color(0xFFA855F7), // Purple
+    Color(0xFFEC4899), // Pink
+    Color(0xFF10B981), // Emerald
+    Color(0xFFF59E0B)  // Amber
+)
+
+private fun sourceOriginAccent(accountJid: String, roomJid: String): Color {
+    val key = "${accountJid.trim().lowercase()}|${roomJid.trim().lowercase()}"
+    val idx = (key.hashCode() and 0x7FFFFFFF) % SOURCE_ORIGIN_ACCENTS.size
+    return SOURCE_ORIGIN_ACCENTS[idx]
+}
+
+/**
+ * Single floating translucent air-bubble ("Gelembung Udara") overlay for all Room private whispers.
+ * Consolidates private messages from any room and any account into ONE draggable air bubble orb
+ * while keeping every conversation source strictly separated inside the expanded panel.
  */
 @Composable
 fun WhisperFloatingBubbleOverlay(
-    targetOccupant: RoomOccupant?,
-    allWhisperMessages: List<XmppMessage>,
-    availableOccupants: List<RoomOccupant>,
-    unreadCount: Int,
+    sources: List<WhisperBubbleSource>,
+    activeSessionKey: String?,
+    messagesByRoom: Map<String, List<XmppMessage>>,
     isExpanded: Boolean,
     onExpand: () -> Unit,
     onMinimize: () -> Unit,
-    onClose: () -> Unit,
-    onSelectPartner: (RoomOccupant) -> Unit,
-    onSendWhisper: (targetNickname: String, text: String) -> Unit,
+    onSelectSource: (sessionKey: String) -> Unit,
+    onCloseSource: (sessionKey: String) -> Unit,
+    onCloseAll: () -> Unit,
+    onSendWhisper: (source: WhisperBubbleSource, text: String) -> Unit,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
     onAttachClick: (() -> Unit)? = null,
-    onAttachFile: ((android.net.Uri, String, Long, String, String) -> Unit)? = null,
-    onAttachPhoto: ((android.net.Uri, String, Long) -> Unit)? = null,
-    onShareLocation: ((Double, Double, String, String) -> Unit)? = null,
-    onSendVoice: ((java.io.File, Int) -> Unit)? = null,
+    onAttachFile: ((WhisperBubbleSource, android.net.Uri, String, Long, String, String) -> Unit)? = null,
+    onAttachPhoto: ((WhisperBubbleSource, android.net.Uri, String, Long) -> Unit)? = null,
+    onShareLocation: ((WhisperBubbleSource, Double, Double, String, String) -> Unit)? = null,
+    onSendVoice: ((WhisperBubbleSource, java.io.File, Int) -> Unit)? = null,
+    defaultOffsetYDp: Float = 84f,
     isDark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
     modifier: Modifier = Modifier
 ) {
-    if (targetOccupant == null) return
+    if (sources.isEmpty()) return
+
+    val activeSource = remember(sources, activeSessionKey) {
+        sources.firstOrNull { it.sessionKey == activeSessionKey } ?: sources.last()
+    }
+    val orderedSources = remember(sources) {
+        sources.sortedWith(
+            compareBy<WhisperBubbleSource>(
+                { it.accountJid.trim().lowercase() },
+                { it.roomJid.trim().lowercase() },
+                { it.occupant.nickname.trim().lowercase() }
+            )
+        )
+    }
+    val totalUnreadCount = remember(sources) { sources.sumOf { it.unreadCount } }
+    val collapsedBadgeSource = remember(sources, activeSource) {
+        sources.filter { it.unreadCount > 0 }.maxByOrNull { it.lastMessageTime } ?: activeSource
+    }
+
+    val activeRoomMessages = remember(messagesByRoom, activeSource.accountJid, activeSource.roomJid) {
+        val normAcct = activeSource.accountJid.trim().substringBefore("/").lowercase()
+        val normRoom = activeSource.roomJid.trim().lowercase()
+        val compositeKey = if (normAcct.isNotBlank()) "$normAcct|$normRoom" else normRoom
+        messagesByRoom[compositeKey]
+            ?: messagesByRoom[normRoom]
+            ?: emptyList()
+    }
+
+    val activePartnerMessages = remember(activeRoomMessages, activeSource.occupant.nickname) {
+        val targetNick = activeSource.occupant.nickname
+        activeRoomMessages.filter { msg ->
+            msg.messageType == MessageType.WHISPER && (
+                (!msg.isMine && msg.senderNickname.equals(targetNick, ignoreCase = true)) ||
+                    (msg.isMine && msg.recipientNickname.equals(targetNick, ignoreCase = true))
+                )
+        }
+    }
 
     BackHandler(enabled = isExpanded) {
         onMinimize()
     }
 
     val density = LocalDensity.current
-
-    // Gather all whisper partners present in this room + active target (case-insensitive deduplication)
-    val whisperPartners = remember(allWhisperMessages, targetOccupant, availableOccupants) {
-        val partnerNames = linkedSetOf<String>()
-        partnerNames.add(targetOccupant.nickname)
-        allWhisperMessages.forEach { msg ->
-            if (msg.messageType == MessageType.WHISPER) {
-                val peer = if (msg.isMine) msg.recipientNickname else msg.senderNickname
-                if (!peer.isNullOrBlank()) {
-                    if (!partnerNames.any { it.equals(peer, ignoreCase = true) }) {
-                        partnerNames.add(peer)
-                    }
-                }
-            }
-        }
-        partnerNames.map { nick ->
-            if (nick.equals(targetOccupant.nickname, ignoreCase = true)) targetOccupant
-            else availableOccupants.find { it.nickname.equals(nick, ignoreCase = true) } ?: RoomOccupant(nickname = nick)
-        }
-    }
-
-    // Case-insensitive partner message filtering
-    val partnerMessages = remember(allWhisperMessages, targetOccupant.nickname) {
-        allWhisperMessages.filter { msg ->
-            msg.messageType == MessageType.WHISPER && (
-                (!msg.isMine && msg.senderNickname.equals(targetOccupant.nickname, ignoreCase = true)) ||
-                    (msg.isMine && msg.recipientNickname.equals(targetOccupant.nickname, ignoreCase = true))
-                )
-        }
-    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val containerWidthPx = with(density) { maxWidth.toPx() }
@@ -219,7 +267,7 @@ fun WhisperFloatingBubbleOverlay(
         val maxX = (containerWidthPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         val maxY = (containerHeightPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         val defaultX = maxX
-        val defaultY = with(density) { 84.dp.toPx() }.coerceIn(edgeMarginPx, maxY)
+        val defaultY = with(density) { defaultOffsetYDp.dp.toPx() }.coerceIn(edgeMarginPx, maxY)
 
         var dragOffsetX by rememberSaveable { mutableFloatStateOf(-1f) }
         var dragOffsetY by rememberSaveable { mutableFloatStateOf(-1f) }
@@ -229,7 +277,7 @@ fun WhisperFloatingBubbleOverlay(
         val latestDefaultX by rememberUpdatedState(defaultX)
         val latestDefaultY by rememberUpdatedState(defaultY)
 
-        // Expanded Full-Size Whisper Overlay
+        // Spacious Full-Size Whisper Overlay with slim compact controls
         AnimatedVisibility(
             visible = isExpanded,
             enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(200)),
@@ -237,24 +285,26 @@ fun WhisperFloatingBubbleOverlay(
             modifier = Modifier.fillMaxSize()
         ) {
             WhisperExpandedCard(
-                activePartner = targetOccupant,
-                partners = whisperPartners,
-                messages = partnerMessages,
+                activeSource = activeSource,
+                sources = orderedSources,
+                messages = activePartnerMessages,
                 isDark = isDark,
-                onSelectPartner = onSelectPartner,
+                onSelectSource = onSelectSource,
                 onMinimize = onMinimize,
-                onClose = onClose,
-                onSendWhisper = { text -> onSendWhisper(targetOccupant.nickname, text) },
+                onCloseSource = onCloseSource,
+                onCloseAll = onCloseAll,
+                onSendWhisper = onSendWhisper,
                 onTranslateClick = onTranslateClick,
                 onAttachClick = onAttachClick,
                 onAttachFile = onAttachFile,
                 onAttachPhoto = onAttachPhoto,
                 onShareLocation = onShareLocation,
-                onSendVoice = onSendVoice
+                onSendVoice = onSendVoice,
+                modifier = Modifier.fillMaxSize()
             )
         }
 
-        // Collapsed Draggable Air Bubble ("Gelembung Udara")
+        // Single Collapsed Draggable Air Bubble ("Gelembung Udara")
         AnimatedVisibility(
             visible = !isExpanded,
             enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.7f),
@@ -274,10 +324,11 @@ fun WhisperFloatingBubbleOverlay(
                 }
         ) {
             AirBubbleChatHead(
-                nickname = targetOccupant.nickname,
-                unreadCount = unreadCount,
+                activeSource = collapsedBadgeSource,
+                totalSources = sources.size,
+                totalUnreadCount = totalUnreadCount,
                 onClick = onExpand,
-                onClose = onClose
+                onCloseAll = onCloseAll
             )
         }
     }
@@ -285,10 +336,11 @@ fun WhisperFloatingBubbleOverlay(
 
 @Composable
 private fun AirBubbleChatHead(
-    nickname: String,
-    unreadCount: Int,
+    activeSource: WhisperBubbleSource,
+    totalSources: Int,
+    totalUnreadCount: Int,
     onClick: () -> Unit,
-    onClose: () -> Unit
+    onCloseAll: () -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val infiniteTransition = rememberInfiniteTransition(label = "air_bubble_float")
@@ -317,7 +369,9 @@ private fun AirBubbleChatHead(
             .size(72.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Iridescent spherical air bubble body
+        val avatarBitmap = rememberAvatarBitmapByKey(activeSource.effectiveAvatarKey)
+
+        // Single iridescent spherical air bubble body
         Box(
             modifier = Modifier
                 .size(62.dp)
@@ -332,79 +386,142 @@ private fun AirBubbleChatHead(
                 .testTag("whisper_floating_bubble"),
             contentAlignment = Alignment.Center
         ) {
+            if (avatarBitmap != null) {
+                Image(
+                    bitmap = avatarBitmap,
+                    contentDescription = activeSource.occupant.nickname,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape),
+                    contentScale = ContentScale.Crop
+                )
+            }
+
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val radius = size.minDimension / 2f
                 val center = Offset(size.width / 2f, size.height / 2f)
 
-                // Translucent iridescent air-bubble sphere
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFFECFEFF).copy(alpha = 0.42f),
-                            Color(0xFF38BDF8).copy(alpha = 0.48f),
-                            Color(0xFF8B5CF6).copy(alpha = 0.72f),
-                            Color(0xFF6D28D9).copy(alpha = 0.88f)
+                if (avatarBitmap != null) {
+                    // Subtle iridescent glass sheen over avatar so the bubble remains glossy & legible
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFECFEFF).copy(alpha = 0.14f),
+                                Color(0xFF38BDF8).copy(alpha = 0.08f),
+                                Color(0xFF6D28D9).copy(alpha = 0.24f)
+                            ),
+                            center = Offset(size.width * 0.32f, size.height * 0.28f),
+                            radius = radius * 1.35f
                         ),
-                        center = Offset(size.width * 0.32f, size.height * 0.28f),
-                        radius = radius * 1.35f
-                    ),
-                    radius = radius,
-                    center = center
-                )
+                        radius = radius,
+                        center = center
+                    )
+                } else {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFECFEFF).copy(alpha = 0.42f),
+                                Color(0xFF38BDF8).copy(alpha = 0.48f),
+                                Color(0xFF8B5CF6).copy(alpha = 0.72f),
+                                Color(0xFF6D28D9).copy(alpha = 0.88f)
+                            ),
+                            center = Offset(size.width * 0.32f, size.height * 0.28f),
+                            radius = radius * 1.35f
+                        ),
+                        radius = radius,
+                        center = center
+                    )
+                }
 
-                // Outer soap/air bubble shimmer rim
                 drawCircle(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.White.copy(alpha = 0.92f),
-                            Color(0xFF67E8F9).copy(alpha = if (unreadCount > 0) glowAlpha else 0.7f),
+                            Color(0xFF67E8F9).copy(alpha = if (totalUnreadCount > 0) glowAlpha else 0.75f),
                             Color(0xFFC084FC).copy(alpha = 0.85f)
                         )
                     ),
                     radius = radius - 1.5.dp.toPx(),
                     center = center,
-                    style = Stroke(width = 2.dp.toPx())
+                    style = Stroke(width = 2.2.dp.toPx())
                 )
 
-                // Glossy top-left specular air-bubble highlight
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = Color.White.copy(alpha = if (avatarBitmap != null) 0.42f else 0.72f),
                     radius = radius * 0.19f,
                     center = Offset(size.width * 0.30f, size.height * 0.26f)
                 )
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.45f),
+                    color = Color.White.copy(alpha = if (avatarBitmap != null) 0.24f else 0.45f),
                     radius = radius * 0.08f,
                     center = Offset(size.width * 0.22f, size.height * 0.42f)
                 )
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = nickname.take(2).uppercase(Locale.getDefault()),
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+            if (avatarBitmap != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFF0F172A).copy(alpha = 0.70f),
+                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.38f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = strings.whisper,
-                        tint = Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(9.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = strings.whisper,
+                            tint = Color.White,
+                            modifier = Modifier.size(8.dp)
+                        )
+                        if (totalSources > 1) {
+                            Text(
+                                text = "$totalSources",
+                                color = Color.White,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
                     Text(
-                        text = strings.whisper,
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = activeSource.occupant.nickname.take(2).uppercase(Locale.getDefault()),
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = strings.whisper,
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(9.dp)
+                        )
+                        Text(
+                            text = if (totalSources > 1) {
+                                "$totalSources"
+                            } else {
+                                strings.whisper
+                            },
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -416,7 +533,7 @@ private fun AirBubbleChatHead(
                 .offset(x = (-10).dp, y = (-10).dp)
                 .size(48.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onClose)
+                .clickable(onClick = onCloseAll)
                 .testTag("whisper_bubble_dismiss_mini"),
             contentAlignment = Alignment.Center
         ) {
@@ -437,8 +554,8 @@ private fun AirBubbleChatHead(
             }
         }
 
-        // Unread count badge at top-right
-        if (unreadCount > 0) {
+        // Total unread count badge at top-right
+        if (totalUnreadCount > 0) {
             Surface(
                 shape = CircleShape,
                 color = Color(0xFFEC4899),
@@ -449,7 +566,7 @@ private fun AirBubbleChatHead(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (unreadCount > 9) "9+" else unreadCount.toString(),
+                        text = if (totalUnreadCount > 9) "9+" else totalUnreadCount.toString(),
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
@@ -462,41 +579,63 @@ private fun AirBubbleChatHead(
 
 @Composable
 private fun WhisperExpandedCard(
-    activePartner: RoomOccupant,
-    partners: List<RoomOccupant>,
+    activeSource: WhisperBubbleSource,
+    sources: List<WhisperBubbleSource>,
     messages: List<XmppMessage>,
     isDark: Boolean,
-    onSelectPartner: (RoomOccupant) -> Unit,
+    onSelectSource: (sessionKey: String) -> Unit,
     onMinimize: () -> Unit,
-    onClose: () -> Unit,
-    onSendWhisper: (String) -> Unit,
+    onCloseSource: (sessionKey: String) -> Unit,
+    onCloseAll: () -> Unit,
+    onSendWhisper: (source: WhisperBubbleSource, text: String) -> Unit,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
     onAttachClick: (() -> Unit)? = null,
-    onAttachFile: ((android.net.Uri, String, Long, String, String) -> Unit)? = null,
-    onAttachPhoto: ((android.net.Uri, String, Long) -> Unit)? = null,
-    onShareLocation: ((Double, Double, String, String) -> Unit)? = null,
-    onSendVoice: ((java.io.File, Int) -> Unit)? = null
+    onAttachFile: ((WhisperBubbleSource, android.net.Uri, String, Long, String, String) -> Unit)? = null,
+    onAttachPhoto: ((WhisperBubbleSource, android.net.Uri, String, Long) -> Unit)? = null,
+    onShareLocation: ((WhisperBubbleSource, Double, Double, String, String) -> Unit)? = null,
+    onSendVoice: ((WhisperBubbleSource, java.io.File, Int) -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    var draft by remember(activePartner.nickname) { mutableStateOf("") }
-    var showEmojiKeyboard by remember(activePartner.nickname) { mutableStateOf(false) }
-    var showAttachMenu by remember(activePartner.nickname) { mutableStateOf(false) }
-    var showTranslationMenu by remember(activePartner.nickname) { mutableStateOf(false) }
-    var showLocationDialog by remember(activePartner.nickname) { mutableStateOf(false) }
-    var pendingAttachment by remember(activePartner.nickname) { mutableStateOf<PendingAttachment?>(null) }
-    var pendingTempAttachmentPath by remember(activePartner.nickname) { mutableStateOf<String?>(null) }
+    var draftsBySession by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val draft = draftsBySession[activeSource.sessionKey].orEmpty()
+    val setDraft: (String) -> Unit = { newValue ->
+        val key = activeSource.sessionKey
+        draftsBySession = if (newValue.isEmpty()) {
+            draftsBySession - key
+        } else {
+            draftsBySession + (key to newValue)
+        }
+    }
 
-    // Voice recording states (kept unkeyed so partner switches can cleanly cancel active recording)
+    LaunchedEffect(sources) {
+        val validKeys = sources.map { it.sessionKey }.toSet()
+        val stale = draftsBySession.keys.filterNot { it in validKeys }
+        if (stale.isNotEmpty()) {
+            draftsBySession = draftsBySession.filterKeys { it in validKeys }
+        }
+    }
+
+    var showEmojiKeyboard by remember(activeSource.sessionKey) { mutableStateOf(false) }
+    var showAttachMenu by remember(activeSource.sessionKey) { mutableStateOf(false) }
+    var showTranslationMenu by remember(activeSource.sessionKey) { mutableStateOf(false) }
+    var showLocationDialog by remember(activeSource.sessionKey) { mutableStateOf(false) }
+    var pendingAttachment by remember(activeSource.sessionKey) { mutableStateOf<PendingAttachment?>(null) }
+    var pendingTempAttachmentPath by remember(activeSource.sessionKey) { mutableStateOf<String?>(null) }
+    var actionTargetSource by remember { mutableStateOf<WhisperBubbleSource?>(null) }
+    val latestActiveSource by rememberUpdatedState(activeSource)
+
+    // Voice recording states (kept unkeyed so source switches can cleanly cancel active recording)
     var isRecording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var currentAmpRatio by remember { mutableFloatStateOf(0f) }
     val latestIsRecording by rememberUpdatedState(isRecording)
 
-    // Cancel any active voice recording if the user switches whisper partner
-    LaunchedEffect(activePartner.nickname) {
+    // Cancel any active voice recording if the user switches whisper source
+    LaunchedEffect(activeSource.sessionKey) {
         if (latestIsRecording) {
             VoiceRecorderManager.cancelRecording()
             isRecording = false
@@ -541,6 +680,7 @@ private fun WhisperExpandedCard(
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
+        val targetSrc = actionTargetSource ?: latestActiveSource
         if (success) {
             val uri = pendingCameraUri
             if (uri != null) {
@@ -548,7 +688,7 @@ private fun WhisperExpandedCard(
                 val fileName = file?.name ?: "camera_photo_${System.currentTimeMillis()}.jpg"
                 val fileSize = file?.length() ?: 0L
                 if (onAttachPhoto != null) {
-                    onAttachPhoto(uri, fileName, fileSize)
+                    onAttachPhoto(targetSrc, uri, fileName, fileSize)
                 } else {
                     pendingTempAttachmentPath = file?.absolutePath
                     pendingAttachment = resolvePendingAttachment(
@@ -568,6 +708,7 @@ private fun WhisperExpandedCard(
         }
         pendingCameraUri = null
         pendingCameraFilePath = null
+        actionTargetSource = null
     }
 
     val captureVideoLauncher = rememberLauncherForActivityResult(
@@ -592,6 +733,7 @@ private fun WhisperExpandedCard(
         }
         pendingVideoUri = null
         pendingVideoFilePath = null
+        actionTargetSource = null
     }
 
     val videoGalleryPickerLauncher = rememberLauncherForActivityResult(
@@ -604,6 +746,7 @@ private fun WhisperExpandedCard(
 
     val launchPhotoCapture: () -> Unit = {
         try {
+            actionTargetSource = latestActiveSource
             val photoFile = File(context.cacheDir, "whisper_photo_${System.currentTimeMillis()}.jpg")
             val uri = androidx.core.content.FileProvider.getUriForFile(
                 context,
@@ -616,12 +759,14 @@ private fun WhisperExpandedCard(
         } catch (e: Exception) {
             pendingCameraUri = null
             pendingCameraFilePath = null
+            actionTargetSource = null
             Toast.makeText(context, "${strings.photoSaveFailedPrefix} ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
     val launchVideoCapture: () -> Unit = {
         try {
+            actionTargetSource = latestActiveSource
             val videoFile = File(context.cacheDir, "whisper_video_${System.currentTimeMillis()}.mp4")
             val uri = androidx.core.content.FileProvider.getUriForFile(
                 context,
@@ -634,6 +779,7 @@ private fun WhisperExpandedCard(
         } catch (e: Exception) {
             pendingVideoUri = null
             pendingVideoFilePath = null
+            actionTargetSource = null
             Toast.makeText(context, "${AppRes.str(context, "video_save_failed_prefix")} ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
@@ -679,8 +825,10 @@ private fun WhisperExpandedCard(
     }
 
     val sendWhisperContact: (ContactAttachmentData?) -> Unit = { contact ->
+        val targetSrc = actionTargetSource ?: latestActiveSource
+        actionTargetSource = null
         if (contact != null) {
-            onSendWhisper(ContactAttachmentHelper.formatContactMessage(contact))
+            onSendWhisper(targetSrc, ContactAttachmentHelper.formatContactMessage(contact))
         } else {
             Toast.makeText(
                 context,
@@ -712,9 +860,11 @@ private fun WhisperExpandedCard(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
+            actionTargetSource = latestActiveSource
             pickContactLauncher.launch(null)
         } else {
             try {
+                actionTargetSource = latestActiveSource
                 fallbackPhonePickerLauncher.launch(
                     Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
                 )
@@ -728,7 +878,7 @@ private fun WhisperExpandedCard(
     val listState = rememberLazyListState()
     val lastWhisperId = uniqueMessages.lastOrNull()?.id
 
-    LaunchedEffect(activePartner.nickname, lastWhisperId, uniqueMessages.size) {
+    LaunchedEffect(activeSource.sessionKey, lastWhisperId, uniqueMessages.size) {
         if (uniqueMessages.isNotEmpty()) {
             val target = uniqueMessages.size - 1
             try {
@@ -752,13 +902,16 @@ private fun WhisperExpandedCard(
     val inputBgColor = if (isDark) Color(0xFF1C213E) else Color(0xFFFFFFFF)
     val inputBorderColor = if (isDark) Color(0xFFA78BFA) else Color(0xFF8B5CF6)
     val inputCursorColor = if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+    val activeOriginAccent = remember(activeSource.accountJid, activeSource.roomJid) {
+        sourceOriginAccent(activeSource.accountJid, activeSource.roomJid)
+    }
 
     Surface(
         shape = RoundedCornerShape(0.dp),
         color = Color.Transparent,
         contentColor = cardTextColor,
         shadowElevation = 0.dp,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .clayBackdrop(
                 isDark = isDark,
@@ -772,23 +925,24 @@ private fun WhisperExpandedCard(
                 indication = null,
                 onClick = {}
             )
+            .imePadding()
             .testTag("whisper_expanded_card")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Compact 3D Clay Header
+            // Compact 3D Clay Header for Active Whisper Source
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .claySurface(
-                        shape = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp),
+                        shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
                         isDark = isDark,
                         tintColor = if (isDark) Color(0xFF182040) else Color(0xFFEFF6FF),
-                        elevation = 6.dp,
-                        borderWidth = 1.2.dp,
-                        cornerRadius = 18.dp,
-                        accentGlow = Color(0xFF38BDF8)
+                        elevation = 5.dp,
+                        borderWidth = 1.dp,
+                        cornerRadius = 16.dp,
+                        accentGlow = activeOriginAccent
                     )
-                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -796,28 +950,40 @@ private fun WhisperExpandedCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
+                    val activeHeaderAvatar = rememberAvatarBitmapByKey(activeSource.effectiveAvatarKey)
                     Box(
                         modifier = Modifier
                             .size(30.dp)
                             .clayOrb(
                                 shape = CircleShape,
-                                ringColor = Color(0xFF38BDF8),
+                                ringColor = activeOriginAccent,
                                 isDark = isDark,
-                                elevation = 5.dp
+                                elevation = 4.dp
                             )
                             .background(
                                 Brush.radialGradient(
-                                    listOf(Color(0xFF38BDF8), Color(0xFF7C3AED))
+                                    listOf(activeOriginAccent, Color(0xFF7C3AED))
                                 )
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = activePartner.nickname.take(1).uppercase(Locale.getDefault()),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                        if (activeHeaderAvatar != null) {
+                            Image(
+                                bitmap = activeHeaderAvatar,
+                                contentDescription = activeSource.occupant.nickname,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Text(
+                                text = activeSource.occupant.nickname.take(1).uppercase(Locale.getDefault()),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -832,7 +998,7 @@ private fun WhisperExpandedCard(
                                 modifier = Modifier.size(11.dp)
                             )
                             Text(
-                                text = "@${activePartner.nickname}",
+                                text = "@${activeSource.occupant.nickname}",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 color = cardTextColor,
@@ -840,23 +1006,34 @@ private fun WhisperExpandedCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = strings.whisperCardTitle,
-                            fontSize = 11.sp,
-                            color = cardSubTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val headerOriginLine = buildString {
+                            if (activeSource.roomJid.isNotBlank()) {
+                                append(activeSource.roomShort)
+                            }
+                            if (activeSource.accountJid.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(activeSource.accountShort.ifBlank { activeSource.accountJid })
+                            }
+                        }
+                        if (headerOriginLine.isNotBlank()) {
+                            Text(
+                                text = headerOriginLine,
+                                fontSize = 10.sp,
+                                color = if (isDark) Color(0xFF93C5FD) else Color(0xFF0369A1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // Minimize to Floating Air Bubble
+                    // Minimize back into the single Floating Air Bubble
                     IconButton(
                         onClick = onMinimize,
                         modifier = Modifier.testTag("btn_minimize_whisper_bubble")
@@ -869,27 +1046,27 @@ private fun WhisperExpandedCard(
                         )
                     }
 
-                    // Explicit 'Akhiri' Button Pill
+                    // Close only this active source (switches to next remaining source or closes bubble)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = Color.Transparent,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .heightIn(min = 34.dp)
+                            .heightIn(min = 32.dp)
                             .claySurface(
                                 shape = RoundedCornerShape(12.dp),
                                 isDark = isDark,
                                 tintColor = closeTintColor,
-                                elevation = 4.dp,
+                                elevation = 3.dp,
                                 borderWidth = 1.dp,
                                 cornerRadius = 12.dp,
                                 accentGlow = Color(0xFFEF4444)
                             )
-                            .clickable(onClick = onClose)
+                            .clickable { onCloseSource(activeSource.sessionKey) }
                             .testTag("btn_close_whisper_bubble")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -902,7 +1079,7 @@ private fun WhisperExpandedCard(
                             Text(
                                 text = strings.endWhisper,
                                 color = closeAccentColor,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -910,40 +1087,163 @@ private fun WhisperExpandedCard(
                 }
             }
 
-            // Partner Switcher Pills (when multiple peers whispered in the room)
-            if (partners.size > 1) {
+            // Compact Horizontal Source Switcher Strip (shown whenever 2+ whisper sources are active)
+            if (sources.size > 1) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    partners.forEach { partner ->
-                        val selected = partner.nickname.equals(activePartner.nickname, ignoreCase = true)
+                    sources.forEach { source ->
+                        val selected = source.sessionKey == activeSource.sessionKey
+                        val originAccent = sourceOriginAccent(source.accountJid, source.roomJid)
                         Surface(
-                            onClick = { onSelectPartner(partner) },
-                            shape = RoundedCornerShape(50),
+                            onClick = { onSelectSource(source.sessionKey) },
+                            shape = RoundedCornerShape(12.dp),
                             color = Color.Transparent,
-                            modifier = Modifier.claySurface(
-                                shape = RoundedCornerShape(50),
-                                isDark = isDark,
-                                tintColor = if (selected) Color(0xFF7C3AED) else unselectedChipBg,
-                                elevation = if (selected) 5.dp else 3.dp,
-                                borderWidth = 1.1.dp,
-                                cornerRadius = 24.dp,
-                                accentGlow = if (selected) Color(0xFF38BDF8) else null,
-                                isSelected = selected
-                            )
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .widthIn(min = 112.dp, max = 185.dp)
+                                .claySurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    isDark = isDark,
+                                    tintColor = if (selected) {
+                                        if (isDark) Color(0xFF4C1D95) else Color(0xFF7C3AED)
+                                    } else {
+                                        unselectedChipBg
+                                    },
+                                    elevation = if (selected) 4.dp else 2.dp,
+                                    borderWidth = if (selected) 1.3.dp else 0.9.dp,
+                                    cornerRadius = 12.dp,
+                                    accentGlow = originAccent,
+                                    isSelected = selected
+                                )
+                                .testTag("whisper_source_tab_${source.sessionKey}")
                         ) {
-                            Text(
-                                text = "@${partner.nickname}",
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else cardSubTextColor,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(start = 7.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                val sourceAvatar = rememberAvatarBitmapByKey(source.effectiveAvatarKey)
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(originAccent.copy(alpha = 0.85f))
+                                        .border(1.2.dp, originAccent, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (sourceAvatar != null) {
+                                        Image(
+                                            bitmap = sourceAvatar,
+                                            contentDescription = source.occupant.nickname,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(CircleShape),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Text(
+                                            text = source.occupant.nickname.take(1).uppercase(Locale.getDefault()),
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f, fill = false)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "@${source.occupant.nickname}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) Color.White else cardTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (source.unreadCount > 0) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color(0xFFEC4899)
+                                            ) {
+                                                Text(
+                                                    text = if (source.unreadCount > 9) "9+" else source.unreadCount.toString(),
+                                                    color = Color.White,
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val originLabel = buildString {
+                                        append("#")
+                                        append(source.roomShort)
+                                        if (source.accountShort.isNotBlank()) {
+                                            append(" • ")
+                                            append(source.accountShort)
+                                        }
+                                    }
+                                    Text(
+                                        text = originLabel,
+                                        fontSize = 9.sp,
+                                        color = if (selected) Color(0xFFE0E7FF) else cardSubTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onCloseSource(source.sessionKey) }
+                                        .testTag("btn_close_source_${source.sessionKey}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = strings.whisperCloseSourceDesc,
+                                        tint = if (selected) Color.White.copy(alpha = 0.85f) else cardSubTextColor,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+                            }
                         }
+                    }
+
+                    // Compact "End All" pill at the end of the source strip
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .claySurface(
+                                shape = RoundedCornerShape(12.dp),
+                                isDark = isDark,
+                                tintColor = closeTintColor,
+                                elevation = 2.dp,
+                                borderWidth = 0.9.dp,
+                                cornerRadius = 12.dp,
+                                accentGlow = Color(0xFFEF4444)
+                            )
+                            .clickable(onClick = onCloseAll)
+                            .testTag("btn_close_all_whisper_sources")
+                    ) {
+                        Text(
+                            text = strings.whisperEndAllSources,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = closeAccentColor,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                        )
                     }
                 }
             }
@@ -972,7 +1272,7 @@ private fun WhisperExpandedCard(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "${strings.whisperHint} @${activePartner.nickname}",
+                            text = "${strings.whisperHint} @${activeSource.occupant.nickname}",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = cardSubTextColor,
@@ -1058,7 +1358,7 @@ private fun WhisperExpandedCard(
             AnimatedVisibility(visible = showEmojiKeyboard) {
                 EmojiKeyboard(
                     onEmojiSelected = { emoji ->
-                        draft += emoji
+                        setDraft(draft + emoji)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1081,7 +1381,7 @@ private fun WhisperExpandedCard(
                         isRecording = false
                         if (file != null && file.exists() && file.length() > 0) {
                             if (onSendVoice != null) {
-                                onSendVoice(file, duration)
+                                onSendVoice(latestActiveSource, file, duration)
                             } else {
                                 runCatching { file.delete() }
                                 Toast.makeText(context, strings.audioRecordFailedPrefix, Toast.LENGTH_SHORT).show()
@@ -1134,7 +1434,7 @@ private fun WhisperExpandedCard(
                         ) {
                             if (draft.isEmpty()) {
                                 Text(
-                                    text = "${strings.whisperTargetTo} @${activePartner.nickname}...",
+                                    text = "${strings.whisperTargetTo} @${activeSource.occupant.nickname}...",
                                     color = cardSubTextColor.copy(alpha = 0.78f),
                                     fontSize = 13.sp,
                                     maxLines = 1,
@@ -1143,7 +1443,7 @@ private fun WhisperExpandedCard(
                             }
                             BasicTextField(
                                 value = draft,
-                                onValueChange = { draft = it },
+                                onValueChange = { setDraft(it) },
                                 textStyle = TextStyle(
                                     color = cardTextColor,
                                     fontSize = 14.sp
@@ -1155,8 +1455,8 @@ private fun WhisperExpandedCard(
                                     onSend = {
                                         val trimmed = draft.trim()
                                         if (trimmed.isNotEmpty()) {
-                                            onSendWhisper(trimmed)
-                                            draft = ""
+                                            onSendWhisper(latestActiveSource, trimmed)
+                                            setDraft("")
                                             showEmojiKeyboard = false
                                         }
                                     }
@@ -1408,8 +1708,8 @@ private fun WhisperExpandedCard(
                                 onClick = {
                                     val trimmed = draft.trim()
                                     if (trimmed.isNotEmpty()) {
-                                        onSendWhisper(trimmed)
-                                        draft = ""
+                                        onSendWhisper(latestActiveSource, trimmed)
+                                        setDraft("")
                                         showEmojiKeyboard = false
                                     }
                                 },
@@ -1445,15 +1745,16 @@ private fun WhisperExpandedCard(
                 InteractiveMapPickerDialog(
                     onDismiss = { showLocationDialog = false },
                     onShareLocation = { lat, lng, label, desc ->
+                        val targetSrc = latestActiveSource
                         if (onShareLocation != null) {
-                            onShareLocation(lat, lng, label, desc)
+                            onShareLocation(targetSrc, lat, lng, label, desc)
                         } else {
                             val cleanLabel = label.trim().ifBlank { strings.currentLocationTitle }
                             val cleanDesc = desc.trim()
                             val header = if (cleanDesc.isNotBlank()) "📍 $cleanLabel\n$cleanDesc" else "📍 $cleanLabel"
                             val coordsFormatted = String.format(Locale.US, "%.6f,%.6f", lat, lng)
                             val locationText = "$header\nhttps://maps.google.com/?q=$coordsFormatted\ngeo:$coordsFormatted?z=16"
-                            onSendWhisper(locationText)
+                            onSendWhisper(targetSrc, locationText)
                         }
                         showLocationDialog = false
                     }
@@ -1474,13 +1775,13 @@ private fun WhisperExpandedCard(
                     },
                     onConfirm = { desc ->
                         if (onAttachFile != null) {
-                            onAttachFile(pending.uri, pending.fileName, pending.fileSize, pending.mimeType, desc)
+                            onAttachFile(latestActiveSource, pending.uri, pending.fileName, pending.fileSize, pending.mimeType, desc)
                         } else {
                             Toast.makeText(context, strings.attachment, Toast.LENGTH_SHORT).show()
                         }
                         pendingTempAttachmentPath = null
                         pendingAttachment = null
-                        draft = ""
+                        setDraft("")
                     }
                 )
             }

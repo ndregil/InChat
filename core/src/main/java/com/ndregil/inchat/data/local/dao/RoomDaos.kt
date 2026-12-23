@@ -16,10 +16,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface AccountDao {
-    @Query("SELECT * FROM accounts ORDER BY isActive DESC, lastActiveTime DESC")
+    @Query("SELECT * FROM accounts ORDER BY LOWER(jid) ASC")
     fun getAllAccounts(): Flow<List<AccountEntity>>
 
-    @Query("SELECT * FROM accounts ORDER BY isActive DESC, lastActiveTime DESC")
+    @Query("SELECT * FROM accounts ORDER BY LOWER(jid) ASC")
     suspend fun getAllAccountsList(): List<AccountEntity>
 
     @Query("SELECT * FROM accounts WHERE isActive = 1 ORDER BY lastActiveTime DESC LIMIT 1")
@@ -46,7 +46,7 @@ interface AccountDao {
     @Query("UPDATE accounts SET isActive = 1, lastActiveTime = :timestamp WHERE LOWER(jid) = LOWER(:jid)")
     suspend fun markAccountActive(jid: String, timestamp: Long)
 
-    @Query("UPDATE accounts SET isActive = :enabled, lastActiveTime = :timestamp WHERE LOWER(jid) = LOWER(:jid)")
+    @Query("UPDATE accounts SET isActive = :enabled, lastActiveTime = CASE WHEN :enabled = 1 THEN :timestamp ELSE lastActiveTime END WHERE LOWER(jid) = LOWER(:jid)")
     suspend fun setAccountEnabled(jid: String, enabled: Boolean, timestamp: Long = System.currentTimeMillis())
 
     @Transaction
@@ -286,6 +286,26 @@ interface MessageDao {
         ORDER BY timestamp ASC
     """)
     fun getRecentMessagesForRoomForAccount(accountJid: String, roomJid: String, limit: Int = 30): Flow<List<MessageEntity>>
+
+    @Query("""
+        SELECT * FROM (
+            SELECT * FROM messages
+            WHERE LOWER(roomJid) = LOWER(:roomJid) AND messageType = 'WHISPER'
+            ORDER BY timestamp DESC LIMIT :limit
+        )
+        ORDER BY timestamp ASC
+    """)
+    fun getRecentWhisperMessagesForRoom(roomJid: String, limit: Int = 60): Flow<List<MessageEntity>>
+
+    @Query("""
+        SELECT * FROM (
+            SELECT * FROM messages
+            WHERE LOWER(accountJid) = LOWER(:accountJid) AND LOWER(roomJid) = LOWER(:roomJid) AND messageType = 'WHISPER'
+            ORDER BY timestamp DESC LIMIT :limit
+        )
+        ORDER BY timestamp ASC
+    """)
+    fun getRecentWhisperMessagesForRoomForAccount(accountJid: String, roomJid: String, limit: Int = 60): Flow<List<MessageEntity>>
 
     @Query("SELECT MIN(timestamp) FROM messages WHERE LOWER(roomJid) = LOWER(:roomJid) AND messageType NOT IN ('SYSTEM_JOIN', 'SYSTEM_LEAVE')")
     suspend fun getEarliestMessageTimestamp(roomJid: String): Long?

@@ -1334,4 +1334,10 @@ object EnglishStrings : AppStrings {
     override val keepEditingBtn = "Keep Editing"
     override val showPasswordDesc = "Show passphrase"
     override val hidePasswordDesc = "Hide passphrase"
+    override val whisperSourcesCountFormat = "%1\$d sources"
+    override val whisperMoreSourcesFormat = "+%1\$d more"
+    override val whisperEndAllSources = "End All"
+    override val whisperCloseSourceDesc = "Close this private chat"
+    override val whisperSourceRoomPrefix = "Room"
+    override val whisperSourceAccountPrefix = "Account"
 }
