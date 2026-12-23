@@ -813,6 +813,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             .map { roomCompositeKey(it.accountJid, it.roomJid) }
             .toSet()
         val bookmarkedBare = configs.filter { it.isBookmarked && it.isGroupChat }.map { it.roomJid.lowercase() }.toSet()
+        val pairedConfigKeys = mutableSetOf<String>()
         val matched = rooms.filter { room ->
             room.isGroupChat && (
                 room.isBookmarked ||
@@ -826,6 +827,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                         (room.accountJid.isBlank() || it.accountJid.isBlank())
                 }
             if (cfg != null) {
+                pairedConfigKeys.add(roomCompositeKey(cfg.accountJid, cfg.roomJid))
                 room.copy(
                     name = cfg.roomName.takeIf { it.isNotBlank() } ?: room.name,
                     myNickname = cfg.nickname.takeIf { it.isNotBlank() } ?: room.myNickname,
@@ -840,8 +842,10 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }.filter { it.isGroupChat }
         val matchedKeys = matched.map { roomCompositeKey(it.accountJid, it.jid) }.toSet()
         val extraFromConfigs = configs.filter { cfg ->
+            val cfgKey = roomCompositeKey(cfg.accountJid, cfg.roomJid)
             cfg.isBookmarked && cfg.isGroupChat &&
-                !matchedKeys.contains(roomCompositeKey(cfg.accountJid, cfg.roomJid))
+                !matchedKeys.contains(cfgKey) &&
+                !pairedConfigKeys.contains(cfgKey)
         }.map { cfg ->
             XmppRoom(
                 jid = cfg.roomJid,

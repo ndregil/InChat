@@ -104,6 +104,7 @@ fun ManageBookmarksScreen(
     }
 
     var menuExpandedRoomKey by remember { mutableStateOf<String?>(null) }
+    var togglingAutoJoinKeys by remember { mutableStateOf(setOf<String>()) }
     var colorPickerRoomKey by rememberSaveable { mutableStateOf<String?>(null) }
     var renameRoomKey by rememberSaveable { mutableStateOf<String?>(null) }
     var editNickRoomKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -656,14 +657,27 @@ fun ManageBookmarksScreen(
                                         },
                                         leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) }
                                     )
+                                    val isTogglingAutoJoin = togglingAutoJoinKeys.contains(roomKey)
                                     DropdownMenuItem(
                                         text = { Text(if (room.isAutoJoin) strings.turnOffAutoJoin else strings.turnOnAutoJoin) },
+                                        enabled = !isTogglingAutoJoin,
+                                        modifier = Modifier.testTag("bookmark_toggle_autojoin_$roomKey"),
                                         onClick = {
+                                            if (isTogglingAutoJoin) return@DropdownMenuItem
                                             menuExpandedRoomKey = null
                                             val nextAutoJoin = !room.isAutoJoin
                                             if (onToggleAutoJoinWithResult != null) {
+                                                togglingAutoJoinKeys = togglingAutoJoinKeys + roomKey
                                                 onToggleAutoJoinWithResult(room, nextAutoJoin) { result ->
-                                                    result.onFailure { err ->
+                                                    togglingAutoJoinKeys = togglingAutoJoinKeys - roomKey
+                                                    result.onSuccess {
+                                                        val statusText = if (nextAutoJoin) {
+                                                            strings.autoJoinActive
+                                                        } else {
+                                                            strings.autoJoinInactive
+                                                        }
+                                                        android.widget.Toast.makeText(context, statusText, android.widget.Toast.LENGTH_SHORT).show()
+                                                    }.onFailure { err ->
                                                         val msg = err.localizedMessage ?: err.message ?: ""
                                                         val errText = if (msg.isNotBlank()) "${strings.bookmarkAutoJoinFailedPrefix} $msg" else strings.bookmarkAutoJoinFailedPrefix
                                                         android.widget.Toast.makeText(context, errText, android.widget.Toast.LENGTH_LONG).show()

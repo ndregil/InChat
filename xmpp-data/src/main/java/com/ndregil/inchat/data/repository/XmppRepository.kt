@@ -2745,11 +2745,13 @@ class XmppRepository(
         for (pendingUpsert in getPendingBookmarkSet("pending_bm_upsert", acct)) {
             val room = if (acct.isNotBlank()) {
                 database.roomDao().getRoomByJidForAccount(acct, pendingUpsert)
+                    ?: database.roomDao().getRoomByJidForAccount("", pendingUpsert)
             } else {
                 database.roomDao().getRoomByJid(pendingUpsert)
             }
             val cfg = if (acct.isNotBlank()) {
                 database.roomConfigDao().getRoomConfigSyncForAccount(acct, pendingUpsert)
+                    ?: database.roomConfigDao().getRoomConfigSyncForAccount("", pendingUpsert)
             } else {
                 database.roomConfigDao().getRoomConfigSync(pendingUpsert)
             }
@@ -2759,6 +2761,12 @@ class XmppRepository(
                 removePendingBookmarkOp("pending_bm_upsert", acct, pendingUpsert)
                 continue
             }
+            val pendingAutoJoin = when {
+                room != null && cfg != null -> room.isAutoJoin && cfg.isAutoJoin
+                cfg != null -> cfg.isAutoJoin
+                room != null -> room.isAutoJoin
+                else -> true
+            }
             val pushRes = session.smackMucManager.saveBookmark(
                 roomJid = pendingUpsert,
                 name = cfg?.roomName?.takeIf { it.isNotBlank() } ?: room?.name ?: pendingUpsert.substringBefore("@"),
@@ -2766,9 +2774,9 @@ class XmppRepository(
                     ?: room?.myNickname?.takeIf { it.isNotBlank() }
                     ?: session.accountModel.nickname,
                 password = cfg?.password ?: room?.password,
-                autoJoin = cfg?.isAutoJoin ?: room?.isAutoJoin ?: true
+                autoJoin = pendingAutoJoin
             )
-            if (pushRes.isSuccess) {
+            if (pushRes.isSuccess || isBookmarkStorageUnsupportedError(pushRes.exceptionOrNull())) {
                 removePendingBookmarkOp("pending_bm_upsert", acct, pendingUpsert)
             }
         }
@@ -6386,11 +6394,20 @@ class XmppRepository(
             database.roomDao().updateAutoJoinForAccount(targetAcct, cleanRoom, false)
             database.roomConfigDao().updateBookmarkForAccount(targetAcct, cleanRoom, false)
             database.roomConfigDao().updateAutoJoinForAccount(targetAcct, cleanRoom, false)
+            if (existingRoom != null && !existingRoom.accountJid.equals(targetAcct, ignoreCase = true)) {
+                database.roomDao().updateBookmarkForAccount(existingRoom.accountJid, cleanRoom, false)
+                database.roomDao().updateAutoJoinForAccount(existingRoom.accountJid, cleanRoom, false)
+            }
+            if (existingConfig != null && !existingConfig.accountJid.equals(targetAcct, ignoreCase = true)) {
+                database.roomConfigDao().updateBookmarkForAccount(existingConfig.accountJid, cleanRoom, false)
+                database.roomConfigDao().updateAutoJoinForAccount(existingConfig.accountJid, cleanRoom, false)
+            }
+        } else {
+            database.roomDao().updateBookmarkForAccount("", cleanRoom, false)
+            database.roomDao().updateAutoJoinForAccount("", cleanRoom, false)
+            database.roomConfigDao().updateBookmarkForAccount("", cleanRoom, false)
+            database.roomConfigDao().updateAutoJoinForAccount("", cleanRoom, false)
         }
-        database.roomDao().updateBookmark(cleanRoom, false)
-        database.roomDao().updateAutoJoin(cleanRoom, false)
-        database.roomConfigDao().updateBookmark(cleanRoom, false)
-        database.roomConfigDao().updateAutoJoin(cleanRoom, false)
 
         if (isGroup) {
             removePendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
@@ -6409,11 +6426,26 @@ class XmppRepository(
         return Result.success(Unit)
     }
 
+    private fun isBookmarkStorageUnsupportedError(error: Throwable?): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            if (cur is org.jivesoftware.smack.XMPPException.XMPPErrorException) {
+                val cond = cur.stanzaError?.condition
+                if (cond == org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable ||
+                    cond == org.jivesoftware.smack.packet.StanzaError.Condition.feature_not_implemented
+                ) {
+                    return true
+                }
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
     suspend fun updateRoomAutoJoin(roomJid: String, isAutoJoin: Boolean, accountJid: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanRoom = normalizeBareJid(roomJid)
         if (cleanRoom.isBlank()) return@withContext Result.failure(IllegalArgumentException("JID room tidak valid."))
         val acct = resolveAccountForRoom(cleanRoom, accountJid)
-        val session = resolveSession(acct, cleanRoom)
 
         val existingRoom = if (acct.isNotBlank()) {
             database.roomDao().getRoomByJidForAccount(acct, cleanRoom)
@@ -6427,13 +6459,50 @@ class XmppRepository(
         } else {
             database.roomConfigDao().getRoomConfigSync(cleanRoom)
         }
-        val targetAcct = existingRoom?.accountJid?.takeIf { it.isNotBlank() } ?: existingConfig?.accountJid?.takeIf { it.isNotBlank() } ?: acct
+        val targetAcct = existingRoom?.accountJid?.takeIf { it.isNotBlank() }
+            ?: existingConfig?.accountJid?.takeIf { it.isNotBlank() }
+            ?: acct
+        val session = resolveSession(targetAcct, cleanRoom)
+
+        val isBookmarked = (existingConfig?.isBookmarked == true) ||
+            (existingRoom?.isBookmarked == true) ||
+            (existingConfig == null && existingRoom == null)
+        val isGroup = existingRoom?.isGroupChat ?: existingConfig?.isGroupChat ?: isMucJid(cleanRoom, targetAcct)
+
+        if (isBookmarked && isGroup) {
+            removePendingBookmarkOp("pending_bm_del", targetAcct, cleanRoom)
+            if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
+                val res = session.smackMucManager.saveBookmark(
+                    roomJid = cleanRoom,
+                    name = existingConfig?.roomName?.takeIf { it.isNotBlank() }
+                        ?: existingRoom?.name?.takeIf { it.isNotBlank() }
+                        ?: cleanRoom.substringBefore("@"),
+                    nickname = existingConfig?.nickname?.takeIf { it.isNotBlank() }
+                        ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
+                        ?: session.accountModel.nickname,
+                    password = existingConfig?.password ?: existingRoom?.password,
+                    autoJoin = isAutoJoin
+                )
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()
+                    if (isBookmarkStorageUnsupportedError(err)) {
+                        removePendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
+                    } else {
+                        return@withContext Result.failure(err ?: IllegalStateException("Gagal memperbarui auto-join di server."))
+                    }
+                } else {
+                    removePendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
+                }
+            } else {
+                addPendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
+            }
+        }
 
         if (existingConfig != null) {
-            if (targetAcct.isNotBlank()) {
+            database.roomConfigDao().updateAutoJoinForAccount(existingConfig.accountJid, cleanRoom, isAutoJoin)
+            if (targetAcct.isNotBlank() && !existingConfig.accountJid.equals(targetAcct, ignoreCase = true)) {
                 database.roomConfigDao().updateAutoJoinForAccount(targetAcct, cleanRoom, isAutoJoin)
             }
-            database.roomConfigDao().updateAutoJoin(cleanRoom, isAutoJoin)
         } else {
             database.roomConfigDao().insertOrUpdateConfig(
                 RoomConfigEntity(
@@ -6443,45 +6512,21 @@ class XmppRepository(
                         ?: session.accountModel.nickname,
                     password = existingRoom?.password,
                     isAutoJoin = isAutoJoin,
-                    isBookmarked = existingRoom?.isBookmarked ?: true,
+                    isBookmarked = isBookmarked,
                     colorHex = existingRoom?.colorHex ?: randomColorForRoom(cleanRoom),
-                    isGroupChat = existingRoom?.isGroupChat ?: isMucJid(cleanRoom, targetAcct),
+                    isGroupChat = isGroup,
                     accountJid = targetAcct
                 )
             )
         }
 
         if (existingRoom != null) {
-            if (targetAcct.isNotBlank()) {
+            database.roomDao().updateAutoJoinForAccount(existingRoom.accountJid, cleanRoom, isAutoJoin)
+            if (targetAcct.isNotBlank() && !existingRoom.accountJid.equals(targetAcct, ignoreCase = true)) {
                 database.roomDao().updateAutoJoinForAccount(targetAcct, cleanRoom, isAutoJoin)
             }
-            database.roomDao().updateAutoJoin(cleanRoom, isAutoJoin)
         }
 
-        val isBookmarked = (existingConfig?.isBookmarked == true) || (existingRoom?.isBookmarked == true)
-        val isGroup = existingRoom?.isGroupChat ?: existingConfig?.isGroupChat ?: isMucJid(cleanRoom, acct)
-        if (isBookmarked && isGroup) {
-            removePendingBookmarkOp("pending_bm_del", acct, cleanRoom)
-            if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
-                val res = session.smackMucManager.saveBookmark(
-                    roomJid = cleanRoom,
-                    name = existingConfig?.roomName ?: existingRoom?.name ?: cleanRoom.substringBefore("@"),
-                    nickname = existingConfig?.nickname?.takeIf { it.isNotBlank() }
-                        ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
-                        ?: session.accountModel.nickname,
-                    password = existingConfig?.password ?: existingRoom?.password,
-                    autoJoin = isAutoJoin
-                )
-                if (res.isFailure) {
-                    addPendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
-                    return@withContext Result.failure(res.exceptionOrNull() ?: IllegalStateException("Gagal memperbarui auto-join di server."))
-                } else {
-                    removePendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
-                }
-            } else {
-                addPendingBookmarkOp("pending_bm_upsert", acct, cleanRoom)
-            }
-        }
         Result.success(Unit)
     }
 
@@ -6772,10 +6817,10 @@ class XmppRepository(
         }
 
         if (existingCfg != null) {
-            if (targetAcct.isNotBlank()) {
+            database.roomConfigDao().updatePasswordForAccount(existingCfg.accountJid, cleanRoom, cleanPass)
+            if (targetAcct.isNotBlank() && !existingCfg.accountJid.equals(targetAcct, ignoreCase = true)) {
                 database.roomConfigDao().updatePasswordForAccount(targetAcct, cleanRoom, cleanPass)
             }
-            database.roomConfigDao().updatePassword(cleanRoom, cleanPass)
         } else {
             database.roomConfigDao().insertOrUpdateConfig(
                 RoomConfigEntity(
@@ -6793,10 +6838,10 @@ class XmppRepository(
         }
 
         if (existingRoom != null) {
-            if (targetAcct.isNotBlank()) {
+            database.roomDao().updatePasswordForAccount(existingRoom.accountJid, cleanRoom, cleanPass)
+            if (targetAcct.isNotBlank() && !existingRoom.accountJid.equals(targetAcct, ignoreCase = true)) {
                 database.roomDao().updatePasswordForAccount(targetAcct, cleanRoom, cleanPass)
             }
-            database.roomDao().updatePassword(cleanRoom, cleanPass)
         }
         Result.success(Unit)
     }
