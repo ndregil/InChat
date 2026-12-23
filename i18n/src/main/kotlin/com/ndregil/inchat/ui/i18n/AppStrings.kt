@@ -1344,6 +1344,12 @@ interface AppStrings {
     val keepEditingBtn: String get() = "Keep Editing"
     val showPasswordDesc: String get() = "Show passphrase"
     val hidePasswordDesc: String get() = "Hide passphrase"
+    val whisperSourcesCountFormat: String get() = "%1\$d sources"
+    val whisperMoreSourcesFormat: String get() = "+%1\$d more"
+    val whisperEndAllSources: String get() = "End All"
+    val whisperCloseSourceDesc: String get() = "Close this private chat"
+    val whisperSourceRoomPrefix: String get() = "Room"
+    val whisperSourceAccountPrefix: String get() = "Account"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

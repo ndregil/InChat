@@ -53,6 +53,7 @@ class XmppAccountSession(
     val reconnectCheckMutex = Mutex()
     val pushRegistrationMutex = Mutex()
     val jelajahJoinMutex = Mutex()
+    val accountToggleMutex = Mutex()
     val listenerAttachLock = Any()
 
     @Volatile
@@ -119,6 +120,7 @@ class XmppAccountSession(
     var conflictRecoveryInProgress: Boolean = false
 
     val sessionEpoch = AtomicLong(0L)
+    val toggleGeneration = AtomicLong(0L)
 
     @Volatile
     var activeConnectJob: Job? = null

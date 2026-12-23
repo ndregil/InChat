@@ -249,7 +249,7 @@ import com.ndregil.inchat.ui.theme.OnlineGreen
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class RoomActionConfirmationType {
+internal enum class RoomActionConfirmationType {
     DELETE_ROOM_OR_BOOKMARK,
     CLEAR_CHAT_HISTORY,
     LEAVE_ROOM,
@@ -257,7 +257,7 @@ private enum class RoomActionConfirmationType {
     BLOCK_CONTACT
 }
 
-private data class RoomActionDialogUiData(
+internal data class RoomActionDialogUiData(
     val title: String,
     val message: String,
     val confirmText: String,
@@ -276,7 +276,7 @@ fun MultiRoomMainScreen(
     var isDirectConversationOpen by rememberSaveable { mutableStateOf(false) }
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var showRoomMenu by remember { mutableStateOf(false) }
-    var selectedCapsOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
+    val overlayState = remember { MultiRoomOverlayState() }
     var showAccountSettingsDirectly by rememberSaveable { mutableStateOf(initialNavIndex == 4) }
     var initialAccountTabSet by rememberSaveable { mutableIntStateOf(initialAccountTab) }
     var showBookmarksScreen by rememberSaveable { mutableStateOf(false) }
@@ -284,15 +284,11 @@ fun MultiRoomMainScreen(
     var showCustomThemeScreen by rememberSaveable { mutableStateOf(false) }
     var rosterSubTabRequest by rememberSaveable { mutableIntStateOf(1) }
     var rosterSubTabToken by rememberSaveable { mutableIntStateOf(0) }
-    var isConfigNicknameOnly by remember { mutableStateOf(false) }
-    var roomConfigInfo by remember { mutableStateOf<org.jivesoftware.smackx.muc.RoomInfo?>(null) }
     var pendingConfirmActionType by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomJid by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomName by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingConfirmRoomIsGroup by rememberSaveable { mutableStateOf(false) }
-    var roomLongPressMenuKey by remember { mutableStateOf<String?>(null) }
-    var changeNickTargetRoom by remember { mutableStateOf<XmppRoom?>(null) }
 
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
     val connectionError by viewModel.connectionError.collectAsStateWithLifecycle()
@@ -331,49 +327,27 @@ fun MultiRoomMainScreen(
     var expandedDirectAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
     val messages by viewModel.activeRoomMessages.collectAsStateWithLifecycle()
-    val stanzaLogs by viewModel.stanzaLogs.collectAsStateWithLifecycle()
     val directoryRooms by viewModel.directoryRooms.collectAsStateWithLifecycle()
     val directoryCurrentPage by viewModel.directoryCurrentPage.collectAsStateWithLifecycle()
     val directoryHasNextPage by viewModel.directoryHasNextPage.collectAsStateWithLifecycle()
     val directoryQuery by viewModel.directoryQuery.collectAsStateWithLifecycle()
     val hasLoadedDirectoryOnce by viewModel.hasLoadedDirectoryOnce.collectAsStateWithLifecycle()
     val isDirectoryLoading by viewModel.isDirectoryLoading.collectAsStateWithLifecycle()
-    val whisperTarget by viewModel.whisperTargetOccupant.collectAsStateWithLifecycle()
     val replyingToMessage by viewModel.replyingToMessage.collectAsStateWithLifecycle()
     val inputFocusTrigger by viewModel.inputFocusTrigger.collectAsStateWithLifecycle()
-    val moderationHistory by viewModel.managementRoomModerationHistory.collectAsStateWithLifecycle()
     val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
     val isBackupLoading by viewModel.isBackupLoading.collectAsStateWithLifecycle()
     val currentInput by viewModel.currentInputText.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
-    val isRosterOpen by viewModel.isRosterSheetOpen.collectAsStateWithLifecycle()
-    val isStanzaConsoleOpen by viewModel.isStanzaConsoleOpen.collectAsStateWithLifecycle()
-    val isJoinCreateOpen by viewModel.isJoinCreateDialogOpen.collectAsStateWithLifecycle()
     val discoverAccountJid by viewModel.discoverAccountJid.collectAsStateWithLifecycle()
     var joinCreatePreferredAccountJid by rememberSaveable { mutableStateOf("") }
-    val isThemeWallpaperOpen by viewModel.isThemeWallpaperDialogOpen.collectAsStateWithLifecycle()
-    val isRoomConfigOpen by viewModel.isRoomConfigOpen.collectAsStateWithLifecycle()
-    val isAdminPanelOpen by viewModel.isAdminPanelOpen.collectAsStateWithLifecycle()
-    val roomAdminInfo by viewModel.roomAdminInfo.collectAsStateWithLifecycle()
-    val roomServerConfig by viewModel.roomServerConfig.collectAsStateWithLifecycle()
-    val targetManagementRoom by viewModel.targetManagementRoom.collectAsStateWithLifecycle()
-    val isTopicModalOpen by viewModel.isTopicModalOpen.collectAsStateWithLifecycle()
     val isLoadingOlder by viewModel.isLoadingOlderMessages.collectAsStateWithLifecycle()
     val translationPrefs by viewModel.translationPreferences.collectAsStateWithLifecycle()
-    var showTopicDetailDialog by remember { mutableStateOf(false) }
-    var showAddAccountDialog by remember { mutableStateOf(false) }
-    var editTopicText by remember(isTopicModalOpen) { mutableStateOf(activeRoom?.topic ?: "") }
-    var isWhisperBubbleExpanded by rememberSaveable { mutableStateOf(false) }
-    var showOmemoSecurityDialog by remember { mutableStateOf(false) }
-    var omemoSecurityTargetJid by remember { mutableStateOf<String?>(null) }
-    var omemoSecurityTargetAccountJid by remember { mutableStateOf<String?>(null) }
     val omemoEnabledJids by viewModel.omemoEnabledJids.collectAsStateWithLifecycle()
     val omemoEnabledCompositeKeys by viewModel.omemoEnabledCompositeKeys.collectAsStateWithLifecycle()
     val contactOmemoSupport by viewModel.contactOmemoSupport.collectAsStateWithLifecycle()
     val contactOmemoSupportComposite by viewModel.contactOmemoSupportComposite.collectAsStateWithLifecycle()
-    val pendingOmemoBypass by viewModel.pendingOmemoBypass.collectAsStateWithLifecycle()
-    val pendingOmemoTrust by viewModel.pendingOmemoTrust.collectAsStateWithLifecycle()
     val blockedJids by viewModel.blockedJids.collectAsStateWithLifecycle()
     val rosterContactsList by viewModel.rosterContacts.collectAsStateWithLifecycle()
 
@@ -417,9 +391,6 @@ fun MultiRoomMainScreen(
             .distinctBy { "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}" }
             .sortedWith(compareBy({ it.accountJid.lowercase() }, { it.jid.lowercase() }))
     }
-    var selectedOccupantForMenu by remember { mutableStateOf<RoomOccupant?>(null) }
-    var selectedProfileOccupant by remember { mutableStateOf<Pair<RoomOccupant, org.jivesoftware.smackx.vcardtemp.packet.VCard?>?>(null) }
-    var isLoadingProfile by remember { mutableStateOf(false) }
     val roomPagerState = rememberPagerState(initialPage = 0) { activeWindows.size + 1 }
     val isDirectActive = isDirectConversationOpen && activeRoom?.let { !it.isGroupChat } == true
     val isInsideRoomConversation = activeNavIndex == 0 && (activeRoom?.isGroupChat == true && roomPagerState.currentPage > 0)
@@ -427,19 +398,16 @@ fun MultiRoomMainScreen(
     val showMainChatTabs = isChatMode && !isDirectActive && !isInsideRoomConversation
 
 
-    val rosterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val stanzaSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
 
     val isUploadingFile by viewModel.isUploadingFile.collectAsStateWithLifecycle()
-    var pendingAttachment by remember { mutableStateOf<com.ndregil.inchat.ui.components.PendingAttachment?>(null) }
 
     val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri?.let {
-            pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
+            overlayState.pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
                 context = context,
                 uri = it
             )
@@ -452,11 +420,6 @@ fun MultiRoomMainScreen(
         uri?.let { viewModel.updateAvatar(it) }
     }
 
-    var editVCardAccountJid by remember { mutableStateOf<String?>(null) }
-    var setStatusAccountJid by remember { mutableStateOf<String?>(null) }
-    var createStoryAccountJid by remember { mutableStateOf<String?>(null) }
-    var drawerViewingStoryTarget by remember { mutableStateOf<Triple<String, Boolean, String>?>(null) }
-    var pendingDrawerStoryActionJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var pendingStoryMediaAccountJid by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingStoryCameraPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingStoryCameraVideoPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -588,75 +551,6 @@ fun MultiRoomMainScreen(
         }
     }
 
-    val whisperRoomKey = remember(activeRoom?.accountJid, activeRoom?.jid) {
-        val acct = activeRoom?.accountJid?.trim()?.lowercase().orEmpty()
-        val jid = activeRoom?.jid?.trim()?.lowercase().orEmpty()
-        if (acct.isNotBlank()) "$acct|$jid" else jid
-    }
-    var lastReadWhisperIdByPartner by remember(whisperRoomKey) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(isWhisperBubbleExpanded, whisperTarget?.nickname, messages.size, messages.lastOrNull()?.id) {
-        val partnerNick = whisperTarget?.nickname?.trim()?.lowercase().orEmpty()
-        if (isWhisperBubbleExpanded && partnerNick.isNotBlank()) {
-            val latestIncomingId = messages.lastOrNull {
-                it.messageType == com.ndregil.inchat.data.model.MessageType.WHISPER &&
-                    !it.isMine &&
-                    it.senderNickname.equals(partnerNick, ignoreCase = true)
-            }?.id
-            if (latestIncomingId != null && lastReadWhisperIdByPartner[partnerNick] != latestIncomingId) {
-                lastReadWhisperIdByPartner = lastReadWhisperIdByPartner + (partnerNick to latestIncomingId)
-            }
-        }
-    }
-    val whisperUnreadCount = remember(messages, isWhisperBubbleExpanded, whisperTarget?.nickname, lastReadWhisperIdByPartner) {
-        if (isWhisperBubbleExpanded || whisperTarget == null) 0
-        else {
-            val partnerNick = whisperTarget?.nickname?.trim()?.lowercase().orEmpty()
-            val partnerIncoming = messages.filter {
-                it.messageType == com.ndregil.inchat.data.model.MessageType.WHISPER &&
-                    !it.isMine &&
-                    it.senderNickname.equals(partnerNick, ignoreCase = true)
-            }
-            val lastReadId = lastReadWhisperIdByPartner[partnerNick]
-            if (lastReadId == null) partnerIncoming.size
-            else {
-                val idx = partnerIncoming.indexOfLast { it.id == lastReadId }
-                if (idx == -1) partnerIncoming.size else (partnerIncoming.size - 1 - idx).coerceAtLeast(0)
-            }
-        }
-    }
-
-    var lastWhisperCheckRoomJid by remember { mutableStateOf<String?>(null) }
-    var roomChangedAtMs by remember { mutableStateOf(0L) }
-    var previousActiveRoomJid by remember { mutableStateOf<String?>(null) }
-
-    // Reset whisper target only when actively switching between different rooms
-    LaunchedEffect(activeRoom?.jid) {
-        val currentJid = activeRoom?.jid
-        roomChangedAtMs = System.currentTimeMillis()
-        lastWhisperCheckRoomJid = currentJid
-
-        val isDifferentRoom = previousActiveRoomJid != null &&
-            !previousActiveRoomJid.equals(currentJid, ignoreCase = true)
-        previousActiveRoomJid = currentJid
-
-        val pendingToken = viewModel.whisperNotificationToken.value
-        val isPendingForCurrentRoom = pendingToken != null &&
-            currentJid != null &&
-            pendingToken.roomJid.equals(currentJid, ignoreCase = true)
-
-        if (isDifferentRoom && !isPendingForCurrentRoom) {
-            viewModel.setWhisperTarget(null)
-            isWhisperBubbleExpanded = false
-        }
-    }
-
-    // Automatically expand whisper bubble when whisper target is set
-    LaunchedEffect(whisperTarget) {
-        if (whisperTarget != null) {
-            isWhisperBubbleExpanded = true
-        }
-    }
-
     // Handle token-based navigation for whispered notifications from status bar
     val whisperNotificationToken by viewModel.whisperNotificationToken.collectAsStateWithLifecycle()
     LaunchedEffect(whisperNotificationToken, activeWindows.size) {
@@ -693,8 +587,7 @@ fun MultiRoomMainScreen(
         )
 
         // 3. Set whisper target and expand the floating bubble
-        viewModel.setWhisperTarget(found)
-        isWhisperBubbleExpanded = true
+        viewModel.setWhisperTarget(found, roomJid = targetRoomJid, accountJid = targetAcct)
 
         // 4. Scroll HorizontalPager to target room page matching both roomJid and accountJid
         val targetIdx = activeWindows.indexOfFirst {
@@ -729,55 +622,7 @@ fun MultiRoomMainScreen(
         }
     }
 
-    // Update whisperTarget with real occupant once activeRoomOccupants finishes loading
     val currentOccupantsList by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
-    LaunchedEffect(currentOccupantsList, whisperTarget?.nickname) {
-        val target = whisperTarget ?: return@LaunchedEffect
-        if (target.jid.isBlank() || target.jid.endsWith("/${target.nickname}")) {
-            val matched = currentOccupantsList.find { it.nickname.equals(target.nickname, ignoreCase = true) }
-            if (matched != null && matched.jid.isNotBlank()) {
-                viewModel.setWhisperTarget(matched)
-            }
-        }
-    }
-
-    // Automatically open whisper session when incoming whisper arrives and no other partner is active
-    val lastIncomingMsg = messages.lastOrNull()
-    LaunchedEffect(lastIncomingMsg?.id, activeRoom?.jid, activeRoom?.accountJid) {
-        val currentRoomJid = activeRoom?.jid
-        val currentRoomAcct = activeRoom?.accountJid.orEmpty()
-        if (lastIncomingMsg == null || currentRoomJid.isNullOrBlank()) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        val sameAccount = currentRoomAcct.isBlank() || lastIncomingMsg.accountJid.isBlank() ||
-            lastIncomingMsg.accountJid.equals(currentRoomAcct, ignoreCase = true)
-        val justSwitchedRoom = !lastIncomingMsg.roomJid.equals(currentRoomJid, ignoreCase = true) ||
-            !sameAccount ||
-            (now - roomChangedAtMs) < 1_500L ||
-            lastWhisperCheckRoomJid != currentRoomJid
-        if (justSwitchedRoom) return@LaunchedEffect
-
-        val isRecent = (now - lastIncomingMsg.timestamp) <= 30_000L
-        if (lastIncomingMsg.messageType == com.ndregil.inchat.data.model.MessageType.WHISPER &&
-            !lastIncomingMsg.isMine &&
-            !lastIncomingMsg.isHistory &&
-            isRecent
-        ) {
-            val senderNick = lastIncomingMsg.senderNickname
-            val activeNick = whisperTarget?.nickname
-            // Do not hijack an active whisper session with a different partner
-            if (senderNick.isNotBlank() && (activeNick.isNullOrBlank() || activeNick.equals(senderNick, ignoreCase = true))) {
-                val found = currentOccupantsList.find { it.nickname.equals(senderNick, ignoreCase = true) }
-                    ?: com.ndregil.inchat.data.model.RoomOccupant(
-                        nickname = senderNick,
-                        jid = lastIncomingMsg.senderJid,
-                        avatarKey = lastIncomingMsg.avatarKey
-                    )
-                if (activeNick.isNullOrBlank()) {
-                    viewModel.setWhisperTarget(found)
-                }
-            }
-        }
-    }
 
     // Keep active room in sync with FcmPushManager to suppress redundant notifications
     LaunchedEffect(activeNavIndex, activeRoom?.jid, activeRoom?.isGroupChat, isDirectActive, roomPagerState.currentPage) {
@@ -822,7 +667,7 @@ fun MultiRoomMainScreen(
     LaunchedEffect(navigateToContactsToken) {
         if (navigateToContactsToken > 0L) {
             activeNavIndex = 2
-            showAddAccountDialog = false
+            overlayState.showAddAccountDialog = false
             showAccountSettingsDirectly = false
             showBookmarksScreen = false
             showCustomThemeScreen = false
@@ -835,7 +680,6 @@ fun MultiRoomMainScreen(
 
     // Show Toast for room config status
     val roomConfigStatus by viewModel.roomConfigStatus.collectAsStateWithLifecycle()
-    val isRoomConfigLoading by viewModel.isRoomConfigLoading.collectAsStateWithLifecycle()
     LaunchedEffect(roomConfigStatus) {
         val status = roomConfigStatus
         if (!status.isNullOrBlank()) {
@@ -854,11 +698,6 @@ fun MultiRoomMainScreen(
         }
     }
 
-    val ownersList by viewModel.ownersList.collectAsStateWithLifecycle()
-    val adminsList by viewModel.adminsList.collectAsStateWithLifecycle()
-    val membersList by viewModel.membersList.collectAsStateWithLifecycle()
-    val outcastsList by viewModel.outcastsList.collectAsStateWithLifecycle()
-    val isLoadingAffiliations by viewModel.isLoadingAffiliations.collectAsStateWithLifecycle()
     val roomConfigs by viewModel.roomConfigs.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -876,10 +715,10 @@ fun MultiRoomMainScreen(
             callFocusManager.clearFocus(force = true)
             callKeyboardController?.hide()
             showRoomMenu = false
-            showTopicDetailDialog = false
-            selectedOccupantForMenu = null
-            selectedProfileOccupant = null
-            selectedCapsOccupant = null
+            overlayState.showTopicDetailDialog = false
+            overlayState.selectedOccupantForMenu = null
+            overlayState.selectedProfileOccupant = null
+            overlayState.selectedCapsOccupant = null
             viewModel.isRosterSheetOpen.value = false
             if (drawerState.isOpen) {
                 drawerState.close()
@@ -961,6 +800,7 @@ fun MultiRoomMainScreen(
                         }
                     }
                     DrawerBrandHeader()
+                    HorizontalDivider(modifier = Modifier.padding(bottom = 10.dp))
                     DrawerStoriesSlider(
                         stories = stories,
                         rosterContacts = rosterContactsList,
@@ -971,24 +811,24 @@ fun MultiRoomMainScreen(
                         accountAvatars = drawerAccountAvatars,
                         onAddStory = {
                             val targetJid = currentAccount.jid.ifBlank { null }
-                            pendingDrawerStoryActionJob?.cancel()
-                            pendingDrawerStoryActionJob = coroutineScope.launch {
+                            overlayState.pendingDrawerStoryActionJob?.cancel()
+                            overlayState.pendingDrawerStoryActionJob = coroutineScope.launch {
                                 drawerState.close()
-                                createStoryAccountJid = targetJid
+                                overlayState.createStoryAccountJid = targetJid
                             }
                         },
                         onOpenStoryGroup = { group ->
-                            pendingDrawerStoryActionJob?.cancel()
-                            pendingDrawerStoryActionJob = coroutineScope.launch {
+                            overlayState.pendingDrawerStoryActionJob?.cancel()
+                            overlayState.pendingDrawerStoryActionJob = coroutineScope.launch {
                                 drawerState.close()
-                                drawerViewingStoryTarget = Triple(group.jid, false, group.stories.lastOrNull()?.accountJid.orEmpty())
+                                overlayState.drawerViewingStoryTarget = Triple(group.jid, false, group.stories.lastOrNull()?.accountJid.orEmpty())
                             }
                         },
                         onOpenStoryTarget = { jid, isMine, accountJid ->
-                            pendingDrawerStoryActionJob?.cancel()
-                            pendingDrawerStoryActionJob = coroutineScope.launch {
+                            overlayState.pendingDrawerStoryActionJob?.cancel()
+                            overlayState.pendingDrawerStoryActionJob = coroutineScope.launch {
                                 drawerState.close()
-                                drawerViewingStoryTarget = Triple(jid, isMine, accountJid)
+                                overlayState.drawerViewingStoryTarget = Triple(jid, isMine, accountJid)
                             }
                         }
                     )
@@ -1290,7 +1130,7 @@ fun MultiRoomMainScreen(
                         },
                         onAddAccount = {
                             viewModel.resetRegistrationState()
-                            showAddAccountDialog = true
+                            overlayState.showAddAccountDialog = true
                             coroutineScope.launch { drawerState.close() }
                         },
                         onRemoveAccount = { jid ->
@@ -1306,15 +1146,15 @@ fun MultiRoomMainScreen(
                             viewModel.reconnectAccount(jid)
                         },
                         onCreateStory = { jid ->
-                            createStoryAccountJid = jid
+                            overlayState.createStoryAccountJid = jid
                             coroutineScope.launch { drawerState.close() }
                         },
                         onSetStatus = { jid ->
-                            setStatusAccountJid = jid
+                            overlayState.setStatusAccountJid = jid
                             coroutineScope.launch { drawerState.close() }
                         },
                         onEditProfile = { jid ->
-                            editVCardAccountJid = jid
+                            overlayState.editVCardAccountJid = jid
                             coroutineScope.launch { drawerState.close() }
                         },
                         onEditAccount = { jid ->
@@ -1478,7 +1318,7 @@ fun MultiRoomMainScreen(
                                                     viewModel.selectRoom(currentRoom.jid)
                                                 }
                                                 viewModel.loadRoomInfo(currentRoom.jid, currentRoom.accountJid.ifBlank { null })
-                                                showTopicDetailDialog = true
+                                                overlayState.showTopicDetailDialog = true
                                             } else {
                                                 viewModel.isRosterSheetOpen.value = true
                                             }
@@ -1724,7 +1564,7 @@ fun MultiRoomMainScreen(
                                                 onClick = {
                                                     showRoomMenu = false
                                                     menuRoom?.let { viewModel.loadRoomInfo(it.jid, it.accountJid.ifBlank { null }) }
-                                                    showTopicDetailDialog = true
+                                                    overlayState.showTopicDetailDialog = true
                                                 }
                                             )
                                             DropdownMenuItem(
@@ -1766,16 +1606,16 @@ fun MultiRoomMainScreen(
                                                     showRoomMenu = false
                                                     menuRoom?.let { room ->
                                                         viewModel.clearTargetManagementRoom()
-                                                        roomConfigInfo = null
-                                                        isConfigNicknameOnly = true
+                                                        overlayState.roomConfigInfo = null
+                                                        overlayState.isConfigNicknameOnly = true
                                                         viewModel.isRoomConfigOpen.value = true
                                                         val requestedJid = room.jid
                                                         coroutineScope.launch {
                                                             val info = viewModel.repository.getRoomInfo(requestedJid, room.accountJid.ifBlank { null })
-                                                            if (viewModel.isRoomConfigOpen.value && isConfigNicknameOnly &&
+                                                            if (viewModel.isRoomConfigOpen.value && overlayState.isConfigNicknameOnly &&
                                                                 (activeRoom?.jid?.equals(requestedJid, ignoreCase = true) == true)
                                                             ) {
-                                                                roomConfigInfo = info.getOrNull()
+                                                                overlayState.roomConfigInfo = info.getOrNull()
                                                             }
                                                         }
                                                     }
@@ -1801,7 +1641,7 @@ fun MultiRoomMainScreen(
                                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                                     onClick = {
                                                         showRoomMenu = false
-                                                        editTopicText = menuRoom?.topic.orEmpty()
+                                                        overlayState.editTopicText = menuRoom?.topic.orEmpty()
                                                         viewModel.isTopicModalOpen.value = true
                                                     }
                                                 )
@@ -2112,22 +1952,22 @@ fun MultiRoomMainScreen(
                                                         viewModel.selectRoom(room.jid, room.accountJid.ifBlank { null })
                                                     },
                                                     onLongClick = {
-                                                        roomLongPressMenuKey = roomLongPressKey
+                                                        overlayState.roomLongPressMenuKey = roomLongPressKey
                                                     },
                                                     roomAvatar = roomAvatar,
                                                     themePrefs = themePrefs,
                                                     showAccountBadge = false
                                                 )
                                                 DropdownMenu(
-                                                    expanded = roomLongPressMenuKey == roomLongPressKey,
-                                                    onDismissRequest = { roomLongPressMenuKey = null },
+                                                    expanded = overlayState.roomLongPressMenuKey == roomLongPressKey,
+                                                    onDismissRequest = { overlayState.roomLongPressMenuKey = null },
                                                     modifier = Modifier.testTag("room_long_press_menu_${room.jid}")
                                                 ) {
                                                     DropdownMenuItem(
                                                         text = { Text(stringResource(R.string.room_action_clear_history)) },
                                                         leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null) },
                                                         onClick = {
-                                                            roomLongPressMenuKey = null
+                                                            overlayState.roomLongPressMenuKey = null
                                                             pendingConfirmActionType = RoomActionConfirmationType.CLEAR_CHAT_HISTORY.name
                                                             pendingConfirmRoomJid = room.jid
                                                             pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
@@ -2140,8 +1980,8 @@ fun MultiRoomMainScreen(
                                                         text = { Text(stringResource(R.string.room_action_change_nick)) },
                                                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                                         onClick = {
-                                                            roomLongPressMenuKey = null
-                                                            changeNickTargetRoom = room
+                                                            overlayState.roomLongPressMenuKey = null
+                                                            overlayState.changeNickTargetRoom = room
                                                         },
                                                         modifier = Modifier.testTag("room_menu_change_nick_${room.jid}")
                                                     )
@@ -2160,7 +2000,7 @@ fun MultiRoomMainScreen(
                                                             )
                                                         },
                                                         onClick = {
-                                                            roomLongPressMenuKey = null
+                                                            overlayState.roomLongPressMenuKey = null
                                                             pendingConfirmActionType = RoomActionConfirmationType.LEAVE_ROOM.name
                                                             pendingConfirmRoomJid = room.jid
                                                             pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
@@ -2185,7 +2025,7 @@ fun MultiRoomMainScreen(
                                     RoomOccupantsCapsBarHost(
                                         viewModel = viewModel,
                                         onOccupantClick = { occ -> 
-                                            selectedOccupantForMenu = occ
+                                            overlayState.selectedOccupantForMenu = occ
                                         },
                                         onOpenRosterClick = { viewModel.isRosterSheetOpen.value = true },
                                         onOpenRoomListClick = { viewModel.clearSelectedRoom() }
@@ -2284,7 +2124,7 @@ fun MultiRoomMainScreen(
                                                         onSenderClick = { senderNick ->
                                                             val found = currentOccupantsList.find { it.nickname.equals(senderNick, ignoreCase = true) }
                                                             if (found != null) {
-                                                                viewModel.setWhisperTarget(found)
+                                                                viewModel.setWhisperTarget(found, roomJid = room.jid, accountJid = room.accountJid)
                                                             }
                                                         },
                                                         onReplyClick = { replyMsg -> viewModel.setReplyMessage(replyMsg) },
@@ -2293,8 +2133,7 @@ fun MultiRoomMainScreen(
                                                             val targetNick = whisperMsg.senderNickname
                                                             val found = currentOccupantsList.find { it.nickname.equals(targetNick, ignoreCase = true) }
                                                                 ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = whisperMsg.senderJid, avatarKey = whisperMsg.avatarKey)
-                                                            viewModel.setWhisperTarget(found)
-                                                            isWhisperBubbleExpanded = true
+                                                            viewModel.setWhisperTarget(found, roomJid = room.jid, accountJid = room.accountJid)
                                                         },
                                                         onMentionClick = { nick -> viewModel.insertMention(nick) },
                                                          onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
@@ -2311,7 +2150,7 @@ fun MultiRoomMainScreen(
                                                                 ownAccountJid = currentAccount.jid
                                                             )
                                                             if (targets.isNotEmpty()) {
-                                                                isLoadingProfile = true
+                                                                overlayState.isLoadingProfile = true
                                                                 coroutineScope.launch {
                                                                     var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
                                                                     var fetchedAvatar: ByteArray? = null
@@ -2323,11 +2162,11 @@ fun MultiRoomMainScreen(
                                                                     if (profile != null && fetchedAvatar != null && profile.avatar == null) {
                                                                         profile.avatar = fetchedAvatar
                                                                     }
-                                                                    isLoadingProfile = false
-                                                                    selectedProfileOccupant = Pair(occ, profile)
+                                                                    overlayState.isLoadingProfile = false
+                                                                    overlayState.selectedProfileOccupant = Pair(occ, profile)
                                                                 }
                                                             } else {
-                                                                selectedProfileOccupant = Pair(occ, null)
+                                                                overlayState.selectedProfileOccupant = Pair(occ, null)
                                                             }
                                                         },
                                                         onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
@@ -2420,7 +2259,7 @@ fun MultiRoomMainScreen(
                                             onSendMessage = { viewModel.sendMessage(it) },
                                             onShareLocation = { lat, lng, label, desc -> viewModel.shareLocation(lat, lng, label, desc) },
                                             onAttachPhoto = { uri, name, size ->
-                                                pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
+                                                overlayState.pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
                                                     context = context,
                                                     uri = uri,
                                                     fallbackName = name,
@@ -2429,7 +2268,7 @@ fun MultiRoomMainScreen(
                                                 )
                                             },
                                             onAttachMedia = { uri, name, size, mime ->
-                                                pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
+                                                overlayState.pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
                                                     context = context,
                                                     uri = uri,
                                                     fallbackName = name.takeIf { it.isNotBlank() },
@@ -2458,9 +2297,9 @@ fun MultiRoomMainScreen(
                                             } else null,
                                             onOpenOmemoDetails = if (allowOmemoForRoom) {
                                                 {
-                                                    omemoSecurityTargetJid = room.jid
-                                                    omemoSecurityTargetAccountJid = room.accountJid
-                                                    showOmemoSecurityDialog = true
+                                                    overlayState.omemoSecurityTargetJid = room.jid
+                                                    overlayState.omemoSecurityTargetAccountJid = room.accountJid
+                                                    overlayState.showOmemoSecurityDialog = true
                                                 }
                                             } else null
                                         )
@@ -2469,67 +2308,6 @@ fun MultiRoomMainScreen(
                                 }
                             }
                         }
-                    }
-
-                    // Floating Air Bubble ("Gelembung Udara") for room whispers (full-area when expanded)
-                    val activeWhisperTarget = whisperTarget
-                    if (activeWhisperTarget != null) {
-                        val whisperPartnerNick = activeWhisperTarget.nickname
-                        com.ndregil.inchat.ui.components.WhisperFloatingBubbleOverlay(
-                            targetOccupant = activeWhisperTarget,
-                            allWhisperMessages = messages,
-                            availableOccupants = currentOccupantsList,
-                            unreadCount = whisperUnreadCount,
-                            isExpanded = isWhisperBubbleExpanded,
-                            onExpand = { isWhisperBubbleExpanded = true },
-                            onMinimize = { isWhisperBubbleExpanded = false },
-                            onClose = {
-                                isWhisperBubbleExpanded = false
-                                viewModel.setWhisperTarget(null)
-                            },
-                            onSelectPartner = { occ -> viewModel.setWhisperTarget(occ) },
-                            onSendWhisper = { targetNick, text ->
-                                viewModel.sendWhisper(targetNick, text)
-                            },
-                            onTranslateClick = { translateMsg ->
-                                viewModel.translateMessage(translateMsg.id)
-                            },
-                            onAttachFile = { uri, fileName, fileSize, mimeType, desc ->
-                                viewModel.sendWhisperFile(
-                                    targetNickname = whisperPartnerNick,
-                                    uri = uri,
-                                    fileName = fileName,
-                                    fileSize = fileSize,
-                                    mimeType = mimeType,
-                                    description = desc
-                                )
-                            },
-                            onAttachPhoto = { uri, fileName, fileSize ->
-                                viewModel.sendWhisperFile(
-                                    targetNickname = whisperPartnerNick,
-                                    uri = uri,
-                                    fileName = fileName,
-                                    fileSize = fileSize,
-                                    mimeType = "image/jpeg"
-                                )
-                            },
-                            onShareLocation = { lat, lng, label, desc ->
-                                val cleanLabel = label.trim().ifBlank { strings.currentLocationTitle }
-                                val cleanDesc = desc.trim()
-                                val header = if (cleanDesc.isNotBlank()) "📍 $cleanLabel\n$cleanDesc" else "📍 $cleanLabel"
-                                val coordsFormatted = String.format(java.util.Locale.US, "%.6f,%.6f", lat, lng)
-                                val locationText = "$header\nhttps://maps.google.com/?q=$coordsFormatted\ngeo:$coordsFormatted?z=16"
-                                viewModel.sendWhisper(whisperPartnerNick, locationText)
-                            },
-                            onSendVoice = { audioFile, durationSeconds ->
-                                viewModel.sendWhisperVoice(
-                                    targetNickname = whisperPartnerNick,
-                                    audioFile = audioFile,
-                                    durationSeconds = durationSeconds
-                                )
-                            },
-                            isDark = isDarkMode
-                        )
                     }
                 }
             }
@@ -3019,9 +2797,9 @@ fun MultiRoomMainScreen(
                                         val warningLockColor = Color(0xFFF59E0B)
                                         IconButton(
                                             onClick = {
-                                                omemoSecurityTargetJid = bareDirectJid.ifBlank { directTargetJid }
-                                                omemoSecurityTargetAccountJid = directAccountJid
-                                                showOmemoSecurityDialog = true
+                                                overlayState.omemoSecurityTargetJid = bareDirectJid.ifBlank { directTargetJid }
+                                                overlayState.omemoSecurityTargetAccountJid = directAccountJid
+                                                overlayState.showOmemoSecurityDialog = true
                                             },
                                             modifier = Modifier
                                                 .size(44.dp)
@@ -3087,9 +2865,9 @@ fun MultiRoomMainScreen(
                                                     },
                                                     onClick = {
                                                         showDirectMenu = false
-                                                        omemoSecurityTargetJid = bareDirectJid.ifBlank { directTargetJid }
-                                                        omemoSecurityTargetAccountJid = directAccountJid
-                                                        showOmemoSecurityDialog = true
+                                                        overlayState.omemoSecurityTargetJid = bareDirectJid.ifBlank { directTargetJid }
+                                                        overlayState.omemoSecurityTargetAccountJid = directAccountJid
+                                                        overlayState.showOmemoSecurityDialog = true
                                                     }
                                                 )
                                                 val isCurrentBookmarked = activeRoom?.isBookmarked == true
@@ -3341,7 +3119,7 @@ fun MultiRoomMainScreen(
                                                             ownAccountJid = currentAccount.jid
                                                         )
                                                         if (targets.isNotEmpty()) {
-                                                            isLoadingProfile = true
+                                                            overlayState.isLoadingProfile = true
                                                             coroutineScope.launch {
                                                                 var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
                                                                 var fetchedAvatar: ByteArray? = null
@@ -3353,11 +3131,11 @@ fun MultiRoomMainScreen(
                                                                 if (profile != null && fetchedAvatar != null && profile.avatar == null) {
                                                                     profile.avatar = fetchedAvatar
                                                                 }
-                                                                isLoadingProfile = false
-                                                                selectedProfileOccupant = Pair(occ, profile)
+                                                                overlayState.isLoadingProfile = false
+                                                                overlayState.selectedProfileOccupant = Pair(occ, profile)
                                                             }
                                                         } else {
-                                                            selectedProfileOccupant = Pair(occ, null)
+                                                            overlayState.selectedProfileOccupant = Pair(occ, null)
                                                         }
                                                     },
                                                     onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
@@ -3400,7 +3178,7 @@ fun MultiRoomMainScreen(
                                     onSendMessage = { viewModel.sendMessage(it) },
                                     onShareLocation = { lat, lng, label, desc -> viewModel.shareLocation(lat, lng, label, desc) },
                                     onAttachPhoto = { uri, name, size ->
-                                        pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
+                                        overlayState.pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
                                             context = context,
                                             uri = uri,
                                             fallbackName = name,
@@ -3409,7 +3187,7 @@ fun MultiRoomMainScreen(
                                         )
                                     },
                                     onAttachMedia = { uri, name, size, mime ->
-                                        pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
+                                        overlayState.pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
                                             context = context,
                                             uri = uri,
                                             fallbackName = name.takeIf { it.isNotBlank() },
@@ -3446,9 +3224,9 @@ fun MultiRoomMainScreen(
                                         }
                                     },
                                     onOpenOmemoDetails = {
-                                        omemoSecurityTargetJid = activeRoom?.jid?.trim()?.substringBefore("/")?.lowercase()
-                                        omemoSecurityTargetAccountJid = activeRoom?.accountJid
-                                        showOmemoSecurityDialog = true
+                                        overlayState.omemoSecurityTargetJid = activeRoom?.jid?.trim()?.substringBefore("/")?.lowercase()
+                                        overlayState.omemoSecurityTargetAccountJid = activeRoom?.accountJid
+                                        overlayState.showOmemoSecurityDialog = true
                                     }
                                 )
                             }
@@ -3900,7 +3678,7 @@ fun MultiRoomMainScreen(
                             onSwitchAccount = { jid -> viewModel.switchToSavedAccount(jid) },
                             onAddAccount = {
                                 viewModel.resetRegistrationState()
-                                showAddAccountDialog = true
+                                overlayState.showAddAccountDialog = true
                             },
                             onRemoveAccount = { jid -> viewModel.removeSavedAccount(jid) },
                             accountConnectionStatuses = accountConnectionStatuses,
@@ -3916,13 +3694,13 @@ fun MultiRoomMainScreen(
                                 showAccountSettingsDirectly = true
                             },
                             onCreateStory = { jid ->
-                                createStoryAccountJid = jid
+                                overlayState.createStoryAccountJid = jid
                             },
                             onSetStatus = { jid ->
-                                setStatusAccountJid = jid
+                                overlayState.setStatusAccountJid = jid
                             },
                             onEditProfile = { jid ->
-                                editVCardAccountJid = jid
+                                overlayState.editVCardAccountJid = jid
                             },
                             getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
                             avatarRevision = settingsAvatarRev,
@@ -4019,6 +3797,15 @@ fun MultiRoomMainScreen(
                     )
                 }
             }
+
+            GlobalWhisperFloatingBubblesHost(
+                viewModel = viewModel,
+                activeRoom = activeRoom,
+                activeRoomMessages = messages,
+                currentOccupantsList = currentOccupantsList,
+                needsTopInset = !(activeNavIndex == 0 || (activeNavIndex == 1 && !isDirectActive)),
+                isDarkMode = isDarkMode
+            )
         }
     }
     }
@@ -4064,1598 +3851,94 @@ fun MultiRoomMainScreen(
         }
     }
 
-    // Modal Bottom Sheets & Dialogs
-    selectedOccupantForMenu?.let { occ ->
-        val roomSnapshot = activeRoom
-        OccupantActionDialog(
-            occupant = occ,
-            roomJid = roomSnapshot?.jid ?: "",
-            onDismiss = { selectedOccupantForMenu = null },
-            onMention = {
-                viewModel.insertMention(occ.nickname)
-            },
-            onWhisper = {
-                viewModel.setWhisperTarget(occ)
-            },
-            onQueryVersion = {
-                // Open ClientCapsDialog directly for this occupant
-                val populatedOcc = if (occ.fullJid.isBlank() && roomSnapshot != null && occ.nickname.isNotBlank()) {
-                    occ.copy(fullJid = "${roomSnapshot.jid}/${occ.nickname}")
-                } else occ
-                selectedCapsOccupant = populatedOcc
-            },
-            onViewProfile = {
-                val targets = resolveProfileLookupTargets(
-                    occupantJid = occ.jid,
-                    occupantFullJid = occ.fullJid,
-                    roomJid = roomSnapshot?.jid ?: "",
-                    nickname = occ.nickname,
-                    isMe = occ.isMe,
-                    ownAccountJid = currentAccount.jid
-                )
-                if (targets.isNotEmpty()) {
-                    isLoadingProfile = true
-                    coroutineScope.launch {
-                        var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
-                        var fetchedAvatar: ByteArray? = null
-                        for (t in targets) {
-                            if (profile == null) profile = viewModel.repository.loadVCard(t)
-                            if (fetchedAvatar == null) fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(t)
-                            if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
-                        }
-                        if (profile != null && fetchedAvatar != null && profile.avatar == null) {
-                            profile.avatar = fetchedAvatar
-                        }
-                        isLoadingProfile = false
-                        selectedProfileOccupant = Pair(occ, profile)
-                    }
-                } else {
-                    selectedProfileOccupant = Pair(occ, null)
-                }
-            }
-        )
-    }
+    PrimaryDialogsHost(
+        viewModel = viewModel,
+        activeRoom = activeRoom,
+        currentAccount = currentAccount,
+        savedAccounts = savedAccounts,
+        rosterContactsList = rosterContactsList,
+        accountConnectionStatuses = accountConnectionStatuses,
+        focusedConnectionStatus = focusedConnectionStatus,
+        selectedOccupantForMenu = overlayState.selectedOccupantForMenu,
+        onClearSelectedOccupantForMenu = { overlayState.selectedOccupantForMenu = null },
+        onSetCapsOccupant = { overlayState.selectedCapsOccupant = it },
+        isLoadingProfile = overlayState.isLoadingProfile,
+        onSetLoadingProfile = { overlayState.isLoadingProfile = it },
+        selectedProfileOccupant = overlayState.selectedProfileOccupant,
+        onSetSelectedProfileOccupant = { overlayState.selectedProfileOccupant = it },
+        drawerViewingStoryTarget = overlayState.drawerViewingStoryTarget,
+        onClearDrawerViewingStoryTarget = { overlayState.drawerViewingStoryTarget = null },
+        onNavigateToDirectChat = { activeNavIndex = 1 },
+        createStoryAccountJid = overlayState.createStoryAccountJid,
+        onSetCreateStoryAccountJid = { overlayState.createStoryAccountJid = it },
+        onLaunchStoryMediaPicker = { jid, req ->
+            pendingStoryMediaAccountJid = jid
+            accountStoryMediaPicker.launch(req)
+        },
+        onRequestStoryCamera = { mode, jid -> requestStoryCamera(mode, jid) },
+        setStatusAccountJid = overlayState.setStatusAccountJid,
+        onClearSetStatusAccountJid = { overlayState.setStatusAccountJid = null },
+        editVCardAccountJid = overlayState.editVCardAccountJid,
+        onClearEditVCardAccountJid = { overlayState.editVCardAccountJid = null }
+    )
 
-    // Loading overlay for profile fetch
-    if (isLoadingProfile) {
-        ClayAlertDialog(
-            onDismissRequest = { isLoadingProfile = false },
-            title = { Text(strings.loadingProfileTitle) },
-            text = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    Text(strings.fetchingVcardDesc)
-                }
-            },
-            confirmButton = {}
-        )
-    }
+    RoomManagementDialogsHost(
+        viewModel = viewModel,
+        activeRoom = activeRoom,
+        roomConfigs = roomConfigs,
+        isConfigNicknameOnly = overlayState.isConfigNicknameOnly,
+        roomConfigInfo = overlayState.roomConfigInfo,
+        onClearConfigNicknameOnly = { overlayState.isConfigNicknameOnly = false },
+        onClearRoomConfigInfo = { overlayState.roomConfigInfo = null }
+    )
 
-    // Story viewer triggered from the navigation drawer slider (reactive to live updates)
-    val drawerViewerStories by viewModel.stories.collectAsStateWithLifecycle()
-    val drawerViewerAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-    val drawerViewerMyAvatar by viewModel.myAvatar.collectAsStateWithLifecycle()
-    val liveDrawerViewingGroup = remember(
-        drawerViewingStoryTarget,
-        drawerViewerStories,
-        rosterContactsList,
-        savedAccounts,
-        currentAccount.jid,
-        drawerViewerMyAvatar,
-        drawerViewerAvatarRev,
-        strings.myStatus
-    ) {
-        val target = drawerViewingStoryTarget ?: return@remember null
-        val (targetJidRaw, isMineTarget, targetAccountRaw) = target
-        val targetJid = targetJidRaw.trim().substringBefore("/").lowercase()
-        val targetAccount = targetAccountRaw.trim().substringBefore("/").lowercase()
-        val ownJids = buildSet {
-            currentAccount.jid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() }?.let(::add)
-            savedAccounts.forEach { acc ->
-                acc.jid.trim().substringBefore("/").lowercase().takeIf { it.isNotBlank() }?.let(::add)
-            }
-        }
-        if (isMineTarget) {
-            val ownList = drawerViewerStories.filter {
-                val senderClean = it.senderJid.trim().substringBefore("/").lowercase()
-                val acctClean = it.accountJid.trim().substringBefore("/").lowercase()
-                (it.isMine || ownJids.contains(senderClean)) &&
-                    (targetAccount.isBlank() || acctClean == targetAccount || senderClean == targetAccount)
-            }
-                .sortedByDescending { it.isMine }
-                .distinctBy { it.id }
-                .sortedBy { it.timestamp }
-            if (ownList.isEmpty()) null
-            else {
-                val resolvedAvatar = viewModel.getAccountAvatar(targetAccount.ifBlank { currentAccount.jid })
-                    ?: drawerViewerMyAvatar
-                    ?: ownList.lastOrNull()?.senderAvatar
-                val label = if (targetAccount.isNotBlank() && savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }.size > 1) {
-                    targetAccount.substringBefore("@")
-                } else {
-                    strings.myStatus
-                }
-                com.ndregil.inchat.data.model.ContactStoryGroup(
-                    jid = targetAccount.ifBlank { currentAccount.jid.trim().substringBefore("/").lowercase() },
-                    name = label,
-                    avatar = resolvedAvatar,
-                    stories = ownList
-                )
-            }
-        } else {
-            val contactList = drawerViewerStories.filter {
-                val senderClean = it.senderJid.trim().substringBefore("/").lowercase()
-                !it.isMine && !ownJids.contains(senderClean) && senderClean == targetJid
-            }
-                .sortedBy { it.timestamp }
-            if (contactList.isEmpty()) null
-            else {
-                val contact = rosterContactsList.find {
-                    it.jid.trim().substringBefore("/").equals(targetJid, ignoreCase = true)
-                }
-                val name = contact?.displayName?.takeIf { it.isNotBlank() }
-                    ?: contactList.lastOrNull()?.senderName?.ifBlank { targetJid.substringBefore("@") }
-                    ?: targetJid.substringBefore("@")
-                com.ndregil.inchat.data.model.ContactStoryGroup(
-                    jid = targetJid,
-                    name = name,
-                    avatar = contact?.avatar ?: contactList.lastOrNull()?.senderAvatar,
-                    stories = contactList
-                )
-            }
-        }
-    }
-    LaunchedEffect(drawerViewingStoryTarget, liveDrawerViewingGroup) {
-        if (drawerViewingStoryTarget != null && liveDrawerViewingGroup == null) {
-            drawerViewingStoryTarget = null
-        }
-    }
-    liveDrawerViewingGroup?.let { group ->
-        val replyAccountJid = drawerViewingStoryTarget?.third?.takeIf { it.isNotBlank() }
-            ?: group.stories.lastOrNull()?.accountJid?.takeIf { it.isNotBlank() }
-        StoryViewerDialog(
-            storyGroup = group,
-            onDismiss = { drawerViewingStoryTarget = null },
-            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
-            onDeleteStory = { storyId ->
-                viewModel.deleteStory(storyId)
-            },
-            onReplyClick = { jid, name ->
-                drawerViewingStoryTarget = null
-                viewModel.startDirectChat(jid, name, replyAccountJid)
-                activeNavIndex = 1
-            }
-        )
-    }
-
-    // Create Story Choice Dialog (per JID)
-    createStoryAccountJid?.let { targetJid ->
-        ClayAlertDialog(
-            onDismissRequest = { createStoryAccountJid = null },
-            title = {
-                Column {
-                    Text(
-                        text = strings.createStoryDialogTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }.size <= 1) {
-                        Text(
-                            text = targetJid,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    com.ndregil.inchat.ui.components.AccountDropdownSelector(
-                        label = strings.postAsAccountPrefix,
-                        accounts = savedAccounts,
-                        selectedAccountJid = targetJid,
-                        onSelectAccountJid = { selectedJid ->
-                            createStoryAccountJid = selectedJid
-                        },
-                        accountConnectionStatuses = accountConnectionStatuses,
-                        testTagPrefix = "create_story_dialog_account"
-                    )
-                    Surface(
-                        onClick = {
-                            val jid = targetJid
-                            createStoryAccountJid = null
-                            viewModel.openTextStoryComposer(jid)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .testTag("create_story_text_option")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.TextFields,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.createTextStoryOption,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = strings.createTextStoryDesc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            pendingStoryMediaAccountJid = targetJid
-                            createStoryAccountJid = null
-                            accountStoryMediaPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .testTag("create_story_photo_option")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PhotoLibrary,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.createPhotoStoryOption,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = strings.createPhotoStoryDesc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            pendingStoryMediaAccountJid = targetJid
-                            createStoryAccountJid = null
-                            accountStoryMediaPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .testTag("create_story_video_option")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.VideoLibrary,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.createVideoStoryOption,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = strings.createVideoStoryDesc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            val jid = targetJid
-                            createStoryAccountJid = null
-                            requestStoryCamera("PHOTO", jid)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .testTag("create_story_camera_photo_option")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CameraAlt,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.createCameraPhotoOption,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = strings.createCameraPhotoDesc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            val jid = targetJid
-                            createStoryAccountJid = null
-                            requestStoryCamera("VIDEO", jid)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .testTag("create_story_camera_video_option")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Videocam,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.createCameraVideoOption,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = strings.createCameraVideoDesc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { createStoryAccountJid = null }) {
-                    Text(strings.cancel)
-                }
-            }
-        )
-    }
-
-    // Set Account Status Dialog (per JID)
-    setStatusAccountJid?.let { targetJid ->
-        val cleanKey = targetJid.trim().substringBefore("/").lowercase()
-        val currentKey = currentAccount.jid.trim().substringBefore("/").lowercase()
-        val isTargetCurrent = cleanKey.isNotBlank() && cleanKey == currentKey
-        val accountPresences by viewModel.accountPresences.collectAsStateWithLifecycle()
-        val accountStatusMessages by viewModel.accountStatusMessages.collectAsStateWithLifecycle()
-        val myPresence by viewModel.myPresence.collectAsStateWithLifecycle()
-        val myStatusMessage by viewModel.myStatusMessage.collectAsStateWithLifecycle()
-        val targetAccObj = savedAccounts.firstOrNull {
-            it.jid.trim().substringBefore("/").equals(cleanKey, ignoreCase = true)
-        }
-        val targetStatus = when {
-            targetAccObj != null && !targetAccObj.isActive -> ConnectionStatus.DISCONNECTED
-            accountConnectionStatuses.containsKey(cleanKey) -> accountConnectionStatuses[cleanKey] ?: ConnectionStatus.DISCONNECTED
-            isTargetCurrent -> focusedConnectionStatus
-            else -> ConnectionStatus.DISCONNECTED
-        }
-        val initialPresence = accountPresences[cleanKey]
-            ?: if (isTargetCurrent) myPresence else com.ndregil.inchat.data.model.UserPresence.ONLINE
-        val savedStatusFallback = targetAccObj?.statusMessage.orEmpty()
-        val rawInitialMessage = accountStatusMessages[cleanKey]
-            ?: if (isTargetCurrent) myStatusMessage else savedStatusFallback
-        val initialMessage = rawInitialMessage
-            .trim()
-            .takeUnless {
-                it.equals("Active on InChat", ignoreCase = true) ||
-                    it.equals("Aktif di InChat", ignoreCase = true)
-            }
-            .orEmpty()
-        val autoStatusConfigs by viewModel.autoStatusConfigs.collectAsStateWithLifecycle()
-        val initialAutoStatusConfig = autoStatusConfigs[cleanKey]
-            ?: com.ndregil.inchat.data.model.AutoStatusConfig()
-        com.ndregil.inchat.ui.components.SetAccountStatusDialog(
-            accountJid = targetJid,
-            isConnected = targetStatus == ConnectionStatus.CONNECTED,
-            initialPresence = initialPresence,
-            initialStatusMessage = initialMessage,
-            initialAutoStatusConfig = initialAutoStatusConfig,
-            onSaveStatus = { presence, message, autoConfig ->
-                viewModel.setAutoStatusConfig(targetJid, autoConfig)
-                viewModel.updateMyPresence(
-                    presence = presence,
-                    statusMessage = message,
-                    accountJid = targetJid
-                )
-            },
-            onDismiss = { setStatusAccountJid = null }
-        )
-    }
-
-    // Edit Own vCard Profile Dialog (XEP-0054)
-    editVCardAccountJid?.let { targetJid ->
-        val cleanKey = targetJid.trim().substringBefore("/").lowercase()
-        val currentKey = currentAccount.jid.trim().substringBefore("/").lowercase()
-        val isTargetCurrent = cleanKey.isNotBlank() && cleanKey == currentKey
-        val targetAccObj = savedAccounts.firstOrNull {
-            it.jid.trim().substringBefore("/").equals(cleanKey, ignoreCase = true)
-        }
-        val targetStatus = when {
-            targetAccObj != null && !targetAccObj.isActive -> ConnectionStatus.DISCONNECTED
-            accountConnectionStatuses.containsKey(cleanKey) -> accountConnectionStatuses[cleanKey] ?: ConnectionStatus.DISCONNECTED
-            isTargetCurrent -> focusedConnectionStatus
-            else -> ConnectionStatus.DISCONNECTED
-        }
-        val vCardAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-        com.ndregil.inchat.ui.components.EditVCardProfileDialog(
-            accountJid = targetJid,
-            isConnected = targetStatus == ConnectionStatus.CONNECTED,
-            initialAvatarBytes = remember(targetJid, vCardAvatarRev) { viewModel.getAccountAvatar(targetJid) },
-            onLoadVCard = { viewModel.loadOwnVCardProfile(targetJid) },
-            onSaveVCard = { profile, newAvatarUri, removeAvatar ->
-                viewModel.saveOwnVCardProfile(
-                    accountJid = targetJid,
-                    profile = profile,
-                    newAvatarUri = newAvatarUri,
-                    removeAvatar = removeAvatar
-                )
-            },
-            onDismiss = { editVCardAccountJid = null }
-        )
-    }
-
-    // Rich Profile Dialog (vCard)
-    selectedProfileOccupant?.let { (occupant, vCard) ->
-        val roomSnapshot = activeRoom
-        val effectiveJid = resolveProfileLookupTargets(
-            occupantJid = occupant.jid,
-            occupantFullJid = occupant.fullJid,
-            roomJid = roomSnapshot?.jid ?: "",
-            nickname = occupant.nickname,
-            isMe = occupant.isMe,
-            ownAccountJid = currentAccount.jid
-        ).firstOrNull() ?: ""
-        val displayName = if (vCard != null) {
-            val nick = vCard.nickName ?: occupant.nickname
-            val first = vCard.firstName ?: ""
-            val last = vCard.lastName ?: ""
-            "$first $last".trim().ifBlank { nick }
-        } else {
-            occupant.nickname
-        }
-        val org = vCard?.organization ?: "-"
-        val email = vCard?.emailHome ?: vCard?.emailWork ?: "-"
-        val fallbackAvatarKey = if (occupant.isMe && currentAccount.jid.contains("@")) {
-            currentAccount.jid.trim().substringBefore("/").lowercase()
-        } else {
-            occupant.avatarKey
-        }
-        val reactiveAvatar = com.ndregil.inchat.ui.components.rememberAvatarBytesByKey(fallbackAvatarKey)
-        val avatarBytes = vCard?.avatar ?: reactiveAvatar
-        var showFullPhoto by remember { mutableStateOf(false) }
-
-        ClayAlertDialog(
-            onDismissRequest = { selectedProfileOccupant = null },
-            title = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(130.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
-                            .clickable { if (avatarBytes != null) showFullPhoto = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val occupantBmp = com.ndregil.inchat.ui.components.rememberAvatarBitmap(avatarBytes)
-                        if (occupantBmp != null) {
-                            Image(
-                                bitmap = occupantBmp,
-                                contentDescription = "${strings.profilePhotoOfPrefix} ${occupant.nickname}",
-                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Text(
-                                text = occupant.nickname.take(1).uppercase(Locale.getDefault()),
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = displayName,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Text(
-                        text = "@${occupant.nickname}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.presenceStatusLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(occupant.statusText.ifBlank { occupant.presence.name }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.roomRoleLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${occupant.role.name} (${occupant.affiliation.name})", style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.organizationLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(org, style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.emailLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(email, style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(strings.jidXmppAddressLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(effectiveJid, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { selectedProfileOccupant = null }) {
-                    Text(strings.close)
-                }
-            },
-            shape = RoundedCornerShape(20.dp)
-        )
-
-        if (showFullPhoto && avatarBytes != null) {
-            ClayAlertDialog(
-                onDismissRequest = { showFullPhoto = false },
-                title = { Text("${strings.vcardPhotoDesc} ${occupant.nickname}") },
-                text = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(360.dp)
-                            .clip(RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val fullBmp = com.ndregil.inchat.ui.components.rememberAvatarBitmap(avatarBytes)
-                        if (fullBmp != null) {
-                            Image(
-                                bitmap = fullBmp,
-                                contentDescription = strings.profilePhotoDesc,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Fit
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showFullPhoto = false }) {
-                        Text(strings.closePhotoBtn)
-                    }
-                }
-            )
-        }
-    }
-
-    if (isRosterOpen) {
-        val occupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
-        LaunchedEffect(Unit) {
-            viewModel.refreshRoomOccupants()
-        }
-        OccupantRosterSheet(
-            occupants = occupants,
-            roomName = activeRoom?.name ?: strings.roomTitle,
-            sheetState = rosterSheetState,
-            roomJid = activeRoom?.jid ?: "",
-            onDismiss = { viewModel.isRosterSheetOpen.value = false },
-            onRefresh = { viewModel.refreshRoomOccupants() },
-            onWhisperClick = { occ -> viewModel.setWhisperTarget(occ) },
-            onMentionClick = { occ ->
-                viewModel.currentInputText.value = "${viewModel.currentInputText.value} @${occ.nickname} ".trimStart()
-                viewModel.isRosterSheetOpen.value = false
-            },
-            onOpenAdminPanel = {
-                activeRoom?.let { viewModel.openAdminPanel(it.jid, it.accountJid.ifBlank { null }) }
-            },
-            onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
-            onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
-            onGrantOwnership = { jid -> activeRoom?.let { room -> viewModel.grantOwnership(room.jid, jid) } },
-            onGrantAdmin = { jid -> activeRoom?.let { room -> viewModel.grantAdmin(room.jid, jid) } },
-            onGrantModerator = { nick -> activeRoom?.let { room -> viewModel.grantModerator(room.jid, nick) } },
-            onGrantMembership = { jid -> activeRoom?.let { room -> viewModel.grantMembership(room.jid, jid) } },
-            onGrantVoice = { nick -> activeRoom?.let { room -> viewModel.grantVoice(room.jid, nick) } },
-            onRevokeVoice = { nick -> activeRoom?.let { room -> viewModel.revokeVoice(room.jid, nick) } },
-            onKickUser = { nick, reason -> activeRoom?.let { room -> viewModel.kickParticipant(room.jid, nick, reason) } },
-            onBanUser = { jid, reason -> activeRoom?.let { room -> viewModel.banUser(room.jid, jid, reason) } },
-            myFallbackRole = activeRoom?.myRole ?: OccupantRole.NONE,
-            myFallbackAffiliation = activeRoom?.myAffiliation ?: OccupantAffiliation.NONE
-        )
-    }
-
-    if (isStanzaConsoleOpen) {
-        StanzaConsoleSheet(
-            logs = stanzaLogs,
-            sheetState = stanzaSheetState,
-            onDismiss = { viewModel.isStanzaConsoleOpen.value = false },
-            onSendRawStanza = { xml -> viewModel.sendRawXmlStanza(xml) }
-        )
-    }
-
-    if (isJoinCreateOpen) {
-        val joinStatus by viewModel.joinStatus.collectAsStateWithLifecycle()
-        val isJoinLoading by viewModel.isJoinLoading.collectAsStateWithLifecycle()
-        val initialJoinAcct = joinCreatePreferredAccountJid.ifBlank {
-            if (activeNavIndex == 3) discoverAccountJid else currentAccount.jid
-        }
-
-        JoinCreateRoomDialog(
-            defaultNickname = currentAccount.nickname,
-            isLoading = isJoinLoading,
-            status = joinStatus,
-            defaultMucDomain = currentAccount.domain.trim().takeIf { it.isNotBlank() }?.let { "conference.$it" } ?: "",
-            onDismiss = {
-                joinCreatePreferredAccountJid = ""
-                viewModel.isJoinCreateDialogOpen.value = false
-                viewModel.clearJoinStatus()
-            },
-            onJoinOrCreate = { jid, name, nick, topic, pwd, save ->
-                viewModel.joinOrCreateRoom(jid, name, nick, topic, pwd, save)
-            },
-            availableAccounts = savedAccounts,
-            selectedAccountJid = initialJoinAcct,
-            onJoinOrCreateWithAccount = { jid, name, nick, topic, pwd, save, acct ->
-                viewModel.joinOrCreateRoom(jid, name, nick, topic, pwd, save, accountJid = acct)
-            },
-            accountConnectionStatuses = accountConnectionStatuses
-        )
-    }
-
-    if (isRoomConfigOpen) {
-        (targetManagementRoom ?: activeRoom)?.let { room ->
-            val config = roomConfigs.find {
-                it.roomJid.equals(room.jid, ignoreCase = true) &&
-                    (room.accountJid.isBlank() || it.accountJid.isBlank() || it.accountJid.equals(room.accountJid, ignoreCase = true))
-            }
-            val dialogAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-            val roomAccountJid = room.accountJid.ifBlank { null }
-            RoomConfigurationDialog(
-                roomJid = room.jid,
-                initialInfo = roomConfigInfo ?: roomAdminInfo,
-                initialServerConfig = roomServerConfig,
-                fallbackRoomName = room.name,
-                fallbackSubject = room.topic,
-                fallbackPassword = room.password.orEmpty(),
-                fallbackMyNickname = room.myNickname,
-                moderationMessages = moderationHistory,
-                isLoading = isRoomConfigLoading,
-                isPersonalOnly = false,
-                isNicknameOnly = isConfigNicknameOnly,
-                ownersList = ownersList,
-                adminsList = adminsList,
-                membersList = membersList,
-                outcastsList = outcastsList,
-                isLoadingAffiliations = isLoadingAffiliations,
-                onLoadAffiliations = { viewModel.loadRoomAffiliations(room.jid, roomAccountJid) },
-                onGrantOwnership = { jid -> viewModel.grantOwnership(room.jid, jid, roomAccountJid) },
-                onGrantAdmin = { jid -> viewModel.grantAdmin(room.jid, jid, roomAccountJid) },
-                onGrantMembership = { jid -> viewModel.grantMembership(room.jid, jid, roomAccountJid) },
-                onBanUser = { jid, reason -> viewModel.banUser(room.jid, jid, reason, roomAccountJid) },
-                onRevokeAffiliation = { jid -> viewModel.grantNone(room.jid, jid, roomAccountJid) },
-                myRole = room.myRole,
-                myAffiliation = room.myAffiliation,
-                initialNotificationMode = config?.notificationMode ?: 0,
-                onDismiss = {
-                    viewModel.isRoomConfigOpen.value = false
-                    isConfigNicknameOnly = false
-                    roomConfigInfo = null
-                    viewModel.clearTargetManagementRoom()
-                },
-                onUpdateNickname = { newNick -> viewModel.updateRoomNickname(room.jid, newNick, roomAccountJid) },
-                onUpdateNicknameWithResult = { newNick, callback ->
-                    viewModel.updateRoomNickname(
-                        roomJid = room.jid,
-                        nickname = newNick,
-                        accountJid = roomAccountJid,
-                        onResultWithStatus = { result ->
-                            result.fold(
-                                onSuccess = { outcome ->
-                                    val msg = if (outcome.appliedLive) strings.nicknameUpdatedSuccess else strings.nicknameSavedOfflineNotice
-                                    if (isConfigNicknameOnly) {
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }
-                                    callback(true, msg)
-                                },
-                                onFailure = { err ->
-                                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                                        ?: err.message?.takeIf { it.isNotBlank() }
-                                        ?: strings.nicknameConflictError
-                                    callback(false, msg)
-                                }
-                            )
-                        }
-                    )
-                },
-                onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic, room.jid, roomAccountJid) },
-                onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(room.jid, room.name, uri, roomAccountJid) },
-                roomAvatar = remember(room.jid, dialogAvatarRev) { viewModel.getRoomAvatar(room.jid, roomAccountJid) },
-                onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, notifMode, maxUsers, enableLogging, allowInvites, whois ->
-                    viewModel.configureRoom(
-                        roomJid = room.jid,
-                        roomName = name,
-                        description = desc,
-                        subject = subj,
-                        isPersistent = persistent,
-                        isPublic = public,
-                        isMembersOnly = membersOnly,
-                        isModerated = moderated,
-                        allowSubjectChange = allowSubjChange,
-                        password = pass,
-                        notificationMode = notifMode,
-                        maxUsers = maxUsers,
-                        enableLogging = enableLogging,
-                        allowInvites = allowInvites,
-                        whois = whois,
-                        accountJid = roomAccountJid
-                    )
-                }
-            )
-        }
-    }
-
-    if (isThemeWallpaperOpen) {
-        com.ndregil.inchat.ui.components.ChatThemeSettingsDialog(
-            currentTheme = activeRoom?.bubbleTheme ?: "dregil-theme",
-            currentWallpaper = activeRoom?.wallpaperStyle ?: "default",
-            onSave = { theme: String, wallpaper: String ->
-                activeRoom?.let { room ->
-                    viewModel.updateRoomThemeAndWallpaper(room.jid, theme, wallpaper)
-                }
-            },
-            onDismiss = { viewModel.isThemeWallpaperDialogOpen.value = false }
-        )
-    }
-
-    if (showAddAccountDialog) {
-        AddOrRegisterAccountDialog(
-            registrationState = registrationState,
-            onDismiss = {
-                viewModel.resetRegistrationState()
-                showAddAccountDialog = false
-            },
-            onAddAccount = { jid, pwd, host, port, useTls ->
-                viewModel.addAndConnectAccount(jid, pwd, host, port, useTls)
-                showAddAccountDialog = false
-            },
-            onRegisterAccount = { user, pass, dom, host, port, nick, email, tls ->
-                viewModel.registerAccount(
-                    username = user,
-                    password = pass,
-                    domain = dom,
-                    host = host,
-                    port = port,
-                    nickname = nick,
-                    email = email,
-                    useTls = tls,
-                    autoLogin = true
-                )
-            },
-            onResetRegistrationState = { viewModel.resetRegistrationState() },
-            onSolveCaptcha = { challenge, answer, extraFields ->
-                viewModel.submitCaptchaAnswer(challenge, answer, extraFields, autoLogin = true)
-            }
-        )
-    }
-
-    pendingAttachment?.let { pending ->
-        com.ndregil.inchat.ui.components.AttachmentSendDialog(
-            attachment = pending,
-            initialDescription = currentInput,
-            onDismiss = { pendingAttachment = null },
-            onConfirm = { description ->
-                viewModel.sendFile(
-                    uri = pending.uri,
-                    fileName = pending.fileName,
-                    fileSize = pending.fileSize,
-                    mimeType = pending.mimeType,
-                    description = description
-                )
-                if (currentInput.isNotBlank()) {
-                    viewModel.currentInputText.value = ""
-                }
-                pendingAttachment = null
-            }
-        )
-    }
-
-    if (isAdminPanelOpen) {
-        (targetManagementRoom ?: activeRoom)?.let { adminRoom ->
-            val roomJid = adminRoom.jid
-            val allRoomOccupants by viewModel.allRoomOccupants.collectAsStateWithLifecycle()
-            val activeOccupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
-            val adminAccountJid = adminRoom.accountJid.ifBlank { null }
-            val occupants = remember(allRoomOccupants, activeOccupants, activeRoom, roomJid, adminAccountJid) {
-                val normRoom = roomJid.trim().substringBefore("/").lowercase()
-                val normAcct = adminAccountJid?.trim()?.substringBefore("/")?.lowercase().orEmpty()
-                val compositeKey = if (normAcct.isNotBlank()) "$normAcct|$normRoom" else ""
-                val fromAll = when {
-                    compositeKey.isNotBlank() -> {
-                        allRoomOccupants[compositeKey]
-                            ?: allRoomOccupants.entries.firstOrNull {
-                                it.key.equals(compositeKey, ignoreCase = true)
-                            }?.value
-                    }
-                    else -> {
-                        allRoomOccupants[normRoom]
-                            ?: allRoomOccupants[roomJid]
-                            ?: allRoomOccupants.entries.firstOrNull {
-                                it.key.substringAfter("|").equals(normRoom, ignoreCase = true)
-                            }?.value
-                    }
-                }
-                fromAll ?: if (activeRoom?.jid?.equals(roomJid, ignoreCase = true) == true &&
-                    (normAcct.isBlank() || activeRoom?.accountJid?.equals(normAcct, ignoreCase = true) == true)
-                ) {
-                    activeOccupants
-                } else {
-                    emptyList()
-                }
-            }
-            val adminAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
-            val discoParticipants by viewModel.discoParticipants.collectAsStateWithLifecycle()
-            val discoParticipantsCount by viewModel.discoParticipantsCount.collectAsStateWithLifecycle()
-            val discoParticipantsError by viewModel.discoParticipantsError.collectAsStateWithLifecycle()
-            val isLoadingDiscoParticipants by viewModel.isLoadingDiscoParticipants.collectAsStateWithLifecycle()
-            com.ndregil.inchat.ui.components.RoomAdminPanel(
-                roomJid = roomJid,
-                roomName = adminRoom.name,
-                occupants = occupants,
-                initialInfo = roomAdminInfo,
-                initialServerConfig = roomServerConfig,
-                fallbackSubject = adminRoom.topic,
-                fallbackPassword = adminRoom.password.orEmpty(),
-                fallbackMyNickname = adminRoom.myNickname,
-                isLoadingConfig = isRoomConfigLoading,
-                ownersList = ownersList,
-                adminsList = adminsList,
-                membersList = membersList,
-                outcastsList = outcastsList,
-                isLoadingAffiliations = isLoadingAffiliations,
-                discoParticipants = discoParticipants,
-                discoParticipantsCount = discoParticipantsCount,
-                discoParticipantsError = discoParticipantsError,
-                isLoadingDiscoParticipants = isLoadingDiscoParticipants,
-                onLoadDiscoParticipants = { viewModel.loadRoomDiscoParticipants(roomJid, adminAccountJid) },
-                onDismiss = {
-                    viewModel.isAdminPanelOpen.value = false
-                    viewModel.clearTargetManagementRoom()
-                },
-                myRole = adminRoom.myRole,
-                myAffiliation = adminRoom.myAffiliation,
-                onLoadAffiliations = { viewModel.loadRoomAffiliations(roomJid, adminAccountJid) },
-                onUpdateTopic = { newTopic -> viewModel.updateTopic(newTopic, roomJid, adminAccountJid) },
-                onUpdateNickname = { newNick -> viewModel.updateRoomNickname(roomJid, newNick, adminAccountJid) },
-                onUpdateNicknameWithResult = { newNick, callback ->
-                    viewModel.updateRoomNickname(
-                        roomJid = roomJid,
-                        nickname = newNick,
-                        accountJid = adminAccountJid,
-                        onResultWithStatus = { result ->
-                            result.fold(
-                                onSuccess = { outcome ->
-                                    callback(
-                                        true,
-                                        if (outcome.appliedLive) strings.nicknameUpdatedSuccess else strings.nicknameSavedOfflineNotice
-                                    )
-                                },
-                                onFailure = { err ->
-                                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                                        ?: err.message?.takeIf { it.isNotBlank() }
-                                        ?: strings.nicknameConflictError
-                                    callback(false, msg)
-                                }
-                            )
-                        }
-                    )
-                },
-                onUpdateRoomAvatar = { uri -> viewModel.updateRoomAvatar(roomJid, adminRoom.name, uri, adminAccountJid) },
-                roomAvatar = remember(roomJid, adminAvatarRev) { viewModel.getRoomAvatar(roomJid, adminAccountJid) },
-                onSaveConfig = { name, desc, subj, persistent, public, membersOnly, moderated, allowSubjChange, pass, maxUsers, enableLogging, allowInvites, whois ->
-                    viewModel.configureRoom(
-                        roomJid = roomJid,
-                        roomName = name,
-                        description = desc,
-                        subject = subj,
-                        isPersistent = persistent,
-                        isPublic = public,
-                        isMembersOnly = membersOnly,
-                        isModerated = moderated,
-                        allowSubjectChange = allowSubjChange,
-                        password = pass,
-                        maxUsers = maxUsers,
-                        enableLogging = enableLogging,
-                        allowInvites = allowInvites,
-                        whois = whois,
-                        accountJid = adminAccountJid
-                    )
-                },
-                onGrantModerator = { nick -> viewModel.grantModerator(roomJid, nick, adminAccountJid) },
-                onRevokeModerator = { nick -> viewModel.revokeModerator(roomJid, nick, adminAccountJid) },
-                onGrantMembership = { jid -> viewModel.grantMembership(roomJid, jid, adminAccountJid) },
-                onRevokeMembership = { jid -> viewModel.revokeMembership(roomJid, jid, adminAccountJid) },
-                onGrantAdmin = { jid -> viewModel.grantAdmin(roomJid, jid, adminAccountJid) },
-                onRevokeAdmin = { jid -> viewModel.revokeAdmin(roomJid, jid, adminAccountJid) },
-                onGrantOwnership = { jid -> viewModel.grantOwnership(roomJid, jid, adminAccountJid) },
-                onRevokeOwnership = { jid -> viewModel.revokeOwnership(roomJid, jid, adminAccountJid) },
-                onGrantNone = { jid -> viewModel.grantNone(roomJid, jid, adminAccountJid) },
-                onGrantVoice = { nick -> viewModel.grantVoice(roomJid, nick, adminAccountJid) },
-                onRevokeVoice = { nick -> viewModel.revokeVoice(roomJid, nick, adminAccountJid) },
-                onBanUser = { jid, reason -> viewModel.banUser(roomJid, jid, reason, adminAccountJid) },
-                onUnbanUser = { jid -> viewModel.unbanUser(roomJid, jid, adminAccountJid) },
-                onKickUser = { nick, reason -> viewModel.kickParticipant(roomJid, nick, reason, adminAccountJid) },
-                moderationMessages = moderationHistory
-            )
-        }
-    }
-
-    selectedCapsOccupant?.let { occ ->
-        val roomSnapshot = activeRoom
-        val resolvedTargetJid = occ.fullJid.ifBlank {
-            if (roomSnapshot != null && occ.nickname.isNotBlank()) {
-                "${roomSnapshot.jid}/${occ.nickname}"
-            } else occ.jid
-        }
-        ClientCapsDialog(
-            clientCaps = occ.clientCaps,
-            userName = "${occ.nickname} (${occ.jid.ifBlank { strings.mucOccupantLabel }})",
-            targetJid = resolvedTargetJid,
-            onQuerySoftwareVersion = { jid, onResult -> viewModel.querySoftwareVersion(jid, onResult) },
-            onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, onResult -> viewModel.querySoftwareVersion(jid, forceRefresh, onResult) },
-            onDismiss = { selectedCapsOccupant = null }
-        )
-    }
-
-    if (showTopicDetailDialog) {
-        activeRoom?.let { topicRoom ->
-            val currentTopic = topicRoom.topic
-            ClayAlertDialog(
-                onDismissRequest = { showTopicDetailDialog = false },
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("${strings.roomTopicHeaderPrefix} ${topicRoom.name}", style = MaterialTheme.typography.titleMedium)
-                    }
-                },
-                text = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .testTag("topic_detail_scroll_container"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            androidx.compose.foundation.text.selection.SelectionContainer {
-                                com.ndregil.inchat.ui.components.LinkifiedText(
-                                    text = if (currentTopic.isNotBlank()) currentTopic else strings.noRoomTopicSetNotice,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    linkColor = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
-                        }
-                        if (currentTopic.isNotBlank()) {
-                            com.ndregil.inchat.ui.components.InlineUrlImagePreviews(
-                                text = currentTopic
-                            )
-                        }
-                        androidx.compose.foundation.text.selection.SelectionContainer {
-                            Text(
-                                text = "${strings.roomJidShortPrefix} ${topicRoom.jid}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    val isOwner = topicRoom.myRole == OccupantRole.OWNER || topicRoom.myAffiliation == OccupantAffiliation.OWNER
-                    val isAdmin = topicRoom.myRole == OccupantRole.ADMIN || topicRoom.myAffiliation == OccupantAffiliation.ADMIN
-                    val isModerator = topicRoom.myRole == OccupantRole.MODERATOR
-                    val allowSubjectChange = roomAdminInfo?.isSubjectModifiable ?: false
-                    val canChange = isOwner || isAdmin || isModerator || allowSubjectChange
-                    if (canChange) {
-                        Button(
-                            onClick = {
-                                showTopicDetailDialog = false
-                                editTopicText = currentTopic
-                                viewModel.isTopicModalOpen.value = true
-                            },
-                            modifier = Modifier.testTag("btn_topic_detail_edit")
-                        ) {
-                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(strings.editTopicDesc)
-                        }
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = { showTopicDetailDialog = false },
-                        modifier = Modifier.testTag("btn_topic_detail_close")
-                    ) {
-                        Text(strings.close)
-                    }
-                }
-            )
-        }
-    }
-
-    if (isTopicModalOpen) {
-        activeRoom?.let { topicModalRoom ->
-            ClayAlertDialog(
-                onDismissRequest = { viewModel.isTopicModalOpen.value = false },
-                title = { Text(strings.editRoomTopicTitle) },
-                text = {
-                    Column {
-                        Text(
-                            text = "${strings.topicBroadcastPrefix} (${topicModalRoom.name}).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                        OutlinedTextField(
-                            value = editTopicText,
-                            onValueChange = { editTopicText = it },
-                            label = { Text(strings.newTopicLabel) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = false,
-                            maxLines = 3
-                        )
-                    }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.updateTopic(editTopicText)
-                        viewModel.isTopicModalOpen.value = false
-                    }
-                ) {
-                    Text(strings.save)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.isTopicModalOpen.value = false }) {
-                    Text(strings.cancel)
-                }
-            }
-            )
-        }
-    }
-
-    val confirmActionEnum = pendingConfirmActionType?.let { typeName ->
-        runCatching { RoomActionConfirmationType.valueOf(typeName) }.getOrNull()
-    }
-    val confirmTargetJid = pendingConfirmRoomJid
-    val confirmTargetAccountJid = pendingConfirmRoomAccountJid?.ifBlank { null }
-    if (confirmActionEnum != null && !confirmTargetJid.isNullOrBlank()) {
-        val displayRoomName = pendingConfirmRoomName?.ifBlank { confirmTargetJid } ?: confirmTargetJid
-        val clearPendingAction = {
+    SecondaryDialogsHost(
+        viewModel = viewModel,
+        activeRoom = activeRoom,
+        allRooms = allRooms,
+        currentAccount = currentAccount,
+        savedAccounts = savedAccounts,
+        accountConnectionStatuses = accountConnectionStatuses,
+        registrationState = registrationState,
+        activeNavIndex = activeNavIndex,
+        discoverAccountJid = discoverAccountJid,
+        joinCreatePreferredAccountJid = joinCreatePreferredAccountJid,
+        onClearJoinCreatePreferredAccountJid = { joinCreatePreferredAccountJid = "" },
+        showAddAccountDialog = overlayState.showAddAccountDialog,
+        onDismissAddAccountDialog = { overlayState.showAddAccountDialog = false },
+        pendingAttachment = overlayState.pendingAttachment,
+        currentInput = currentInput,
+        onClearPendingAttachment = { overlayState.pendingAttachment = null },
+        selectedCapsOccupant = overlayState.selectedCapsOccupant,
+        onClearCapsOccupant = { overlayState.selectedCapsOccupant = null },
+        showTopicDetailDialog = overlayState.showTopicDetailDialog,
+        onDismissTopicDetailDialog = { overlayState.showTopicDetailDialog = false },
+        editTopicText = overlayState.editTopicText,
+        onEditTopicTextChange = { overlayState.editTopicText = it },
+        pendingConfirmActionType = pendingConfirmActionType,
+        pendingConfirmRoomJid = pendingConfirmRoomJid,
+        pendingConfirmRoomAccountJid = pendingConfirmRoomAccountJid,
+        pendingConfirmRoomName = pendingConfirmRoomName,
+        pendingConfirmRoomIsGroup = pendingConfirmRoomIsGroup,
+        onClearPendingConfirmAction = {
             pendingConfirmActionType = null
             pendingConfirmRoomJid = null
             pendingConfirmRoomAccountJid = null
             pendingConfirmRoomName = null
             pendingConfirmRoomIsGroup = false
+        },
+        onCloseDirectConversation = { isDirectConversationOpen = false },
+        changeNickTargetRoom = overlayState.changeNickTargetRoom,
+        onClearChangeNickTargetRoom = { overlayState.changeNickTargetRoom = null },
+        showOmemoSecurityDialog = overlayState.showOmemoSecurityDialog,
+        omemoSecurityTargetJid = overlayState.omemoSecurityTargetJid,
+        omemoSecurityTargetAccountJid = overlayState.omemoSecurityTargetAccountJid,
+        isOmemoActiveFor = isOmemoActiveFor,
+        onDismissOmemoSecurityDialog = {
+            overlayState.showOmemoSecurityDialog = false
+            overlayState.omemoSecurityTargetAccountJid = null
         }
-        val dialogUiData = when (confirmActionEnum) {
-            RoomActionConfirmationType.DELETE_ROOM_OR_BOOKMARK -> RoomActionDialogUiData(
-                title = stringResource(R.string.confirm_delete_room_title),
-                message = stringResource(R.string.confirm_delete_room_message, displayRoomName),
-                confirmText = strings.delete,
-                isDestructive = true
-            )
-            RoomActionConfirmationType.CLEAR_CHAT_HISTORY -> RoomActionDialogUiData(
-                title = stringResource(R.string.confirm_clear_history_title),
-                message = stringResource(R.string.confirm_clear_history_message, displayRoomName),
-                confirmText = strings.delete,
-                isDestructive = true
-            )
-            RoomActionConfirmationType.LEAVE_ROOM -> RoomActionDialogUiData(
-                title = stringResource(R.string.confirm_leave_room_title),
-                message = stringResource(R.string.confirm_leave_room_message, displayRoomName),
-                confirmText = stringResource(R.string.action_leave),
-                isDestructive = true
-            )
-            RoomActionConfirmationType.CLOSE_CONVERSATION -> RoomActionDialogUiData(
-                title = stringResource(R.string.confirm_close_conversation_title),
-                message = stringResource(R.string.confirm_close_conversation_message, displayRoomName),
-                confirmText = strings.confirm,
-                isDestructive = false
-            )
-            RoomActionConfirmationType.BLOCK_CONTACT -> RoomActionDialogUiData(
-                title = strings.confirmBlockTitle,
-                message = String.format(strings.confirmBlockMessage, displayRoomName),
-                confirmText = strings.blockContact,
-                isDestructive = true
-            )
-        }
-        ClayAlertDialog(
-            onDismissRequest = clearPendingAction,
-            accentGlow = if (dialogUiData.isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = if (dialogUiData.isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-            },
-            title = {
-                Text(
-                    text = dialogUiData.title,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(text = dialogUiData.message)
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        when (confirmActionEnum) {
-                            RoomActionConfirmationType.DELETE_ROOM_OR_BOOKMARK -> {
-                                viewModel.deleteRoom(confirmTargetJid, confirmTargetAccountJid)
-                            }
-                            RoomActionConfirmationType.CLEAR_CHAT_HISTORY -> {
-                                viewModel.clearRoomChatHistory(confirmTargetJid, confirmTargetAccountJid)
-                                if (!pendingConfirmRoomIsGroup) {
-                                    isDirectConversationOpen = false
-                                }
-                            }
-                            RoomActionConfirmationType.LEAVE_ROOM -> {
-                                viewModel.leaveRoom(confirmTargetJid, confirmTargetAccountJid)
-                            }
-                            RoomActionConfirmationType.CLOSE_CONVERSATION -> {
-                                viewModel.closeConversation(confirmTargetJid, confirmTargetAccountJid)
-                                isDirectConversationOpen = false
-                            }
-                            RoomActionConfirmationType.BLOCK_CONTACT -> {
-                                viewModel.blockContact(confirmTargetJid, confirmTargetAccountJid)
-                                Toast.makeText(context, strings.contactBlockedToast, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        clearPendingAction()
-                    },
-                    colors = if (dialogUiData.isDestructive) {
-                        ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        )
-                    } else {
-                        ButtonDefaults.buttonColors()
-                    },
-                    modifier = Modifier.testTag("btn_confirm_room_action")
-                ) {
-                    Text(dialogUiData.confirmText)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = clearPendingAction,
-                    modifier = Modifier.testTag("btn_cancel_room_action")
-                ) {
-                    Text(strings.cancel)
-                }
-            }
-        )
-    }
-
-    changeNickTargetRoom?.let { targetRoom ->
-        val targetAcctBare = targetRoom.accountJid.trim().substringBefore("/").lowercase()
-        val targetAcct = remember(targetAcctBare, savedAccounts, currentAccount) {
-            savedAccounts.find {
-                it.jid.trim().substringBefore("/").lowercase().equals(targetAcctBare, ignoreCase = true)
-            } ?: currentAccount
-        }
-        val initialNick = remember(targetRoom.jid, targetRoom.accountJid, targetRoom.myNickname, targetAcct.nickname, targetAcct.username) {
-            targetRoom.myNickname.ifBlank {
-                targetAcct.nickname.ifBlank { targetAcct.username }
-            }
-        }
-        var nickInput by rememberSaveable(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(initialNick) }
-        var nickErrorText by rememberSaveable(targetRoom.jid, targetRoom.accountJid) { mutableStateOf<String?>(null) }
-        var isSavingNick by remember(targetRoom.jid, targetRoom.accountJid) { mutableStateOf(false) }
-        val nickEmptyError = stringResource(R.string.room_change_nick_empty_error)
-        val nickUpdatedToast = stringResource(R.string.room_change_nick_updated_toast)
-        val nickFailedToast = stringResource(R.string.room_change_nick_failed_toast)
-        ClayAlertDialog(
-            onDismissRequest = { if (!isSavingNick) changeNickTargetRoom = null },
-            title = {
-                Text(
-                    text = stringResource(R.string.room_change_nick_dialog_title),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = targetRoom.name,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    OutlinedTextField(
-                        value = nickInput,
-                        onValueChange = {
-                            nickInput = it
-                            if (nickErrorText != null && it.isNotBlank()) {
-                                nickErrorText = null
-                            }
-                        },
-                        enabled = !isSavingNick,
-                        label = { Text(stringResource(R.string.room_change_nick_label)) },
-                        placeholder = { Text(stringResource(R.string.room_change_nick_placeholder)) },
-                        singleLine = true,
-                        isError = nickErrorText != null,
-                        supportingText = nickErrorText?.let { err ->
-                            { Text(err) }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("room_change_nick_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isSavingNick,
-                    onClick = {
-                        val trimmed = nickInput.trim()
-                        if (trimmed.isBlank()) {
-                            nickErrorText = nickEmptyError
-                            return@Button
-                        }
-                        if (trimmed.contains('/') || trimmed.any { it.isISOControl() }) {
-                            nickErrorText = strings.nicknameInvalidError
-                            return@Button
-                        }
-                        if (trimmed == targetRoom.myNickname.trim()) {
-                            Toast.makeText(context, strings.nicknameUnchangedNotice, Toast.LENGTH_SHORT).show()
-                            changeNickTargetRoom = null
-                            return@Button
-                        }
-                        isSavingNick = true
-                        nickErrorText = null
-                        viewModel.updateRoomNickname(
-                            roomJid = targetRoom.jid,
-                            nickname = trimmed,
-                            accountJid = targetRoom.accountJid.ifBlank { null },
-                            onResultWithStatus = { result ->
-                                isSavingNick = false
-                                result.fold(
-                                    onSuccess = { outcome ->
-                                        val msg = if (outcome.appliedLive) nickUpdatedToast else strings.nicknameSavedOfflineNotice
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        changeNickTargetRoom = null
-                                    },
-                                    onFailure = { err ->
-                                        val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                                            ?: err.message?.takeIf { it.isNotBlank() }
-                                            ?: nickFailedToast
-                                        nickErrorText = errMsg
-                                        Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            }
-                        )
-                    },
-                    modifier = Modifier.testTag("btn_save_room_nick")
-                ) {
-                    if (isSavingNick) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
-                        Text(stringResource(R.string.room_change_nick_save))
-                    }
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    enabled = !isSavingNick,
-                    onClick = { changeNickTargetRoom = null },
-                    modifier = Modifier.testTag("btn_cancel_room_nick")
-                ) {
-                    Text(stringResource(R.string.room_change_nick_cancel))
-                }
-            }
-        )
-    }
-
-    if (showOmemoSecurityDialog) {
-        val rawTargetJid = omemoSecurityTargetJid ?: activeRoom?.jid ?: ""
-        val targetJid = rawTargetJid.trim().substringBefore("/")
-        val roomMatch = allRooms.find { it.jid.substringBefore("/").equals(targetJid, ignoreCase = true) }
-        val targetName = roomMatch?.name ?: targetJid.substringBefore("@")
-        val isGroup = roomMatch?.isGroupChat ?: isMucJid(targetJid)
-        val targetAccountJid = omemoSecurityTargetAccountJid?.ifBlank { null }
-            ?: activeRoom?.accountJid?.ifBlank { null }
-            ?: roomMatch?.accountJid?.ifBlank { null }
-        val isEnabled = if (targetJid.isNotBlank()) isOmemoActiveFor(targetJid, targetAccountJid) else false
-        val autoTrust by viewModel.autoTrustOmemo.collectAsStateWithLifecycle()
-
-        OmemoSecurityDialog(
-            targetJid = targetJid,
-            targetName = targetName,
-            isGroupChat = isGroup,
-            isOmemoEnabled = isEnabled,
-            onToggleOmemo = { enabled ->
-                if (targetJid.isNotBlank()) {
-                    viewModel.setOmemoEnabledFor(targetJid, enabled, targetAccountJid)
-                }
-            },
-            ownDeviceId = viewModel.getOwnOmemoDeviceId(targetAccountJid),
-            ownFingerprint = viewModel.getOwnOmemoFingerprint(targetAccountJid),
-            autoTrust = autoTrust,
-            onToggleAutoTrust = { viewModel.setAutoTrustOmemo(it, targetAccountJid) },
-            onGetFingerprints = { jid -> viewModel.getActiveFingerprints(jid, targetAccountJid) },
-            onDismiss = {
-                showOmemoSecurityDialog = false
-                omemoSecurityTargetAccountJid = null
-            }
-        )
-    }
-
-    pendingOmemoBypass?.let {
-        ClayAlertDialog(
-            onDismissRequest = { viewModel.dismissOmemoBypassPrompt() },
-            accentGlow = Color(0xFFF59E0B),
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = stringResource(R.string.omemo_warning_cd),
-                    tint = Color(0xFFF59E0B)
-                )
-            },
-            title = {
-                Text(
-                    text = stringResource(R.string.omemo_bypass_title),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(stringResource(R.string.omemo_err_unsupported))
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.confirmSendWithoutEncryptionOnce() },
-                    modifier = Modifier.testTag("btn_omemo_send_plaintext_once")
-                ) {
-                    Text(stringResource(R.string.omemo_bypass_send_plaintext))
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { viewModel.dismissOmemoBypassPrompt() },
-                    modifier = Modifier.testTag("btn_omemo_cancel_send")
-                ) {
-                    Text(strings.cancel)
-                }
-            }
-        )
-    }
-
-    pendingOmemoTrust?.let { trustAction ->
-        val cancelFocusRequester = remember { FocusRequester() }
-        val skippedNullCount = remember(trustAction.devices) {
-            trustAction.devices.count { it.fingerprint == null }
-        }
-        val hasAnyTrustable = remember(trustAction.devices) {
-            trustAction.devices.any { it.fingerprint != null }
-        }
-
-        ClayAlertDialog(
-            onDismissRequest = { viewModel.dismissOmemoTrustPrompt() },
-            accentGlow = MaterialTheme.colorScheme.tertiary,
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary
-                )
-            },
-            title = {
-                Text(
-                    text = stringResource(R.string.omemo_trust_dialog_title),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = trustAction.targetJid,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = stringResource(R.string.omemo_trust_verify_warning),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-
-                    trustAction.devices.forEach { item ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.omemo_trust_device_id, item.device.deviceId),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                val fpString = item.fingerprint?.toString()
-                                if (fpString.isNullOrBlank()) {
-                                    Text(
-                                        text = stringResource(R.string.omemo_trust_fingerprint_unavailable),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                } else {
-                                    Text(
-                                        text = fpString.chunked(8).joinToString(" "),
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (skippedNullCount > 0) {
-                        Text(
-                            text = stringResource(R.string.omemo_trust_skipped_null_fp, skippedNullCount),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                LaunchedEffect(trustAction.failedMessageId) {
-                    androidx.compose.runtime.withFrameNanos { }
-                    runCatching { cancelFocusRequester.requestFocus() }
-                }
-                Button(
-                    onClick = { viewModel.dismissOmemoTrustPrompt() },
-                    modifier = Modifier
-                        .focusRequester(cancelFocusRequester)
-                        .testTag("btn_omemo_trust_cancel")
-                ) {
-                    Text(stringResource(R.string.omemo_trust_cancel))
-                }
-            },
-            dismissButton = {
-                if (hasAnyTrustable) {
-                    OutlinedButton(
-                        onClick = { viewModel.confirmTrustOmemoDevicesAndRetry() },
-                        modifier = Modifier.testTag("btn_omemo_trust_confirm_resend")
-                    ) {
-                        Text(stringResource(R.string.omemo_trust_confirm_and_resend))
-                    }
-                }
-            }
-        )
-    }
+    )
 
     StoryComposerOverlay(viewModel = viewModel)
     PanggilanOverlay(viewModel = viewModel)
