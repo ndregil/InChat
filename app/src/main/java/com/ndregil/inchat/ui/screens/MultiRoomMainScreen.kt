@@ -3687,19 +3687,30 @@ fun MultiRoomMainScreen(
                                     cleanRoomAcct.isNotBlank() && it.jid.trim().substringBefore("/").equals(cleanRoomAcct, ignoreCase = true)
                                 } ?: currentAccount
                                 val nick = room.myNickname.ifBlank { acctObj.nickname.ifBlank { acctObj.username } }
-                                viewModel.joinOrCreateRoom(
-                                    roomJid = room.jid,
-                                    roomName = room.name,
-                                    nickname = nick,
-                                    topic = room.topic,
-                                    password = room.password.orEmpty(),
-                                    saveToBookmarks = false,
-                                    accountJid = acctArg
-                                )
-                                showBookmarksScreen = false
-                                bookmarksOpenedFromSettings = false
-                                activeNavIndex = if (room.isGroupChat) 0 else 1
-                                viewModel.selectRoom(room.jid, acctArg, skipAutoJoin = true)
+                                if (room.isJoined) {
+                                    showBookmarksScreen = false
+                                    bookmarksOpenedFromSettings = false
+                                    activeNavIndex = if (room.isGroupChat) 0 else 1
+                                    viewModel.selectRoom(room.jid, acctArg, skipAutoJoin = true)
+                                } else {
+                                    viewModel.joinOrCreateRoom(
+                                        roomJid = room.jid,
+                                        roomName = room.name,
+                                        nickname = nick,
+                                        topic = room.topic,
+                                        password = room.password.orEmpty(),
+                                        saveToBookmarks = false,
+                                        selectOnSuccess = false,
+                                        accountJid = acctArg
+                                    ) { result ->
+                                        if (result.isSuccess) {
+                                            showBookmarksScreen = false
+                                            bookmarksOpenedFromSettings = false
+                                            activeNavIndex = if (room.isGroupChat) 0 else 1
+                                            viewModel.selectRoom(room.jid, acctArg, skipAutoJoin = true)
+                                        }
+                                    }
+                                }
                             },
                             onUpdateBookmarkDetails = { jid, name, nick ->
                                 val targetRoom = savedRooms.find { it.jid.equals(jid, ignoreCase = true) }
@@ -3783,7 +3794,7 @@ fun MultiRoomMainScreen(
                                 )
                             },
                             onSyncBookmarks = {
-                                viewModel.syncBookmarks(currentAccount.jid.ifBlank { null })
+                                viewModel.syncBookmarks(null)
                             },
                             isSyncingBookmarks = isSyncingBookmarks,
                             onUpdateBookmarkPassword = { room, password, onResult ->
@@ -4821,10 +4832,11 @@ fun MultiRoomMainScreen(
                         onResultWithStatus = { result ->
                             result.fold(
                                 onSuccess = { outcome ->
-                                    callback(
-                                        true,
-                                        if (outcome.appliedLive) strings.nicknameUpdatedSuccess else strings.nicknameSavedOfflineNotice
-                                    )
+                                    val msg = if (outcome.appliedLive) strings.nicknameUpdatedSuccess else strings.nicknameSavedOfflineNotice
+                                    if (isConfigNicknameOnly) {
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                    callback(true, msg)
                                 },
                                 onFailure = { err ->
                                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }

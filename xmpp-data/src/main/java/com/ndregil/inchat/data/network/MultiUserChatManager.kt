@@ -373,8 +373,8 @@ class MultiUserChatManager(
                 try {
                     muc.join(buildEnterConfig(nick))
                 } catch (e: org.jivesoftware.smack.XMPPException.XMPPErrorException) {
-                    if (e.stanzaError?.condition == StanzaError.Condition.conflict) {
-                        Log.w(TAG, "Nickname '$nick' conflict (409) in $roomJid, waiting 2500ms before retrying original nick...")
+                    if (e.stanzaError?.condition == StanzaError.Condition.conflict && isAutoRejoin) {
+                        Log.w(TAG, "Nickname '$nick' conflict (409) during auto-rejoin in $roomJid, waiting 2500ms before retrying original nick once...")
                         kotlinx.coroutines.delay(2500)
                         if (muc.isJoined) {
                             resetSmackMucLocalState(muc)
@@ -382,28 +382,6 @@ class MultiUserChatManager(
                         try {
                             muc.join(buildEnterConfig(nick))
                             Log.i(TAG, "Retry with original nick '$nick' succeeded in $roomJid.")
-                        } catch (e2: org.jivesoftware.smack.XMPPException.XMPPErrorException) {
-                            if (e2.stanzaError?.condition == StanzaError.Condition.conflict) {
-                                val newNick = Resourcepart.from("$nick" + "_" + (1000..9999).random())
-                                Log.w(TAG, "Original nick '$nick' still conflicted in $roomJid, retrying with unique suffix '$newNick'...")
-                                if (muc.isJoined) {
-                                    resetSmackMucLocalState(muc)
-                                }
-                                try {
-                                    muc.join(buildEnterConfig(newNick))
-                                    effectiveNick = newNick
-                                } catch (e3: Throwable) {
-                                    detachMucListeners(setOf(roomJid, norm, bareJid.toString()), muc)
-                                    activeMucConnections.remove(roomJid, conn)
-                                    activeMucConnections.remove(norm, conn)
-                                    throw e3
-                                }
-                            } else {
-                                detachMucListeners(setOf(roomJid, norm, bareJid.toString()), muc)
-                                activeMucConnections.remove(roomJid, conn)
-                                activeMucConnections.remove(norm, conn)
-                                throw e2
-                            }
                         } catch (e2: Throwable) {
                             detachMucListeners(setOf(roomJid, norm, bareJid.toString()), muc)
                             activeMucConnections.remove(roomJid, conn)
@@ -454,7 +432,7 @@ class MultiUserChatManager(
                 "forbidden" -> "Anda tidak diizinkan masuk ke ruangan ini (Dilarang/Banned)."
                 "registration-required" -> "Ruangan ini membutuhkan registrasi atau keanggotaan terlebih dahulu."
                 "not-authorized" -> "Password ruangan salah atau diperlukan autentikasi tambahan."
-                "conflict" -> "Nickname sudah digunakan. Silakan gunakan nickname lain."
+                "conflict" -> getCurrentStrings().nicknameConflictError
                 else -> "Gagal masuk ke room: $text ($condition)"
             }
             Result.failure(Exception(userMsg, e))
@@ -821,9 +799,30 @@ class MultiUserChatManager(
         }
     }
 
+    private fun setSmackMucNickname(muc: MultiUserChat, nick: Resourcepart) {
+        try {
+            val setNicknameMethod = MultiUserChat::class.java.getDeclaredMethod("setNickname", Resourcepart::class.java)
+            setNicknameMethod.isAccessible = true
+            setNicknameMethod.invoke(muc, nick)
+            return
+        } catch (e: Exception) {
+            Log.w(TAG, "setSmackMucNickname: setNickname() reflection failed for ${muc.room}: ${e.message}")
+        }
+        try {
+            val fullJid = JidCreate.entityFullFrom(muc.room, nick)
+            val myRoomJidField = MultiUserChat::class.java.getDeclaredField("myRoomJid")
+            myRoomJidField.isAccessible = true
+            myRoomJidField.set(muc, fullJid)
+        } catch (e: Exception) {
+            Log.w(TAG, "setSmackMucNickname: myRoomJid reflection failed for ${muc.room}: ${e.message}")
+        }
+    }
+
     /**
      * Changes user nickname in a joined MUC room (XEP-0045 7.6).
-     * Returns the confirmed nickname from the server on success.
+     * Sends a presence stanza directly (like standard XMPP clients) instead of Smack 4.4.8's
+     * blocking `muc.changeNickname()`, which holds `synchronized(muc)`, rejects valid responses
+     * under strict exact-case filtering, and erroneously invokes `userHasLeft()` on status 303.
      */
     suspend fun changeNickname(roomJid: String, newNickname: String): Result<String> = withContext(Dispatchers.IO) {
         val strings = getCurrentStrings()
@@ -838,42 +837,211 @@ class MultiUserChatManager(
         if (conn == null || !conn.isConnected || !conn.isAuthenticated) {
             return@withContext Result.failure(IllegalStateException(strings.nicknameNotAuthenticatedError))
         }
-        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(
+        val bareJidStr = roomJid.trim().substringBefore("/")
+        val norm = bareJidStr.lowercase()
+        val activeEntry = findActiveMucEntry(roomJid)
+        val muc = getMultiUserChat(roomJid) ?: activeEntry?.let { (key, candidate) ->
+            val trackedConn = activeMucConnections[key] ?: activeMucConnections[key.lowercase()]
+            val hasKnownNick = !roomNicknames[norm].isNullOrBlank() ||
+                !roomNicknames[bareJidStr].isNullOrBlank() ||
+                !roomNicknames[roomJid].isNullOrBlank()
+            if (trackedConn === conn && hasKnownNick) candidate else null
+        } ?: return@withContext Result.failure(
             IllegalStateException("Room $roomJid is not joined.")
         )
-        try {
-            val bareJid = roomJid.trim().substringBefore("/")
-            val norm = bareJid.lowercase()
-            val oldNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
-                ?: roomNicknames[norm]
-                ?: roomNicknames[bareJid]
-                ?: roomNicknames[roomJid]
-            val nick = Resourcepart.from(cleanNick)
-            muc.changeNickname(nick)
-            val actualNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() } ?: nick.toString()
-            roomNicknames[roomJid] = actualNick
-            roomNicknames[bareJid] = actualNick
-            roomNicknames[norm] = actualNick
-            if (!oldNick.isNullOrBlank() && oldNick != actualNick) {
-                migrateOccupantCachesOnRename(norm, oldNick, actualNick)
-            }
-            updateOccupantsForRoom(bareJid, muc)
-            _selfNicknameUpdates.tryEmit(Pair(norm, actualNick))
-            Result.success(actualNick)
+
+        val nick = try {
+            Resourcepart.from(cleanNick)
         } catch (e: org.jxmpp.stringprep.XmppStringprepException) {
             Log.w(TAG, "Invalid nickname '$cleanNick' for $roomJid: ${e.message}")
-            Result.failure(IllegalArgumentException(strings.nicknameInvalidError, e))
-        } catch (e: org.jivesoftware.smack.XMPPException.XMPPErrorException) {
-            if (e.stanzaError?.condition == StanzaError.Condition.conflict) {
-                Log.w(TAG, "Nickname conflict (409) in $roomJid for '$cleanNick'")
-                Result.failure(IllegalStateException(strings.nicknameConflictError, e))
+            return@withContext Result.failure(IllegalArgumentException(strings.nicknameInvalidError, e))
+        }
+
+        val bareJid = try {
+            JidCreate.entityBareFrom(bareJidStr)
+        } catch (e: Exception) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid room JID: $roomJid", e))
+        }
+        val targetFullJid = JidCreate.entityFullFrom(bareJid, nick)
+        val oldNick = muc.nickname?.toString()?.takeIf { it.isNotBlank() }
+            ?: roomNicknames[norm]?.takeIf { it.isNotBlank() }
+            ?: roomNicknames[bareJidStr]?.takeIf { it.isNotBlank() }
+            ?: roomNicknames[roomJid]?.takeIf { it.isNotBlank() }
+        val oldNickPart = oldNick?.let {
+            try { Resourcepart.from(it) } catch (_: Exception) { null }
+        }
+        val isCaseOnlyChange = oldNick != null && oldNick.equals(cleanNick, ignoreCase = true)
+        val myBareJid = connectionManager.credentials.value.jid.trim().substringBefore("/").lowercase()
+            .takeIf { it.contains("@") }
+            ?: conn.user?.asBareJid()?.toString()?.lowercase()
+        val wasNewNickOccupiedBefore = try {
+            muc.occupants.any { occJid ->
+                val occNick = occJid.resourceOrNull?.toString() ?: return@any false
+                occNick.equals(cleanNick, ignoreCase = true) && !occNick.equals(oldNick, ignoreCase = true)
+            }
+        } catch (_: Exception) {
+            false
+        }
+        val reqId = UUID.randomUUID().toString()
+        val outcome = kotlinx.coroutines.CompletableDeferred<Result<String>>()
+        val self110 = org.jivesoftware.smackx.muc.packet.MUCUser.Status.PRESENCE_TO_SELF_110
+        val newNick303 = org.jivesoftware.smackx.muc.packet.MUCUser.Status.NEW_NICKNAME_303
+
+        val listener = org.jivesoftware.smack.StanzaListener { stanza ->
+            val presence = stanza as? Presence ?: return@StanzaListener
+            val from = presence.from ?: return@StanzaListener
+            if (!from.asBareJid().toString().equals(bareJidStr, ignoreCase = true)) return@StanzaListener
+
+            val fromNick = from.resourceOrNull?.toString()?.takeIf { it.isNotBlank() }
+            val mucUser = org.jivesoftware.smackx.muc.packet.MUCUser.from(presence)
+            val statusSet = mucUser?.status
+            val isSelf110 = statusSet?.contains(self110) == true
+            val itemBareJid = mucUser?.item?.jid?.asBareJid()?.toString()?.lowercase()
+            val matchesMyRealJid = !myBareJid.isNullOrBlank() && !itemBareJid.isNullOrBlank() && itemBareJid == myBareJid
+            val isDifferentRealUser = !myBareJid.isNullOrBlank() && !itemBareJid.isNullOrBlank() && itemBareJid != myBareJid
+
+            when (presence.type) {
+                Presence.Type.error -> {
+                    val matchesReq = presence.stanzaId == reqId ||
+                        fromNick.equals(cleanNick, ignoreCase = true) ||
+                        (!oldNick.isNullOrBlank() && fromNick.equals(oldNick, ignoreCase = true)) ||
+                        fromNick == null
+                    if (matchesReq) {
+                        val err = presence.error
+                        val msg = if (err?.condition == StanzaError.Condition.conflict) {
+                            strings.nicknameConflictError
+                        } else {
+                            val detail = err?.descriptiveText?.takeIf { it.isNotBlank() }
+                            val cond = err?.condition?.toString().orEmpty()
+                            when {
+                                !detail.isNullOrBlank() -> detail
+                                cond.isNotBlank() -> "Gagal mengganti nickname ($cond)."
+                                else -> "Gagal mengganti nickname."
+                            }
+                        }
+                        val ex = if (err != null) {
+                            org.jivesoftware.smack.XMPPException.XMPPErrorException(presence, err)
+                        } else {
+                            IllegalStateException(msg)
+                        }
+                        outcome.complete(Result.failure(IllegalStateException(msg, ex)))
+                    }
+                }
+                Presence.Type.unavailable -> {
+                    val is303 = statusSet?.contains(newNick303) == true
+                    val isMyOldNick = !oldNick.isNullOrBlank() && fromNick.equals(oldNick, ignoreCase = true)
+                    if (is303 && (isSelf110 || isMyOldNick || matchesMyRealJid)) {
+                        val serverNick = mucUser.item?.nick?.toString()?.takeIf { it.isNotBlank() } ?: cleanNick
+                        outcome.complete(Result.success(serverNick))
+                    }
+                }
+                Presence.Type.available -> {
+                    if (isSelf110 || matchesMyRealJid) {
+                        val confirmed = fromNick ?: cleanNick
+                        if (!isCaseOnlyChange || confirmed != oldNick || presence.stanzaId == reqId) {
+                            outcome.complete(Result.success(confirmed))
+                        }
+                    } else if (!wasNewNickOccupiedBefore && !isDifferentRealUser && fromNick != null) {
+                        val nickMatches = if (isCaseOnlyChange) {
+                            fromNick == cleanNick
+                        } else {
+                            fromNick.equals(cleanNick, ignoreCase = true)
+                        }
+                        if (nickMatches) {
+                            outcome.complete(Result.success(fromNick))
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        val filter = org.jivesoftware.smack.filter.StanzaTypeFilter(Presence::class.java)
+        var preShiftedNick = false
+        try {
+            // Prevent Smack 4.4.8's MultiUserChat$3 from invoking userHasLeft() on our own
+            // 303 unavailable presence when renaming to an unoccupied nickname.
+            if (!wasNewNickOccupiedBefore && muc.isJoined) {
+                setSmackMucNickname(muc, nick)
+                preShiftedNick = true
+            }
+
+            conn.addSyncStanzaListener(listener, filter)
+
+            val activePresence = connectionManager.currentUserPresence().let {
+                if (it == UserPresence.OFFLINE) UserPresence.ONLINE else it
+            }
+            val presenceBuilder = conn.stanzaFactory.buildPresenceStanza()
+            presenceBuilder.to(targetFullJid)
+            connectionManager.applyPresenceExtensions(
+                builder = presenceBuilder,
+                connection = conn,
+                userPresence = activePresence,
+                statusMessage = connectionManager.currentStatusMessage()
+            )
+            val presenceStanza = presenceBuilder.build().apply {
+                stanzaId = reqId
+            }
+            Log.i(TAG, "Sending XEP-0045 nickname change in $bareJidStr: '$oldNick' -> '$cleanNick' (occupiedBefore=$wasNewNickOccupiedBefore, id=$reqId)")
+            conn.sendStanza(presenceStanza)
+
+            val result = withTimeoutOrNull(8_000L) {
+                outcome.await()
+            } ?: run {
+                // Before failing on timeout, check whether the room already reflects our new nickname.
+                val liveNow = roomNicknames[norm]?.takeIf { it.isNotBlank() }
+                val nickPresentNow = try {
+                    muc.occupants.any { occJid ->
+                        val occNick = occJid.resourceOrNull?.toString() ?: return@any false
+                        val matches = if (isCaseOnlyChange) occNick == cleanNick else occNick.equals(cleanNick, ignoreCase = true)
+                        if (!matches) return@any false
+                        if (!wasNewNickOccupiedBefore) true
+                        else {
+                            val occReal = muc.getOccupant(occJid)?.jid?.asBareJid()?.toString()?.lowercase()
+                            !myBareJid.isNullOrBlank() && occReal == myBareJid
+                        }
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+                when {
+                    liveNow != null && liveNow.equals(cleanNick, ignoreCase = true) -> Result.success(liveNow)
+                    nickPresentNow -> Result.success(cleanNick)
+                    else -> Result.failure(
+                        IllegalStateException("Server tidak merespons perubahan nickname tepat waktu (timeout).")
+                    )
+                }
+            }
+
+            if (result.isSuccess) {
+                val actualNick = result.getOrNull()?.takeIf { it.isNotBlank() } ?: cleanNick
+                val actualPart = try { Resourcepart.from(actualNick) } catch (_: Exception) { nick }
+                setSmackMucNickname(muc, actualPart)
+                roomNicknames[roomJid] = actualNick
+                roomNicknames[bareJidStr] = actualNick
+                roomNicknames[norm] = actualNick
+                if (!oldNick.isNullOrBlank() && oldNick != actualNick) {
+                    migrateOccupantCachesOnRename(norm, oldNick, actualNick)
+                }
+                updateOccupantsForRoom(bareJidStr, muc)
+                _selfNicknameUpdates.tryEmit(Pair(norm, actualNick))
+                Log.i(TAG, "Nickname changed in $bareJidStr: '$oldNick' -> '$actualNick'")
+                Result.success(actualNick)
             } else {
-                Log.e(TAG, "Failed to change nickname in $roomJid to '$cleanNick': ${e.message}", e)
-                Result.failure(e)
+                if (preShiftedNick && oldNickPart != null) {
+                    setSmackMucNickname(muc, oldNickPart)
+                }
+                val errMsg = result.exceptionOrNull()?.message
+                Log.w(TAG, "Nickname change rejected/failed in $bareJidStr for '$cleanNick': $errMsg")
+                result
             }
         } catch (e: Exception) {
+            if (preShiftedNick && oldNickPart != null) {
+                setSmackMucNickname(muc, oldNickPart)
+            }
             Log.e(TAG, "Failed to change nickname in $roomJid to '$cleanNick': ${e.message}", e)
             Result.failure(e)
+        } finally {
+            conn.removeSyncStanzaListener(listener)
         }
     }
 
@@ -1237,7 +1405,6 @@ class MultiUserChatManager(
             
             bookmarkManager.addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
             Log.i(TAG, "Successfully saved bookmark for $cleanJidStr to server (autojoin=$autoJoin).")
-            fetchBookmarks() // Refresh local state
             Result.success(Unit)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -1263,7 +1430,6 @@ class MultiUserChatManager(
             val bareJid = JidCreate.entityBareFrom(cleanJidStr)
             bookmarkManager.removeBookmarkedConference(bareJid)
             Log.i(TAG, "Successfully removed bookmark for $cleanJidStr from server.")
-            fetchBookmarks() // Refresh local state
             Result.success(Unit)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -2261,6 +2427,11 @@ class MultiUserChatManager(
                         roomNicknames[roomJid] = rawNewNick
                         roomNicknames[norm] = rawNewNick
                         roomNicknames[normBare] = rawNewNick
+                        if (!muc.isJoined) {
+                            try {
+                                setSmackMucNickname(muc, Resourcepart.from(rawNewNick))
+                            } catch (_: Exception) {}
+                        }
                         _selfNicknameUpdates.tryEmit(Pair(normBare, rawNewNick))
                     }
 
