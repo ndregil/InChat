@@ -160,7 +160,8 @@ fun RoomConfigurationDialog(
                     onUpdateTopic = onUpdateTopic,
                     onUpdateRoomAvatar = onUpdateRoomAvatar,
                     roomAvatar = roomAvatar,
-                    roomJid = roomJid
+                    roomJid = roomJid,
+                    onNicknameUpdated = onDismiss
                 )
             },
             confirmButton = {},
@@ -376,7 +377,8 @@ fun RoomConfigurationContent(
     fallbackSubject: String = "",
     fallbackPassword: String = "",
     fallbackMyNickname: String = "",
-    roomJid: String = ""
+    roomJid: String = "",
+    onNicknameUpdated: () -> Unit = {}
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val isOwner = myRole == OccupantRole.OWNER || myAffiliation == OccupantAffiliation.OWNER
@@ -451,6 +453,9 @@ fun RoomConfigurationContent(
             myNickname = ""
             lastSubmittedNickname = null
             nicknameFeedback = strings.nicknameUpdatedSuccess
+            if (isNicknameOnly) {
+                onNicknameUpdated()
+            }
         }
     }
 
@@ -577,6 +582,9 @@ fun RoomConfigurationContent(
                                         myNickname = ""
                                         lastSubmittedNickname = null
                                         nicknameFeedback = message
+                                        if (isNicknameOnly) {
+                                            onNicknameUpdated()
+                                        }
                                     } else {
                                         nicknameError = message
                                     }
@@ -1246,7 +1254,7 @@ fun RoomConfigurationContent(
             }
         }
 
-        if (isPersonalOnly || isNicknameOnly) {
+        if (isPersonalOnly && !isNicknameOnly) {
             Button(
                 onClick = {
                     onSaveConfig(
@@ -1271,7 +1279,7 @@ fun RoomConfigurationContent(
                 } else {
                     Icon(Icons.Default.Save, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (isNicknameOnly) strings.saveNicknameBtn else strings.saveSettingsBtn, fontWeight = FontWeight.Bold)
+                    Text(strings.saveSettingsBtn, fontWeight = FontWeight.Bold)
                 }
             }
         }

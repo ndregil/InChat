@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
 
             MyApplicationTheme(
                 darkTheme = useDarkMode,
-                dynamicColor = !themePrefs.isCustomThemeEnabled,
+                dynamicColor = false,
                 customAccentColor = customAccent,
                 themePreferences = themePrefs
             ) {

@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.graphics.luminance
 import com.ndregil.inchat.ui.theme.ClayAlertDialog
+import com.ndregil.inchat.ui.theme.clayBackdrop
 import com.ndregil.inchat.ui.theme.claySurface
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -97,6 +98,7 @@ fun ManageBookmarksScreen(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val roomKeyOf: (XmppRoom) -> String = {
         "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.trim().substringBefore("/").lowercase()}"
     }
@@ -167,20 +169,21 @@ fun ManageBookmarksScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .clayBackdrop(
+                isDark = isClayDark,
+                primary = MaterialTheme.colorScheme.primary,
+                secondary = MaterialTheme.colorScheme.secondary,
+                tertiary = MaterialTheme.colorScheme.tertiary,
+                baseColor = MaterialTheme.colorScheme.background
+            ),
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth().statusBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            CompactTopBar(
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                navigationIcon = {
                     if (isSearchActive) {
                         IconButton(
                             onClick = {
@@ -197,9 +200,26 @@ fun ManageBookmarksScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    } else {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("bookmark_back_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = strings.back,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                },
+                title = {
+                    if (isSearchActive) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .padding(horizontal = 4.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
@@ -225,6 +245,18 @@ fun ManageBookmarksScreen(
                                     .testTag("bookmark_search_input")
                             )
                         }
+                    } else {
+                        Text(
+                            text = strings.bookmarkTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                actions = {
+                    if (isSearchActive) {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(
                                 onClick = { searchQuery = "" },
@@ -240,27 +272,6 @@ fun ManageBookmarksScreen(
                             }
                         }
                     } else {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("bookmark_back_button")
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = strings.back,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = strings.bookmarkTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                         if (onSyncBookmarks != null) {
                             IconButton(
                                 onClick = { if (!isSyncingBookmarks) onSyncBookmarks() },
@@ -352,7 +363,7 @@ fun ManageBookmarksScreen(
                         }
                     }
                 }
-            }
+            )
         }
     ) { paddingValues ->
         if (savedRooms.isEmpty()) {
@@ -476,7 +487,6 @@ fun ManageBookmarksScreen(
 
                     val displayNick = room.myNickname.ifBlank { strings.bookmarkDefaultNick }
 
-                    val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1302,6 +1312,10 @@ fun ManageBookmarksScreen(
                         val cleanNick = newNickname.trim()
                         if (cleanNick.isBlank()) {
                             nickError = strings.bookmarkNickEmptyError
+                            return@Button
+                        }
+                        if (cleanNick.contains('/') || cleanNick.any { it.isISOControl() }) {
+                            nickError = strings.nicknameInvalidError
                             return@Button
                         }
                         val targetAcct = chosenAccountJid.ifBlank { null }

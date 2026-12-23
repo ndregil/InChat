@@ -784,17 +784,18 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
-    // Saved / Bookmarked rooms
     val savedRooms: StateFlow<List<XmppRoom>> = combine(groupRooms, roomConfigs) { rooms, configs ->
         val configByComposite = configs.associateBy { roomCompositeKey(it.accountJid, it.roomJid) }
-        val bookmarkedComposite = configs.filter { it.isBookmarked }
+        val bookmarkedComposite = configs.filter { it.isBookmarked && it.isGroupChat }
             .map { roomCompositeKey(it.accountJid, it.roomJid) }
             .toSet()
-        val bookmarkedBare = configs.filter { it.isBookmarked }.map { it.roomJid.lowercase() }.toSet()
+        val bookmarkedBare = configs.filter { it.isBookmarked && it.isGroupChat }.map { it.roomJid.lowercase() }.toSet()
         val matched = rooms.filter { room ->
-            room.isBookmarked ||
-                bookmarkedComposite.contains(roomCompositeKey(room.accountJid, room.jid)) ||
-                (room.accountJid.isBlank() && bookmarkedBare.contains(room.jid.lowercase()))
+            room.isGroupChat && (
+                room.isBookmarked ||
+                    bookmarkedComposite.contains(roomCompositeKey(room.accountJid, room.jid)) ||
+                    (room.accountJid.isBlank() && bookmarkedBare.contains(room.jid.lowercase()))
+            )
         }.map { room ->
             val cfg = configByComposite[roomCompositeKey(room.accountJid, room.jid)]
                 ?: configs.firstOrNull {
@@ -806,13 +807,14 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     name = cfg.roomName.takeIf { it.isNotBlank() } ?: room.name,
                     myNickname = cfg.nickname.takeIf { it.isNotBlank() } ?: room.myNickname,
                     password = cfg.password ?: room.password,
-                    isBookmarked = room.isBookmarked || cfg.isBookmarked,
+                    colorHex = cfg.colorHex.takeIf { it.isNotBlank() } ?: room.colorHex,
+                    isBookmarked = (room.isBookmarked || cfg.isBookmarked) && room.isGroupChat,
                     isAutoJoin = room.isAutoJoin && cfg.isAutoJoin
                 )
             } else {
                 room
             }
-        }
+        }.filter { it.isGroupChat }
         val matchedKeys = matched.map { roomCompositeKey(it.accountJid, it.jid) }.toSet()
         val extraFromConfigs = configs.filter { cfg ->
             cfg.isBookmarked && cfg.isGroupChat &&
@@ -831,8 +833,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 isGroupChat = true,
                 accountJid = cfg.accountJid
             )
-        }
-        matched + extraFromConfigs
+        }.filter { it.isGroupChat }
+        (matched + extraFromConfigs).filter { it.isGroupChat }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -1757,8 +1759,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val isGroup = room?.isGroupChat ?: anyAccountRoom?.isGroupChat ?: roomCfg?.isGroupChat ?: repository.isMucJid(canonicalJid, resolvedAcct.ifBlank { null })
             if (!skipAutoJoin && isGroup && (room == null || !room.isJoined)) {
                 Log.i("XmppViewModel", "[$resolvedAcct] Selected room $canonicalJid is not joined. Triggering manual join...")
-                val resolvedNick = roomCfg?.nickname?.takeIf { it.isNotBlank() }
-                    ?: room?.myNickname?.takeIf { it.isNotBlank() }
+                val resolvedNick = room?.myNickname?.takeIf { it.isNotBlank() }
+                    ?: roomCfg?.nickname?.takeIf { it.isNotBlank() }
                     ?: acctModel.nickname
                 joinOrCreateRoom(
                     roomJid = room?.jid ?: canonicalJid,
@@ -2327,11 +2329,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         password: String = "",
         saveToBookmarks: Boolean = true,
         selectOnSuccess: Boolean = true,
-        accountJid: String? = null
+        accountJid: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val trimmedJid = roomJid.trim()
-            if (trimmedJid.isBlank()) return@launch
+            if (trimmedJid.isBlank()) {
+                onResult?.invoke(Result.failure(IllegalArgumentException("JID room kosong.")))
+                return@launch
+            }
 
             val acct = normalizeAccountKey(accountJid ?: currentAccount.value.jid)
             val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value
@@ -2344,7 +2350,6 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 trimmedJid.contains("@") -> {
                     val parts = trimmedJid.split("@")
                     val domain = parts.getOrNull(1) ?: ""
-                    // Typical MUC services have 'conference', 'muc', 'chat', 'room' in subdomain
                     val looksLikeMuc = domain.contains("conference", true) ||
                                       domain.contains("muc.", true) ||
                                       domain.contains("chat.", true) ||
@@ -2398,9 +2403,12 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                                 (acct.isBlank() || it.accountJid.equals(acct, ignoreCase = true))
                         } ?: allRooms.value.find { it.jid.equals(validJid, ignoreCase = true) }
                         setSelectedRoomJid(matched?.jid ?: validJid, acct)
+                        repository.markRoomAsRead(validJid, acctArg)
                     }
                     isJoinCreateDialogOpen.value = false
                     joinStatus.value = null
+                    isJoinLoading.value = false
+                    onResult?.invoke(Result.success(Unit))
                 },
                 onFailure = { err ->
                     var msg = err.message ?: "Terjadi kesalahan tidak diketahui"
@@ -2410,13 +2418,13 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                     joinStatus.value = "Gagal bergabung: $msg"
                     Log.e("XmppViewModel", "Join failed for $validJid", err)
 
-                    // If dialog is not open (e.g. joined from Directory), show a Toast
                     if (!isJoinCreateDialogOpen.value) {
                         android.widget.Toast.makeText(getApplication(), "Gagal bergabung: $msg", android.widget.Toast.LENGTH_LONG).show()
                     }
+                    isJoinLoading.value = false
+                    onResult?.invoke(Result.failure(err))
                 }
             )
-            isJoinLoading.value = false
         }
     }
 
