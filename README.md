@@ -1,4 +1,7 @@
 # InChat
+is a full featured XMPP Client for Android.
+##Secreenshots##
+![Navigation Drawer](screenshots/navigation_drawer.jpg)
 
 Aplikasi chat XMPP untuk Android (Kotlin, Jetpack Compose, Room, Firebase).
 
