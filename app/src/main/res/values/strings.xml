@@ -158,10 +158,10 @@
     <string name="cd_play_pause_video">Play or pause video</string>
     <string name="cd_mute_unmute_video">Mute or unmute video</string>
     <string name="action_retry">Retry</string>
-    <string name="debug_last_crash_title">Crash terakhir</string>
-    <string name="debug_last_crash_copy">Salin</string>
-    <string name="debug_last_crash_close">Tutup</string>
-    <string name="debug_last_crash_copied">Laporan crash disalin</string>
+    <string name="debug_last_crash_title">Last crash</string>
+    <string name="debug_last_crash_copy">Copy</string>
+    <string name="debug_last_crash_close">Close</string>
+    <string name="debug_last_crash_copied">Crash report copied</string>
 
     <!-- Contact Attachments -->
     <string name="contact_card_label">Phone Contact</string>

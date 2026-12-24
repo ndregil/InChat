@@ -51,7 +51,6 @@ import com.ndregil.inchat.data.network.fcm.XmppKeepAliveWorker
 import com.ndregil.inchat.data.network.update.UpdateCheckWorker
 import com.ndregil.inchat.ui.XmppViewModel
 import com.ndregil.inchat.ui.components.AppUpdateDialog
-import com.ndregil.inchat.ui.components.BatteryOptimizationPromptDialog
 import com.ndregil.inchat.ui.screens.MultiRoomMainScreen
 import com.ndregil.inchat.ui.screens.WelcomeScreen
 import com.ndregil.inchat.ui.theme.ClayAlertDialog
@@ -64,7 +63,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: XmppViewModel by viewModels()
 
     private var showNotificationSettingsDialog by mutableStateOf(false)
-    private var showBatteryOptimizationPromptDialog by mutableStateOf(false)
+    private var pendingBatteryOptimizationRequest = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -200,8 +199,8 @@ class MainActivity : ComponentActivity() {
                                 Button(
                                     onClick = {
                                         showNotificationSettingsDialog = false
+                                        pendingBatteryOptimizationRequest = true
                                         openAppNotificationSettings()
-                                        maybeShowBatteryOptimizationPrompt()
                                     },
                                     modifier = Modifier.testTag("btn_notif_perm_open_settings")
                                 ) {
@@ -218,23 +217,6 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     Text(text = stringResource(R.string.notif_perm_dialog_later))
                                 }
-                            }
-                        )
-                    }
-
-                    if (showBatteryOptimizationPromptDialog &&
-                        !showNotificationSettingsDialog &&
-                        (!BuildConfig.DEBUG || lastCrashReport == null)
-                    ) {
-                        BatteryOptimizationPromptDialog(
-                            onConfirm = {
-                                FcmPushManager.markBatteryOptimizationPromptShown(this@MainActivity)
-                                showBatteryOptimizationPromptDialog = false
-                                BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(this@MainActivity)
-                            },
-                            onDismiss = {
-                                FcmPushManager.markBatteryOptimizationPromptShown(this@MainActivity)
-                                showBatteryOptimizationPromptDialog = false
                             }
                         )
                     }
@@ -331,12 +313,14 @@ class MainActivity : ComponentActivity() {
 
     private fun maybeShowBatteryOptimizationPrompt() {
         if (showNotificationSettingsDialog) return
+        if (BuildConfig.DEBUG && DebugCrashReporter.readLastCrash(this) != null) return
         if (FcmPushManager.hasShownBatteryOptimizationPrompt(this)) return
         if (BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)) {
             FcmPushManager.markBatteryOptimizationPromptShown(this)
             return
         }
-        showBatteryOptimizationPromptDialog = true
+        FcmPushManager.markBatteryOptimizationPromptShown(this)
+        BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(this)
     }
 
     private fun openAppNotificationSettings() {
@@ -367,6 +351,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.probeConnectionOnForeground()
+        if (pendingBatteryOptimizationRequest) {
+            pendingBatteryOptimizationRequest = false
+            maybeShowBatteryOptimizationPrompt()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

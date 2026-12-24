@@ -84,7 +84,7 @@
     <string name="omemo_encrypted_message_placeholder">🔒 [Pesan Terenkripsi OMEMO]</string>
     <string name="omemo_trust_dialog_title">Verifikasi Perangkat OMEMO Baru</string>
     <string name="omemo_trust_verify_warning">Verifikasi sidik jari perangkat di bawah melalui jalur komunikasi lain (misal tatap muka atau telepon) sebelum mempercayainya.</string>
-    <string name="omemo_trust_device_id">Device ID: %1$d</string>
+    <string name="omemo_trust_device_id">ID Perangkat: %1$d</string>
     <string name="omemo_trust_fingerprint_unavailable">Sidik jari belum tersedia (tidak dapat dipercaya).</string>
     <string name="omemo_trust_confirm_and_resend">Percayai &amp; Kirim Ulang</string>
     <string name="omemo_trust_cancel">Batal</string>
@@ -123,7 +123,7 @@
     <string name="omemo_switch_active_desc">Pesan yang Anda kirim dan terima di percakapan ini dilindungi enkripsi kunci ujung-ke-ujung (E2EE).</string>
     <string name="omemo_switch_inactive_desc">Pesan dikirim sebagai teks biasa standar XMPP tanpa proteksi OMEMO.</string>
     <string name="omemo_own_fingerprint_title">Sidik Jari Perangkat Anda</string>
-    <string name="omemo_device_id_status">Device ID: %1$s</string>
+    <string name="omemo_device_id_status">ID Perangkat: %1$s</string>
     <string name="omemo_active_ready">Aktif &amp; Siap</string>
     <string name="omemo_fp_installed_active_session">Sidik jari terpasang di sesi aktif</string>
     <string name="omemo_fp_copied_toast">Sidik jari OMEMO disalin.</string>
@@ -261,16 +261,16 @@
     <string name="bookmark_search_placeholder">Cari bookmark…</string>
     <string name="bookmark_no_match_search">Tidak ada bookmark yang cocok.</string>
     <string name="bookmark_menu_add">Tambah Bookmark</string>
-    <string name="bookmark_menu_join_room">Join Room</string>
+    <string name="bookmark_menu_join_room">Gabung Room</string>
     <string name="bookmark_add_dialog_title">Tambah Bookmark</string>
     <string name="bookmark_room_jid_label">JID Room</string>
     <string name="bookmark_room_jid_placeholder">ruang@conference.server.com</string>
     <string name="bookmark_more_options_cd">Opsi lainnya</string>
 
     <!-- Tentang: Kebijakan Privasi & Ketentuan Penggunaan -->
-    <string name="about_privacy_policy_label">Privacy Policy</string>
+    <string name="about_privacy_policy_label">Kebijakan Privasi</string>
     <string name="about_privacy_policy_content" formatted="false">PRIVACY POLICY (KEBIJAKAN PRIVASI)\n\nInChat adalah klien XMPP yang dapat terhubung ke hampir semua server XMPP. Aplikasi ini tidak akan pernah mengunggah data ke pengembang secara otomatis. Satu-satunya pengecualian adalah data yang dikumpulkan setelah aplikasi mengalami crash, tetapi Anda akan diminta untuk mengirimkan informasi tersebut. Data ini dikirim melalui akun XMPP Anda sendiri, tidak pernah secara otomatis tanpa persetujuan Anda. InChat, maupun pengembangnya tidak memiliki kendali atas data yang Anda kirim melalui aplikasi. Namun, data berikut mungkin diunggah ke penyedia XMPP Anda:\n\nDATA YANG DIUNGGAH KE PENYEDIA XMPP ANDA DAN KE SERVER KONTAK ANDA\n\n- Semua pesan, termasuk pesan teks, gambar, dan file lain yang Anda bagikan melalui aplikasi\n- Avatar / foto profil Anda\n- Pesan status Anda\n- Kunci publik Anda untuk enkripsi OMEMO/OpenPGP\n\nDATA YANG DIKIRIM KE InChat Server\n- Menu Feed mencatat data jelajah (tidak termasuk media, media di tangani langsung dari server yang anda gunakan masing-masing)\n\nDATA YANG DISIMPAN DI PERANGKAT SELULER ANDA\n- InChat bisa menyimpan cadangan (terenkripsi dan dilindungi kata sandi) ke penyimpanan internal di direktori /Downloads/inchat_backup_xxxxxx.enc (direktori bisa berbeda dan tergantung nama yang dipilih)\n\nDATA YANG TIDAK/DIUNGGAH\n- Lokasi tidak akan di unggah secara oromatis kecuali anda sendiri membagikan.\n- Kontak Anda tidak akan pernah diunggah secara otomatis. InChat hanya meminta izin untuk membaca kontak guna menampilkan foto profil dan nama kontak XMPP yang sesuai secara lokal. Kontak Anda tidak pernah dipublikasikan ke mana pun kecuali permintaan anda.</string>
-    <string name="about_terms_of_use_label">Terms of Use</string>
+    <string name="about_terms_of_use_label">Ketentuan Penggunaan</string>
     <string name="about_terms_of_use_content" formatted="false">TERMS OF USE (KETENTUAN PENGGUNAAN)\n\nJika terjadi kesalahan dan/atau berdasarkan hukum, perintah pengadilan, atau perintah serupa yang bersifat legal, semua bagian dari ketentuan penggunaan berikut tetap berlaku, kecuali bagian yang dinyatakan tidak sah.\n\nMenggunakan aplikasi InChat\n\n- Dengan mengunduh aplikasi InChat, Anda menyetujui Ketentuan Penggunaan ini.\n- Aplikasi ini gratis, boleh disalin, diubah, dan didistribusikan kepada pihak ketiga tanpa biaya (lihat juga bagian lisensi).\n- Penggunaan aplikasi ini adalah risiko Anda sendiri. Kami memeriksa kode sumber sebaik mungkin untuk menemukan kesalahan dan kode yang rusak, tetapi kesalahan tidak dapat dikesampingkan 100%. Kami tidak bertanggung jawab atas kerusakan dan/atau kehilangan data yang disebabkan oleh aplikasi.\n- Jika pengecualian tanggung jawab tidak dapat diterapkan, kami hanya bertanggung jawab atas kelalaian berat dan kesengajaan.</string>
 
     <!-- Pemblokiran Kontak -->
@@ -284,13 +284,13 @@
     <string name="confirm_block_message">Anda tidak akan lagi menerima pesan atau panggilan dari %1$s.</string>
     <string name="blocked_status_label">Diblokir</string>
     <string name="blocked_contacts_subtitle">Kelola daftar kontak yang diblokir</string>
-    <string name="room_loading_in_progress">Daftar room sedang di muat, mohon tunggu…</string>
+    <string name="room_loading_in_progress">Daftar room sedang dimuat, mohon tunggu…</string>
     <string name="drawer_accounts_button">Akun</string>
     <string name="room_action_clear_history">Hapus riwayat</string>
     <string name="room_action_change_nick">Ganti Nick</string>
     <string name="room_action_leave_room">Keluar dari room</string>
     <string name="room_change_nick_dialog_title">Ganti Nickname</string>
-    <string name="room_change_nick_label">Nickname</string>
+    <string name="room_change_nick_label">Nama Panggilan</string>
     <string name="room_change_nick_placeholder">Masukkan nickname baru</string>
     <string name="room_change_nick_save">Simpan</string>
     <string name="room_change_nick_cancel">Batal</string>
