@@ -38,6 +38,23 @@ class NotificationActionReceiver : BroadcastReceiver() {
         when (action) {
             FcmPushManager.ACTION_MARK_AS_READ -> handleMarkAsRead(appContext, intent)
             FcmPushManager.ACTION_REPLY -> handleInlineReply(appContext, intent)
+            FcmPushManager.ACTION_REJECT_CALL -> handleRejectCall(appContext, intent)
+        }
+    }
+
+    private fun handleRejectCall(appContext: Context, intent: Intent) {
+        val callId = intent.getStringExtra(FcmPushManager.EXTRA_CALL_ID)
+        val accountJid = intent.getStringExtra(FcmPushManager.EXTRA_ACCOUNT_JID)
+        FcmPushManager.cancelIncomingCallNotification(appContext, callId)
+        val pendingResult = goAsync()
+        receiverScope.launch {
+            try {
+                XmppRepository.getInstance(appContext).rejectCallById(callId, accountJid)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed handling reject call action: ${e.message}")
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 

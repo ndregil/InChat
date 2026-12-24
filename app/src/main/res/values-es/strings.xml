@@ -11,6 +11,11 @@
     <string name="call_voice">Llamada de voz</string>
     <string name="call_video">Videollamada</string>
     <string name="language_settings">Idioma de la aplicación</string>
+    <string name="notif_channel_call_name">Llamadas entrantes</string>
+    <string name="notif_channel_call_desc">Alertas de pantalla completa y tonos para llamadas de voz y video XMPP</string>
+    <string name="notif_incoming_video_call">Videollamada entrante…</string>
+    <string name="notif_incoming_voice_call">Llamada de voz entrante…</string>
+    <string name="call_group_unsupported">Las llamadas grupales MUC aún no están disponibles. Abre un susurro privado con un participante para llamar.</string>
 
     <!-- Chat Attachments & Video -->
     <string name="cd_attach_file_or_photo">Adjuntar archivo o foto</string>
@@ -146,6 +151,7 @@
     <string name="action_leave">Salir</string>
     <string name="action_retry">Reintentar</string>
     <string name="cd_emoji">Emoji</string>
+    <string name="cd_keyboard">Teclado</string>
     <string name="cd_mute_unmute_video">Silenciar o activar el audio del vídeo</string>
     <string name="cd_play_pause_video">Reproducir o pausar vídeo</string>
     <string name="cd_record_voice">Grabar mensaje de voz</string>

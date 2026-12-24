@@ -2764,8 +2764,7 @@ fun MultiRoomMainScreen(
                                     actions = {
                                         // Action Buttons
                                         IconButton(
-                                            onClick = { viewModel.initiateCall("Audio") },
-                                            modifier = Modifier.size(44.dp)
+                                            onClick = { viewModel.initiateCall("Audio") }
                                         ) {
                                             Icon(
                                                 Icons.Default.Call,
@@ -2776,8 +2775,7 @@ fun MultiRoomMainScreen(
                                         }
 
                                         IconButton(
-                                            onClick = { viewModel.initiateCall("Video") },
-                                            modifier = Modifier.size(44.dp)
+                                            onClick = { viewModel.initiateCall("Video") }
                                         ) {
                                             Icon(
                                                 Icons.Default.VideoCall,

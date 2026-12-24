@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessaging
 import com.ndregil.inchat.core.AppBuildInfo
 import com.ndregil.inchat.core.AppRes
+import com.ndregil.inchat.data.model.CallInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +65,7 @@ object FcmPushManager {
     const val CHANNEL_WHISPER = "xmpp_whisper_channel"
     const val CHANNEL_DIRECT = "xmpp_direct_channel"
     const val CHANNEL_FEED = "xmpp_feed_channel"
+    const val CHANNEL_CALL = "xmpp_call_channel"
     const val EXTRA_ROOM_JID = "target_room_jid"
     const val EXTRA_ACCOUNT_JID = "extra_account_jid"
     const val EXTRA_NOTIFICATION_ID = "notification_id"
@@ -75,11 +77,16 @@ object FcmPushManager {
     const val EXTRA_FEED_POST_ID = "extra_feed_post_id"
     const val EXTRA_FEED_COMMENT_ID = "extra_feed_comment_id"
     const val EXTRA_FEED_OPEN_COMMENTS = "extra_feed_open_comments"
+    const val EXTRA_CALL_ID = "extra_call_id"
+    const val EXTRA_CALL_TYPE = "extra_call_type"
     const val ACTION_MARK_AS_READ = "com.ndregil.inchat.ACTION_MARK_AS_READ"
     const val ACTION_REPLY = "com.ndregil.inchat.ACTION_REPLY"
     const val ACTION_OPEN_WHISPER = "com.ndregil.inchat.ACTION_OPEN_WHISPER"
     const val ACTION_OPEN_ROOM = "com.ndregil.inchat.ACTION_OPEN_ROOM"
     const val ACTION_OPEN_FEED = "com.ndregil.inchat.ACTION_OPEN_FEED"
+    const val ACTION_OPEN_CALL = "com.ndregil.inchat.ACTION_OPEN_CALL"
+    const val ACTION_ACCEPT_CALL = "com.ndregil.inchat.ACTION_ACCEPT_CALL"
+    const val ACTION_REJECT_CALL = "com.ndregil.inchat.ACTION_REJECT_CALL"
 
     private const val PREFS_NAME = "xmpp_fcm_prefs"
     private const val KEY_FCM_TOKEN = "fcm_token"
@@ -105,12 +112,20 @@ object FcmPushManager {
     private const val NOTIFICATION_GROUP_KEY = "com.ndregil.inchat.MESSAGE_GROUP"
     private const val SUMMARY_NOTIFICATION_ID = 10_000
     private const val SUMMARY_REQUEST_CODE = 1
+    private const val CALL_NOTIFICATION_ID = 9_999
+    private const val CALL_CONTENT_REQUEST_CODE = 2
+    private const val CALL_ACCEPT_REQUEST_CODE = 3
+    private const val CALL_REJECT_REQUEST_CODE = 4
     private const val ROOM_NOTIFICATION_ID_BASE = 10_001
     private const val ROOM_NOTIFICATION_ID_RANGE = 10_000_000
     private const val MAX_MESSAGES_PER_ROOM = 5
     private const val MAX_RECENT_DEDUP_KEYS = 500
     private const val NOTIFICATION_COLOR = 0xFF1F89E8.toInt()
     private val VIBRATION_PATTERN = longArrayOf(0, 250, 150, 250)
+    private val CALL_VIBRATION_PATTERN = longArrayOf(0, 700, 500, 700)
+
+    @Volatile
+    private var activeIncomingCallId: String? = null
 
     private data class NotificationHistoryItem(
         val messageId: String,
@@ -574,10 +589,32 @@ object FcmPushManager {
                     setShowBadge(true)
                 }
 
+                // InChat Call Channel
+                val ringtoneUri = runCatching {
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                }.getOrNull()
+                val ringtoneAudioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val callChannel = NotificationChannel(
+                    CHANNEL_CALL,
+                    AppRes.str(appContext, "notif_channel_call_name"),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = AppRes.str(appContext, "notif_channel_call_desc")
+                    if (ringtoneUri != null) setSound(ringtoneUri, ringtoneAudioAttrs)
+                    enableVibration(true)
+                    vibrationPattern = CALL_VIBRATION_PATTERN
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setShowBadge(true)
+                }
+
                 notificationManager.createNotificationChannel(mucChannel)
                 notificationManager.createNotificationChannel(whisperChannel)
                 notificationManager.createNotificationChannel(directChannel)
                 notificationManager.createNotificationChannel(feedChannel)
+                notificationManager.createNotificationChannel(callChannel)
             } catch (t: Throwable) {
                 android.util.Log.w("FcmPushManager", "Failed to create FCM notification channels: ${t.message}")
             }
@@ -693,6 +730,121 @@ object FcmPushManager {
 
         _lastReceivedPayload.value = payload
         return postConversationAndSummary(appContext, notificationId, snapshot, onlyAlertOnce = false)
+    }
+
+    fun showIncomingCallNotification(context: Context, call: CallInfo): Boolean {
+        val appContext = context.applicationContext
+        ensureInitialized(appContext)
+        val notificationManager = NotificationManagerCompat.from(appContext)
+        if (!canPostNotifications(appContext, notificationManager)) return false
+
+        val isVideo = call.callType.equals("Video", ignoreCase = true)
+        val callerDisplay = call.remoteNickname.ifBlank {
+            call.remoteJid.substringBefore("@").ifBlank { AppRes.str(appContext, "notif_default_sender") }
+        }
+        val subtitleText = if (isVideo) {
+            AppRes.str(appContext, "notif_incoming_video_call")
+        } else {
+            AppRes.str(appContext, "notif_incoming_voice_call")
+        }
+
+        val launchClass = AppBuildInfo.launchActivityClass
+        fun buildCallActivityIntent(intentAction: String): Intent {
+            return (if (launchClass != null) {
+                Intent(appContext, launchClass)
+            } else {
+                appContext.packageManager.getLaunchIntentForPackage(appContext.packageName) ?: Intent()
+            }).apply {
+                action = intentAction
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_CALL_ID, call.callId)
+                putExtra(EXTRA_CALL_TYPE, call.callType)
+                if (call.accountJid.isNotBlank()) {
+                    putExtra(EXTRA_ACCOUNT_JID, call.accountJid)
+                }
+            }
+        }
+
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            appContext,
+            CALL_CONTENT_REQUEST_CODE,
+            buildCallActivityIntent(ACTION_OPEN_CALL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val acceptPendingIntent = PendingIntent.getActivity(
+            appContext,
+            CALL_ACCEPT_REQUEST_CODE,
+            buildCallActivityIntent(ACTION_ACCEPT_CALL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val rejectIntent = Intent(appContext, NotificationActionReceiver::class.java).apply {
+            action = ACTION_REJECT_CALL
+            putExtra(EXTRA_CALL_ID, call.callId)
+            if (call.accountJid.isNotBlank()) {
+                putExtra(EXTRA_ACCOUNT_JID, call.accountJid)
+            }
+        }
+        val rejectPendingIntent = PendingIntent.getBroadcast(
+            appContext,
+            CALL_REJECT_REQUEST_CODE,
+            rejectIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val smallIconId = AppRes.drawableId(appContext, "ic_notification_small")
+            .takeIf { it != 0 } ?: android.R.drawable.sym_call_incoming
+        val largeIconBitmap = getLargeIconBitmap(appContext)
+        val callerPerson = Person.Builder()
+            .setName(callerDisplay)
+            .build()
+
+        val notification = NotificationCompat.Builder(appContext, CHANNEL_CALL)
+            .setSmallIcon(smallIconId)
+            .apply {
+                if (largeIconBitmap != null) setLargeIcon(largeIconBitmap)
+                if (call.accountJid.isNotBlank() && hasMultipleAccounts) setSubText(call.accountJid)
+            }
+            .setColor(NOTIFICATION_COLOR)
+            .setContentTitle(callerDisplay)
+            .setContentText(subtitleText)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setTimeoutAfter(45_000L)
+            .setContentIntent(fullScreenPendingIntent)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    callerPerson,
+                    rejectPendingIntent,
+                    acceptPendingIntent
+                ).setIsVideo(isVideo)
+            )
+            .build().apply {
+                flags = flags or Notification.FLAG_INSISTENT
+            }
+
+        return try {
+            activeIncomingCallId = call.callId
+            notificationManager.notify(CALL_NOTIFICATION_ID, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun cancelIncomingCallNotification(context: Context, callId: String? = null) {
+        val currentId = activeIncomingCallId
+        if (!callId.isNullOrBlank() && currentId != null && currentId != callId) return
+        activeIncomingCallId = null
+        try {
+            NotificationManagerCompat.from(context.applicationContext).cancel(CALL_NOTIFICATION_ID)
+        } catch (_: Exception) {
+        }
     }
 
     /**

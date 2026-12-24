@@ -342,6 +342,7 @@ object ChineseStrings : AppStrings {
     override val callVideo = "XMPP 视频通话"
     override val calling = "正在呼叫..."
     override val incomingCall = "来电"
+    override val callConnecting = "正在连接媒体..."
     override val callConnected = "已接通"
     override val callEnded = "通话已结束"
     override val callTimeout = "无人接听"
@@ -357,6 +358,7 @@ object ChineseStrings : AppStrings {
     override val permissionCamRequired = "视频通话需要相机权限。"
     override val grantPermission = "允许"
     override val cameraOff = "相机已关闭"
+    override val remoteCameraOff = "对方摄像头已关闭"
     override val cameraUnavailable = "此设备无法使用相机"
 
     override val settingsTitle = "设置"

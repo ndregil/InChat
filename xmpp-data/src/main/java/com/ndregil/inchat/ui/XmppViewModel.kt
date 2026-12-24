@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -2434,6 +2435,20 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun acceptCall() {
         repository.smackCallManager.acceptCall()
+    }
+
+    fun acceptIncomingCallFromNotification(callId: String? = null, accountJid: String? = null) {
+        if (repository.acceptCallById(callId, accountJid)) return
+        viewModelScope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                repository.currentCall.first { call ->
+                    call != null &&
+                        call.state == com.ndregil.inchat.data.model.CallState.INCOMING_RINGING &&
+                        (callId.isNullOrBlank() || call.callId == callId)
+                }
+            }
+            repository.acceptCallById(callId, accountJid)
+        }
     }
 
     fun rejectCall() {

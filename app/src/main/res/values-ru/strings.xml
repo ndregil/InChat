@@ -11,6 +11,11 @@
     <string name="call_voice">Голосовой вызов</string>
     <string name="call_video">Видеовызов</string>
     <string name="language_settings">Язык приложения</string>
+    <string name="notif_channel_call_name">Входящие вызовы</string>
+    <string name="notif_channel_call_desc">Полноэкранные уведомления и рингтон для входящих аудио- и видеовызовов XMPP</string>
+    <string name="notif_incoming_video_call">Входящий видеовызов…</string>
+    <string name="notif_incoming_voice_call">Входящий голосовой вызов…</string>
+    <string name="call_group_unsupported">Групповые вызовы MUC пока не поддерживаются. Откройте личный шёпот с участником для звонка.</string>
 
     <!-- Chat Attachments & Video -->
     <string name="cd_attach_file_or_photo">Прикрепить файл или фото</string>
@@ -146,6 +151,7 @@
     <string name="action_leave">Выйти</string>
     <string name="action_retry">Повторить</string>
     <string name="cd_emoji">Эмодзи</string>
+    <string name="cd_keyboard">Клавиатура</string>
     <string name="cd_mute_unmute_video">Отключить или включить звук видео</string>
     <string name="cd_play_pause_video">Воспроизвести или приостановить видео</string>
     <string name="cd_record_voice">Записать голосовое сообщение</string>

@@ -55,6 +55,66 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         Log.d(TAG, "FCM data message received (${data.size} keys)")
 
+        val pushType = (data["type"] ?: data["event"] ?: data["push_type"])?.trim()?.lowercase(Locale.ROOT)
+        val explicitCallId = (data["call_id"] ?: data["callId"] ?: data["jingle_sid"])?.trim()?.takeIf { it.isNotBlank() }
+        val isIncomingCallPush = pushType in setOf("call", "incoming_call", "jingle", "jingle_propose", "jingle-message") ||
+            explicitCallId != null
+        val hintAccountJidPre = (data["account_jid"] ?: data["accountJid"] ?: data["to"] ?: data["recipient"])
+            ?.trim()
+            ?.substringBefore("/")
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { it.isNotBlank() }
+
+        if (isIncomingCallPush) {
+            val callerJid = (data["caller_jid"] ?: data["callerJid"] ?: data["sender_jid"] ?: data["senderJid"] ?: data["room_jid"] ?: data["jid"])
+                ?.trim()?.substringBefore("/").orEmpty()
+            val callerNick = (data["caller_name"] ?: data["sender_nick"] ?: data["sender"] ?: data["nickname"])
+                ?.trim()?.takeIf { it.isNotBlank() }
+                ?: callerJid.substringBefore("@").ifBlank { AppRes.str(this, "notif_default_sender") }
+            val callMedia = (data["call_type"] ?: data["callType"] ?: data["media"])?.trim().orEmpty()
+            val isVideoCall = callMedia.contains("video", ignoreCase = true)
+            val resolvedCallId = explicitCallId ?: (data["sid"] ?: remoteMessage.messageId)?.trim()?.takeIf { it.isNotBlank() }
+                ?: java.util.UUID.randomUUID().toString()
+
+            if (hintAccountJidPre != null && callerJid.isNotBlank() &&
+                BlockedContactsManager.isJidBlocked(applicationContext, hintAccountJidPre, callerJid)
+            ) {
+                Log.i(TAG, "[$hintAccountJidPre] Ignoring call FCM push from blocked contact: $callerJid")
+                return
+            }
+
+            if (!FcmPushManager.isAppInForeground) {
+                FcmPushManager.showIncomingCallNotification(
+                    applicationContext,
+                    com.ndregil.inchat.data.model.CallInfo(
+                        callId = resolvedCallId,
+                        remoteJid = callerJid,
+                        remoteNickname = callerNick,
+                        callType = if (isVideoCall) "Video" else "Audio",
+                        state = com.ndregil.inchat.data.model.CallState.INCOMING_RINGING,
+                        isVideoEnabled = isVideoCall,
+                        isSpeakerOn = isVideoCall,
+                        accountJid = hintAccountJidPre.orEmpty()
+                    )
+                )
+            }
+            if (!FcmPushManager.isUserClosedApp(applicationContext)) {
+                runCatching { XmppForegroundService.startServiceIfAccountsEnabled(applicationContext) }
+                runBlocking(Dispatchers.IO) {
+                    runCatching {
+                        withTimeout(5_000L) {
+                            XmppRepository.getInstance(applicationContext).performReconnectCheckIfNeeded(
+                                ignoreCooldown = true,
+                                targetAccountJid = hintAccountJidPre,
+                                trigger = "fcm_incoming_call"
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         val rawRoomJid = (data["room_jid"] ?: data["roomJid"] ?: data["jid"])?.trim()
         if (rawRoomJid.isNullOrBlank()) {
             Log.w(TAG, "Ignoring FCM message without valid room_jid")

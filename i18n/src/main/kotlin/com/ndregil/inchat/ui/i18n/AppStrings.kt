@@ -348,6 +348,7 @@ interface AppStrings {
     val callVideo: String
     val calling: String
     val incomingCall: String
+    val callConnecting: String
     val callConnected: String
     val callEnded: String
     val callTimeout: String
@@ -363,6 +364,7 @@ interface AppStrings {
     val permissionCamRequired: String
     val grantPermission: String
     val cameraOff: String
+    val remoteCameraOff: String
     val cameraUnavailable: String
 
     // Settings Categories & Main Menu

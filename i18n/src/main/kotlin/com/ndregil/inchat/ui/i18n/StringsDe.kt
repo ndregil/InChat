@@ -342,6 +342,7 @@ object GermanStrings : AppStrings {
     override val callVideo = "XMPP-Videoanruf"
     override val calling = "Rufe an..."
     override val incomingCall = "Eingehender Anruf"
+    override val callConnecting = "Medien werden verbunden..."
     override val callConnected = "Verbunden"
     override val callEnded = "Anruf beendet"
     override val callTimeout = "Keine Antwort"
@@ -357,6 +358,7 @@ object GermanStrings : AppStrings {
     override val permissionCamRequired = "Kameraberechtigung für Video erforderlich."
     override val grantPermission = "Erlauben"
     override val cameraOff = "Kamera ist aus"
+    override val remoteCameraOff = "Kamera des Gesprächspartners ist aus"
     override val cameraUnavailable = "Kamera auf diesem Gerät nicht verfügbar"
 
     override val settingsTitle = "Einstellungen"

@@ -342,6 +342,7 @@ object JapaneseStrings : AppStrings {
     override val callVideo = "XMPP ビデオ通話"
     override val calling = "発信中..."
     override val incomingCall = "着信中"
+    override val callConnecting = "メディア接続中..."
     override val callConnected = "通話中"
     override val callEnded = "通話終了"
     override val callTimeout = "応答なし"
@@ -357,6 +358,7 @@ object JapaneseStrings : AppStrings {
     override val permissionCamRequired = "ビデオ通話にはカメラの権限が必要です。"
     override val grantPermission = "許可"
     override val cameraOff = "カメラオフ"
+    override val remoteCameraOff = "相手のカメラはオフです"
     override val cameraUnavailable = "この端末ではカメラを利用できません"
 
     override val settingsTitle = "設定"

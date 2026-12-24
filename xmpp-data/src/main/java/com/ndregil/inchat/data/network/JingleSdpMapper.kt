@@ -20,7 +20,8 @@ data class ParsedJingleSdpResult(
     val sdp: String,
     val inlineCandidates: List<ParsedJingleCandidate>,
     val hasWebRtcTransport: Boolean,
-    val mediaTypes: List<String>
+    val mediaTypes: List<String>,
+    val contentMidIndices: Map<String, Int> = emptyMap()
 )
 
 private data class JinglePayloadType(
@@ -766,11 +767,14 @@ object JingleSdpMapper {
             }
         }
 
+        val midIndices = contents.mapIndexed { idx, content -> content.name to idx }.toMap()
+
         return ParsedJingleSdpResult(
             sdp = sdpBuilder.toString(),
             inlineCandidates = allInlineCandidates,
             hasWebRtcTransport = hasWebRtcTransport,
-            mediaTypes = contents.map { it.media }
+            mediaTypes = contents.map { it.media },
+            contentMidIndices = midIndices
         )
     }
 
@@ -800,7 +804,8 @@ object JingleSdpMapper {
                             candidateXmlAttrsToLine(parser)?.let { line ->
                                 val mid = contentName.ifBlank { "audio" }
                                 val mLineIndex = mediaIndexMap[mid]
-                                    ?: if (mid.equals("video", ignoreCase = true)) 1 else 0
+                                    ?: mid.toIntOrNull()?.takeIf { it in 0..10 }
+                                    ?: if (mid.contains("video", ignoreCase = true)) 1 else 0
                                 out.add(
                                     ParsedJingleCandidate(
                                         sdpMid = mid,

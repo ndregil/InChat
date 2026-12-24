@@ -342,6 +342,7 @@ object IndonesianStrings : AppStrings {
     override val callVideo = "Panggilan Video XMPP"
     override val calling = "Menghubungi..."
     override val incomingCall = "Panggilan Masuk"
+    override val callConnecting = "Menyambung media..."
     override val callConnected = "Terhubung"
     override val callEnded = "Panggilan Berakhir"
     override val callTimeout = "Tidak ada jawaban"
@@ -357,6 +358,7 @@ object IndonesianStrings : AppStrings {
     override val permissionCamRequired = "Izin kamera diperlukan untuk video."
     override val grantPermission = "Izinkan"
     override val cameraOff = "Kamera dimatikan"
+    override val remoteCameraOff = "Kamera lawan dimatikan"
     override val cameraUnavailable = "Kamera tidak tersedia pada perangkat ini"
 
     override val settingsTitle = "Pengaturan"

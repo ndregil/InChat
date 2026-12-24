@@ -195,6 +195,7 @@ class XmppAccountSession(
             runCatching { smackMucManager.resetMucSession() }
         }
         runCatching { smackRosterManager.release() }
+        runCatching { smackCallManager.release() }
         runCatching { smackConnectionManager.disconnect() }
     }
 }

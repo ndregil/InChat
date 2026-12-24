@@ -342,6 +342,7 @@ object ArabicStrings : AppStrings {
     override val callVideo = "مكالمة فيديو XMPP"
     override val calling = "جارٍ الاتصال..."
     override val incomingCall = "مكالمة واردة"
+    override val callConnecting = "جارٍ توصيل الوسائط..."
     override val callConnected = "متصل"
     override val callEnded = "انتهت المكالمة"
     override val callTimeout = "لا يوجد رد"
@@ -357,6 +358,7 @@ object ArabicStrings : AppStrings {
     override val permissionCamRequired = "إذن الكاميرا مطلوب للفيديو."
     override val grantPermission = "السماح"
     override val cameraOff = "الكاميرا متوقفة"
+    override val remoteCameraOff = "كاميرا الطرف الآخر متوقفة"
     override val cameraUnavailable = "الكاميرا غير متوفرة على هذا الجهاز"
 
     override val settingsTitle = "الإعدادات"

@@ -11,6 +11,11 @@
     <string name="call_voice">语音通话</string>
     <string name="call_video">视频通话</string>
     <string name="language_settings">应用语言</string>
+    <string name="notif_channel_call_name">来电通知</string>
+    <string name="notif_channel_call_desc">XMPP 语音和视频来电的全屏提醒与铃声</string>
+    <string name="notif_incoming_video_call">视频来电…</string>
+    <string name="notif_incoming_voice_call">语音来电…</string>
+    <string name="call_group_unsupported">暂不支持群聊室语音/视频通话。请向参与者发起私密悄悄话再呼叫。</string>
 
     <!-- Chat Attachments & Video -->
     <string name="cd_attach_file_or_photo">附加文件或照片</string>
@@ -146,6 +151,7 @@
     <string name="action_leave">离开</string>
     <string name="action_retry">重试</string>
     <string name="cd_emoji">表情</string>
+    <string name="cd_keyboard">键盘</string>
     <string name="cd_mute_unmute_video">静音或取消静音视频</string>
     <string name="cd_play_pause_video">播放或暂停视频</string>
     <string name="cd_record_voice">录制语音消息</string>

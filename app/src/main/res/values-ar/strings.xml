@@ -11,6 +11,11 @@
     <string name="call_voice">مكالمة صوتية</string>
     <string name="call_video">مكالمة فيديو</string>
     <string name="language_settings">لغة التطبيق</string>
+    <string name="notif_channel_call_name">المكالمات الواردة</string>
+    <string name="notif_channel_call_desc">تنبيهات ملء الشاشة ونغمة الرنين لمكالمات الصوت والفيديو الواردة</string>
+    <string name="notif_incoming_video_call">مكالمة فيديو واردة…</string>
+    <string name="notif_incoming_voice_call">مكالمة صوتية واردة…</string>
+    <string name="call_group_unsupported">مكالمات المجموعات غير مدعومة بعد. افتح همساً خاصاً مع مشارك لإجراء مكالمة.</string>
 
     <!-- Chat Attachments & Video -->
     <string name="cd_attach_file_or_photo">إرفاق ملف أو صورة</string>
@@ -146,6 +151,7 @@
     <string name="action_leave">مغادرة</string>
     <string name="action_retry">إعادة المحاولة</string>
     <string name="cd_emoji">رموز تعبيرية</string>
+    <string name="cd_keyboard">لوحة المفاتيح</string>
     <string name="cd_mute_unmute_video">كتم أو تشغيل صوت الفيديو</string>
     <string name="cd_play_pause_video">تشغيل أو إيقاف الفيديو مؤقتاً</string>
     <string name="cd_record_voice">تسجيل رسالة صوتية</string>
