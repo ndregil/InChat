@@ -338,6 +338,7 @@ fun MultiRoomMainScreen(
     val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
     val isBackupLoading by viewModel.isBackupLoading.collectAsStateWithLifecycle()
     val currentInput by viewModel.currentInputText.collectAsStateWithLifecycle()
+    val pendingInputCursor by viewModel.pendingInputCursor.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     val discoverAccountJid by viewModel.discoverAccountJid.collectAsStateWithLifecycle()
@@ -396,6 +397,12 @@ fun MultiRoomMainScreen(
     val isInsideRoomConversation = activeNavIndex == 0 && (activeRoom?.isGroupChat == true && roomPagerState.currentPage > 0)
     val isChatMode = activeNavIndex == 0 || activeNavIndex == 1
     val showMainChatTabs = isChatMode && !isDirectActive && !isInsideRoomConversation
+
+    LaunchedEffect(isInsideRoomConversation, isDirectActive) {
+        if (isInsideRoomConversation || isDirectActive) {
+            isSearchExpanded = false
+        }
+    }
 
 
     val coroutineScope = rememberCoroutineScope()
@@ -1212,7 +1219,7 @@ fun MultiRoomMainScreen(
                             }
                         },
                         title = {
-                            if (isSearchExpanded && activeNavIndex == 0) {
+                            if (isSearchExpanded && ((activeNavIndex == 0 && !isInsideRoomConversation) || (activeNavIndex == 1 && !isDirectActive))) {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = Color.Transparent,
@@ -1241,7 +1248,7 @@ fun MultiRoomMainScreen(
                                         ) {
                                             if (searchQuery.isEmpty()) {
                                                 Text(
-                                                    text = strings.searchHint,
+                                                    text = if (activeNavIndex == 1) strings.searchChatOrContact else strings.searchHint,
                                                     fontSize = 14.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
@@ -1530,14 +1537,7 @@ fun MultiRoomMainScreen(
                                         )
                                     }
 
-                                    if (activeNavIndex == 0 && !isSearchExpanded) {
-                                        IconButton(
-                                            onClick = { isSearchExpanded = true },
-                                            modifier = Modifier.size(width = 30.dp, height = 44.dp)
-                                        ) {
-                                            Icon(Icons.Default.Search, contentDescription = strings.searchRoomDesc, modifier = Modifier.size(19.dp))
-                                        }
-
+                                    if (activeNavIndex == 0) {
                                         val pageRoom = if (roomPagerState.currentPage > 0) {
                                             activeWindows.getOrNull(roomPagerState.currentPage - 1)
                                         } else {
@@ -1545,7 +1545,29 @@ fun MultiRoomMainScreen(
                                         }
                                         val menuRoom = activeRoom?.takeIf { it.isGroupChat } ?: pageRoom
                                         val isInsideGroupRoomPage = menuRoom?.isGroupChat == true && roomPagerState.currentPage > 0
-                                        if (isInsideGroupRoomPage) {
+
+                                        if (!isInsideGroupRoomPage && !isSearchExpanded) {
+                                            IconButton(
+                                                onClick = { isSearchExpanded = true },
+                                                modifier = Modifier.size(width = 30.dp, height = 44.dp)
+                                            ) {
+                                                Icon(Icons.Default.Search, contentDescription = strings.searchRoomDesc, modifier = Modifier.size(19.dp))
+                                            }
+
+                                            IconButton(
+                                                onClick = { viewModel.isJoinCreateDialogOpen.value = true },
+                                                modifier = Modifier
+                                                    .size(width = 32.dp, height = 44.dp)
+                                                    .testTag("btn_join_create_room_top")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Add,
+                                                    contentDescription = strings.joinOrCreateRoom,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        } else if (isInsideGroupRoomPage) {
                                             Box {
                                                 IconButton(
                                                     onClick = { showRoomMenu = true },
@@ -1713,21 +1735,17 @@ fun MultiRoomMainScreen(
                                         }
                                     }
                                 }
-                            } else if (activeNavIndex == 1) {
+                            } else if (activeNavIndex == 1 && !isDirectActive && !isSearchExpanded) {
                                 IconButton(
-                                    onClick = {
-                                        activeNavIndex = 2
-                                        viewModel.refreshRoster()
-                                    },
+                                    onClick = { isSearchExpanded = true },
                                     modifier = Modifier
-                                        .size(width = 32.dp, height = 44.dp)
-                                        .testTag("btn_new_direct_chat_top")
+                                        .size(width = 30.dp, height = 44.dp)
+                                        .testTag("btn_search_direct_top")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = strings.newChat,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
+                                        Icons.Default.Search,
+                                        contentDescription = strings.searchChatOrContact,
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
@@ -2136,34 +2154,54 @@ fun MultiRoomMainScreen(
                                                             viewModel.setWhisperTarget(found, roomJid = room.jid, accountJid = room.accountJid)
                                                         },
                                                         onMentionClick = { nick -> viewModel.insertMention(nick) },
-                                                         onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
+                                                        onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
+                                                        onAvatarClick = { clickedMsg ->
+                                                            val targetNick = clickedMsg.senderNickname
+                                                            val occ = currentOccupantsList.find {
+                                                                it.nickname.equals(targetNick, ignoreCase = true)
+                                                            } ?: com.ndregil.inchat.data.model.RoomOccupant(
+                                                                nickname = targetNick,
+                                                                jid = clickedMsg.senderJid,
+                                                                fullJid = if (room.jid.isNotBlank() && targetNick.isNotBlank()) "${room.jid}/$targetNick" else "",
+                                                                role = OccupantRole.NONE,
+                                                                affiliation = OccupantAffiliation.NONE,
+                                                                isMe = clickedMsg.isMine,
+                                                                avatarKey = clickedMsg.avatarKey.ifBlank { clickedMsg.senderJid },
+                                                                clientCaps = clickedMsg.senderClientCaps
+                                                            )
+                                                            overlayState.selectedOccupantForMenu = occ
+                                                        },
                                                         onViewProfile = { profileMsg ->
                                                             val targetNick = profileMsg.senderNickname
-                                                            val occ = viewModel.activeRoomOccupants.value.find { it.nickname == targetNick }
-                                                                ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = profileMsg.senderJid, isMe = profileMsg.isMine, avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid })
+                                                            val occ = viewModel.activeRoomOccupants.value.find {
+                                                                it.nickname.equals(targetNick, ignoreCase = true)
+                                                            } ?: com.ndregil.inchat.data.model.RoomOccupant(
+                                                                nickname = targetNick,
+                                                                jid = profileMsg.senderJid,
+                                                                isMe = profileMsg.isMine,
+                                                                avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid }
+                                                            )
                                                             val targets = resolveProfileLookupTargets(
                                                                 occupantJid = occ.jid.ifBlank { profileMsg.senderJid },
                                                                 occupantFullJid = occ.fullJid,
-                                                                roomJid = room.jid,
+                                                                roomJid = room.takeIf { it.isGroupChat }?.jid ?: "",
                                                                 nickname = targetNick,
                                                                 isMe = occ.isMe || profileMsg.isMine,
-                                                                ownAccountJid = currentAccount.jid
+                                                                ownAccountJid = room.accountJid.ifBlank { currentAccount.jid }
                                                             )
                                                             if (targets.isNotEmpty()) {
                                                                 overlayState.isLoadingProfile = true
                                                                 coroutineScope.launch {
-                                                                    var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
-                                                                    var fetchedAvatar: ByteArray? = null
-                                                                    for (t in targets) {
-                                                                        if (profile == null) profile = viewModel.repository.loadVCard(t)
-                                                                        if (fetchedAvatar == null) fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(t)
-                                                                        if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
+                                                                    val profile = loadOccupantProfileForDialog(
+                                                                        viewModel = viewModel,
+                                                                        occupant = occ.copy(jid = occ.jid.ifBlank { profileMsg.senderJid }),
+                                                                        room = room,
+                                                                        ownAccountJid = currentAccount.jid
+                                                                    )
+                                                                    if (overlayState.isLoadingProfile) {
+                                                                        overlayState.isLoadingProfile = false
+                                                                        overlayState.selectedProfileOccupant = Pair(occ, profile)
                                                                     }
-                                                                    if (profile != null && fetchedAvatar != null && profile.avatar == null) {
-                                                                        profile.avatar = fetchedAvatar
-                                                                    }
-                                                                    overlayState.isLoadingProfile = false
-                                                                    overlayState.selectedProfileOccupant = Pair(occ, profile)
                                                                 }
                                                             } else {
                                                                 overlayState.selectedProfileOccupant = Pair(occ, null)
@@ -2283,6 +2321,8 @@ fun MultiRoomMainScreen(
                                             replyingToMessage = replyingToMessage,
                                             inputFocusTrigger = inputFocusTrigger,
                                             focusResetKey = "${activeRoom?.accountJid.orEmpty()}|${activeRoom?.jid.orEmpty()}|${roomPagerState.currentPage}",
+                                            pendingInputCursor = pendingInputCursor,
+                                            onSelectionChange = { start, end -> viewModel.updateInputSelection(start, end) },
                                             onCancelReply = { viewModel.clearReplyMessage() },
                                             onSendVoice = { audioFile, durationSeconds -> viewModel.sendVoiceMessage(audioFile, durationSeconds) },
                                             translationPreferences = translationPrefs,
@@ -2316,8 +2356,17 @@ fun MultiRoomMainScreen(
                     // Direct Chats (1-on-1) View - Swipeable Dual Mode (List View / Active Conversation Screen)
                     val directChats by viewModel.filteredDirectChats.collectAsStateWithLifecycle()
                     val savedDirects by viewModel.savedDirectChats.collectAsStateWithLifecycle()
+                    val filteredSavedDirects = remember(savedDirects, searchQuery) {
+                        if (searchQuery.isBlank()) {
+                            savedDirects
+                        } else {
+                            savedDirects.filter {
+                                it.name.contains(searchQuery, ignoreCase = true) ||
+                                    it.jid.contains(searchQuery, ignoreCase = true)
+                            }
+                        }
+                    }
                     var showOnlySavedDirects by rememberSaveable { mutableStateOf(false) }
-                    var searchDirectQuery by rememberSaveable { mutableStateOf("") }
 
                     val hasDirectRoom = activeRoom?.let { !it.isGroupChat } == true
                     val chatPagerState = rememberPagerState(initialPage = if (isDirectActive) 1 else 0) {
@@ -2360,112 +2409,50 @@ fun MultiRoomMainScreen(
                     ) { page ->
                         if (page == 0) {
                             // MODE A: Direct Chat List View
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(MaterialTheme.colorScheme.background)
                             ) {
-                                // Header for Direct Chats List
+                            Column(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                // Filter Chips Bar for Direct Chats List
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth(),
                                     color = MaterialTheme.colorScheme.surface,
                                     shadowElevation = 1.dp
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = strings.directChatTitle,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                Text(
-                                                    text = strings.directChatSubtitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-
-                                            // Button to Start New Chat from Roster
-                                            Button(
-                                                onClick = {
-                                                    activeNavIndex = 2
-                                                    viewModel.refreshRoster()
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier.height(32.dp).testTag("btn_new_direct_chat")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Add,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(strings.newChat, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.height(10.dp))
-
-                                        // Search Field for Direct Chats
-                                        OutlinedTextField(
-                                            value = searchDirectQuery,
-                                            onValueChange = { searchDirectQuery = it },
-                                            placeholder = { Text(strings.searchChatOrContact, fontSize = 13.5.sp) },
-                                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                            trailingIcon = {
-                                                if (searchDirectQuery.isNotEmpty()) {
-                                                    IconButton(onClick = { searchDirectQuery = "" }) {
-                                                        Icon(Icons.Default.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(12.dp)
+                                        FilterChip(
+                                            selected = !showOnlySavedDirects,
+                                            onClick = { showOnlySavedDirects = false },
+                                            label = { Text("${strings.allChats} (${directChats.size})", fontSize = 12.sp) }
                                         )
-
-                                        Spacer(modifier = Modifier.height(8.dp))
-
-                                        // Filter Chips (Semua / Favorit)
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            FilterChip(
-                                                selected = !showOnlySavedDirects,
-                                                onClick = { showOnlySavedDirects = false },
-                                                label = { Text("${strings.allChats} (${directChats.size})", fontSize = 12.sp) }
-                                            )
-                                            FilterChip(
-                                                selected = showOnlySavedDirects,
-                                                onClick = { showOnlySavedDirects = true },
-                                                label = { Text("${strings.favoriteRooms} (${savedDirects.size})", fontSize = 12.sp) },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Default.Star,
-                                                        contentDescription = null,
-                                                        tint = if (showOnlySavedDirects) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                }
-                                            )
-                                        }
+                                        FilterChip(
+                                            selected = showOnlySavedDirects,
+                                            onClick = { showOnlySavedDirects = true },
+                                            label = { Text("${strings.favoriteRooms} (${filteredSavedDirects.size})", fontSize = 12.sp) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.Star,
+                                                    contentDescription = null,
+                                                    tint = if (showOnlySavedDirects) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        )
                                     }
                                 }
 
-                                val displayedList = (if (showOnlySavedDirects) savedDirects else directChats).filter {
-                                    searchDirectQuery.isBlank() || it.name.contains(searchDirectQuery, ignoreCase = true) || it.jid.contains(searchDirectQuery, ignoreCase = true)
-                                }
+                                val displayedList = if (showOnlySavedDirects) filteredSavedDirects else directChats
 
                                 if (displayedList.isEmpty()) {
                                     Column(
@@ -2491,13 +2478,13 @@ fun MultiRoomMainScreen(
                                         }
                                         Spacer(modifier = Modifier.height(16.dp))
                                         Text(
-                                            text = if (searchDirectQuery.isNotBlank()) strings.noMatchingChats else strings.noDirectChats,
+                                            text = if (searchQuery.isNotBlank()) strings.noMatchingChats else strings.noDirectChats,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
-                                            text = if (searchDirectQuery.isNotBlank()) strings.noMatchingChatsDesc else strings.noDirectChatsDesc,
+                                            text = if (searchQuery.isNotBlank()) strings.noMatchingChatsDesc else strings.noDirectChatsDesc,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -2522,19 +2509,19 @@ fun MultiRoomMainScreen(
                                             "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
                                         }
                                     }
-                                    val groupedDirects = remember(uniqueDisplayedDirects, savedAccounts, currentAccount.jid, showOnlySavedDirects, searchDirectQuery) {
+                                    val groupedDirects = remember(uniqueDisplayedDirects, savedAccounts, currentAccount.jid, showOnlySavedDirects, searchQuery) {
                                         groupItemsByAccountJid(
                                             items = uniqueDisplayedDirects,
                                             accountJidSelector = { it.accountJid },
                                             savedAccounts = savedAccounts,
                                             fallbackAccountJid = currentAccount.jid,
-                                            includeEmptySavedAccounts = !showOnlySavedDirects && searchDirectQuery.isBlank() && savedAccounts.size > 1,
+                                            includeEmptySavedAccounts = !showOnlySavedDirects && searchQuery.isBlank() && savedAccounts.size > 1,
                                             defaultGroupLabel = strings.activeAccountBadge
                                         )
                                     }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp, horizontal = 10.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 84.dp),
                                         verticalArrangement = Arrangement.spacedBy(0.dp)
                                     ) {
                                         jidAccordionSections(
@@ -2548,7 +2535,7 @@ fun MultiRoomMainScreen(
                                             getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
                                             avatarRevision = directListAvatarRev,
                                             unreadCountForGroup = { g -> g.items.sumOf { it.unreadCount } },
-                                            forceExpandMatching = searchDirectQuery.isNotBlank() || showOnlySavedDirects,
+                                            forceExpandMatching = searchQuery.isNotBlank() || showOnlySavedDirects,
                                             emptySectionText = strings.emptyAccountSectionLabel,
                                             itemKey = { _, room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
                                         ) { room ->
@@ -2571,6 +2558,26 @@ fun MultiRoomMainScreen(
                                         }
                                     }
                                 }
+                            }
+
+                            FloatingActionButton(
+                                onClick = {
+                                    activeNavIndex = 2
+                                    viewModel.refreshRoster()
+                                },
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(16.dp)
+                                    .testTag("fab_new_direct_chat")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = strings.newChat
+                                )
+                            }
                             }
                         } else if (activeRoom?.let { !it.isGroupChat } == true) {
                             // MODE B: Active Direct Conversation Screen
@@ -3107,32 +3114,37 @@ fun MultiRoomMainScreen(
                                                     onMentionClick = { nick -> viewModel.insertMention(nick) },
                                                     onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
                                                     onViewProfile = { profileMsg ->
+                                                        val roomSnapshot = activeRoom
                                                         val targetNick = profileMsg.senderNickname
-                                                        val occ = viewModel.activeRoomOccupants.value.find { it.nickname == targetNick }
-                                                            ?: com.ndregil.inchat.data.model.RoomOccupant(nickname = targetNick, jid = profileMsg.senderJid, isMe = profileMsg.isMine, avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid })
+                                                        val occ = viewModel.activeRoomOccupants.value.find {
+                                                            it.nickname.equals(targetNick, ignoreCase = true)
+                                                        } ?: com.ndregil.inchat.data.model.RoomOccupant(
+                                                            nickname = targetNick,
+                                                            jid = profileMsg.senderJid,
+                                                            isMe = profileMsg.isMine,
+                                                            avatarKey = profileMsg.avatarKey.ifBlank { profileMsg.senderJid }
+                                                        )
                                                         val targets = resolveProfileLookupTargets(
                                                             occupantJid = occ.jid.ifBlank { profileMsg.senderJid },
                                                             occupantFullJid = occ.fullJid,
-                                                            roomJid = activeRoom?.jid ?: "",
+                                                            roomJid = roomSnapshot?.takeIf { it.isGroupChat }?.jid ?: "",
                                                             nickname = targetNick,
                                                             isMe = occ.isMe || profileMsg.isMine,
-                                                            ownAccountJid = currentAccount.jid
+                                                            ownAccountJid = roomSnapshot?.accountJid?.ifBlank { currentAccount.jid } ?: currentAccount.jid
                                                         )
                                                         if (targets.isNotEmpty()) {
                                                             overlayState.isLoadingProfile = true
                                                             coroutineScope.launch {
-                                                                var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
-                                                                var fetchedAvatar: ByteArray? = null
-                                                                for (t in targets) {
-                                                                    if (profile == null) profile = viewModel.repository.loadVCard(t)
-                                                                    if (fetchedAvatar == null) fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(t)
-                                                                    if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
+                                                                val profile = loadOccupantProfileForDialog(
+                                                                    viewModel = viewModel,
+                                                                    occupant = occ.copy(jid = occ.jid.ifBlank { profileMsg.senderJid }),
+                                                                    room = roomSnapshot,
+                                                                    ownAccountJid = currentAccount.jid
+                                                                )
+                                                                if (overlayState.isLoadingProfile) {
+                                                                    overlayState.isLoadingProfile = false
+                                                                    overlayState.selectedProfileOccupant = Pair(occ, profile)
                                                                 }
-                                                                if (profile != null && fetchedAvatar != null && profile.avatar == null) {
-                                                                    profile.avatar = fetchedAvatar
-                                                                }
-                                                                overlayState.isLoadingProfile = false
-                                                                overlayState.selectedProfileOccupant = Pair(occ, profile)
                                                             }
                                                         } else {
                                                             overlayState.selectedProfileOccupant = Pair(occ, null)
@@ -3202,6 +3214,8 @@ fun MultiRoomMainScreen(
                                     replyingToMessage = replyingToMessage,
                                     inputFocusTrigger = inputFocusTrigger,
                                     focusResetKey = "${activeRoom?.accountJid.orEmpty()}|${activeRoom?.jid.orEmpty()}|$isDirectConversationOpen",
+                                    pendingInputCursor = pendingInputCursor,
+                                    onSelectionChange = { start, end -> viewModel.updateInputSelection(start, end) },
                                     onCancelReply = { viewModel.clearReplyMessage() },
                                     onSendVoice = { audioFile, durationSeconds ->
                                         viewModel.sendVoiceMessage(audioFile, durationSeconds)
@@ -3814,6 +3828,7 @@ fun MultiRoomMainScreen(
     val hasActiveSubScreenOnSettings = activeNavIndex == 4 &&
         (showBookmarksScreen || showCustomThemeScreen || showAccountSettingsDirectly)
     val canHandleBack = drawerState.isOpen ||
+        isSearchExpanded ||
         hasActiveSubScreenOnSettings ||
         (activeNavIndex == 0 && roomPagerState.currentPage > 0) ||
         ((activeNavIndex == 0 || activeNavIndex == 1) && isDirectConversationOpen) ||
@@ -3824,6 +3839,10 @@ fun MultiRoomMainScreen(
         coroutineScope.launch {
             when {
                 drawerState.isOpen -> drawerState.close()
+                isSearchExpanded -> {
+                    viewModel.updateSearchQuery("")
+                    isSearchExpanded = false
+                }
                 activeNavIndex == 4 && showBookmarksScreen -> {
                     showBookmarksScreen = false
                     if (!bookmarksOpenedFromSettings) {
@@ -3864,6 +3883,7 @@ fun MultiRoomMainScreen(
         onSetCapsOccupant = { overlayState.selectedCapsOccupant = it },
         isLoadingProfile = overlayState.isLoadingProfile,
         onSetLoadingProfile = { overlayState.isLoadingProfile = it },
+        isLoadingProfileActive = { overlayState.isLoadingProfile },
         selectedProfileOccupant = overlayState.selectedProfileOccupant,
         onSetSelectedProfileOccupant = { overlayState.selectedProfileOccupant = it },
         drawerViewingStoryTarget = overlayState.drawerViewingStoryTarget,
@@ -3937,6 +3957,34 @@ fun MultiRoomMainScreen(
         onDismissOmemoSecurityDialog = {
             overlayState.showOmemoSecurityDialog = false
             overlayState.omemoSecurityTargetAccountJid = null
+        },
+        onViewOccupantProfile = { occ ->
+            val roomSnapshot = activeRoom
+            val targets = resolveProfileLookupTargets(
+                occupantJid = occ.jid,
+                occupantFullJid = occ.fullJid,
+                roomJid = roomSnapshot?.takeIf { it.isGroupChat }?.jid ?: "",
+                nickname = occ.nickname,
+                isMe = occ.isMe,
+                ownAccountJid = roomSnapshot?.accountJid?.ifBlank { currentAccount.jid } ?: currentAccount.jid
+            )
+            if (targets.isNotEmpty()) {
+                overlayState.isLoadingProfile = true
+                coroutineScope.launch {
+                    val profile = loadOccupantProfileForDialog(
+                        viewModel = viewModel,
+                        occupant = occ,
+                        room = roomSnapshot,
+                        ownAccountJid = currentAccount.jid
+                    )
+                    if (overlayState.isLoadingProfile) {
+                        overlayState.isLoadingProfile = false
+                        overlayState.selectedProfileOccupant = Pair(occ, profile)
+                    }
+                }
+            } else {
+                overlayState.selectedProfileOccupant = Pair(occ, null)
+            }
         }
     )
 

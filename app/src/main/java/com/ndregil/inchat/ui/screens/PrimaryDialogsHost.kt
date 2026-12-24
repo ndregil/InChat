@@ -53,6 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ndregil.inchat.data.model.AutoStatusConfig
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.ContactStoryGroup
+import com.ndregil.inchat.data.model.OccupantAffiliation
+import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.RoomOccupant
 import com.ndregil.inchat.data.model.RosterContact
 import com.ndregil.inchat.data.model.UserPresence
@@ -61,6 +63,7 @@ import com.ndregil.inchat.data.model.XmppRoom
 import com.ndregil.inchat.ui.XmppViewModel
 import com.ndregil.inchat.ui.components.AccountDropdownSelector
 import com.ndregil.inchat.ui.components.EditVCardProfileDialog
+import com.ndregil.inchat.ui.components.OccupantActionDialog as SharedOccupantActionDialog
 import com.ndregil.inchat.ui.components.SetAccountStatusDialog
 import com.ndregil.inchat.ui.components.rememberAvatarBitmap
 import com.ndregil.inchat.ui.components.rememberAvatarBytesByKey
@@ -84,6 +87,7 @@ internal fun PrimaryDialogsHost(
     onSetCapsOccupant: (RoomOccupant) -> Unit,
     isLoadingProfile: Boolean,
     onSetLoadingProfile: (Boolean) -> Unit,
+    isLoadingProfileActive: () -> Boolean = { true },
     selectedProfileOccupant: Pair<RoomOccupant, VCard?>?,
     onSetSelectedProfileOccupant: (Pair<RoomOccupant, VCard?>?) -> Unit,
     drawerViewingStoryTarget: Triple<String, Boolean, String>?,
@@ -103,54 +107,96 @@ internal fun PrimaryDialogsHost(
 
     selectedOccupantForMenu?.let { occ ->
         val roomSnapshot = activeRoom
-        OccupantActionDialog(
-            occupant = occ,
-            roomJid = roomSnapshot?.jid ?: "",
+        val roomAcct = roomSnapshot?.accountJid?.ifBlank { null }
+        val activeOccupants by viewModel.activeRoomOccupants.collectAsStateWithLifecycle()
+        val myOccupant = activeOccupants.find { it.isMe }
+        val liveOccupant = activeOccupants.find {
+            it.nickname.equals(occ.nickname, ignoreCase = true)
+        } ?: occ
+        SharedOccupantActionDialog(
+            occupant = liveOccupant,
+            myOccupant = myOccupant,
+            myFallbackRole = roomSnapshot?.myRole ?: OccupantRole.NONE,
+            myFallbackAffiliation = roomSnapshot?.myAffiliation ?: OccupantAffiliation.NONE,
             onDismiss = onClearSelectedOccupantForMenu,
-            onMention = {
-                viewModel.insertMention(occ.nickname)
-            },
             onWhisper = {
                 viewModel.setWhisperTarget(
-                    occ,
+                    liveOccupant,
                     roomJid = roomSnapshot?.jid,
                     accountJid = roomSnapshot?.accountJid
                 )
+                onClearSelectedOccupantForMenu()
             },
-            onQueryVersion = {
-                val populatedOcc = if (occ.fullJid.isBlank() && roomSnapshot != null && occ.nickname.isNotBlank()) {
-                    occ.copy(fullJid = "${roomSnapshot.jid}/${occ.nickname}")
-                } else occ
+            onMention = {
+                viewModel.insertMention(liveOccupant.nickname)
+                onClearSelectedOccupantForMenu()
+            },
+            onViewCaps = {
+                val populatedOcc = if (liveOccupant.fullJid.isBlank() && roomSnapshot != null && liveOccupant.nickname.isNotBlank()) {
+                    liveOccupant.copy(fullJid = "${roomSnapshot.jid}/${liveOccupant.nickname}")
+                } else liveOccupant
                 onSetCapsOccupant(populatedOcc)
+                onClearSelectedOccupantForMenu()
             },
             onViewProfile = {
                 val targets = resolveProfileLookupTargets(
-                    occupantJid = occ.jid,
-                    occupantFullJid = occ.fullJid,
-                    roomJid = roomSnapshot?.jid ?: "",
-                    nickname = occ.nickname,
-                    isMe = occ.isMe,
-                    ownAccountJid = currentAccount.jid
+                    occupantJid = liveOccupant.jid,
+                    occupantFullJid = liveOccupant.fullJid,
+                    roomJid = roomSnapshot?.takeIf { it.isGroupChat }?.jid ?: "",
+                    nickname = liveOccupant.nickname,
+                    isMe = liveOccupant.isMe,
+                    ownAccountJid = roomSnapshot?.accountJid?.ifBlank { currentAccount.jid } ?: currentAccount.jid
                 )
+                onClearSelectedOccupantForMenu()
                 if (targets.isNotEmpty()) {
                     onSetLoadingProfile(true)
                     coroutineScope.launch {
-                        var profile: VCard? = null
-                        var fetchedAvatar: ByteArray? = null
-                        for (t in targets) {
-                            if (profile == null) profile = viewModel.repository.loadVCard(t)
-                            if (fetchedAvatar == null) fetchedAvatar = viewModel.repository.smackAvatarManager.getAvatar(t)
-                            if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
+                        val profile = loadOccupantProfileForDialog(
+                            viewModel = viewModel,
+                            occupant = liveOccupant,
+                            room = roomSnapshot,
+                            ownAccountJid = currentAccount.jid
+                        )
+                        if (isLoadingProfileActive()) {
+                            onSetLoadingProfile(false)
+                            onSetSelectedProfileOccupant(Pair(liveOccupant, profile))
                         }
-                        if (profile != null && fetchedAvatar != null && profile.avatar == null) {
-                            profile.avatar = fetchedAvatar
-                        }
-                        onSetLoadingProfile(false)
-                        onSetSelectedProfileOccupant(Pair(occ, profile))
                     }
                 } else {
-                    onSetSelectedProfileOccupant(Pair(occ, null))
+                    onSetSelectedProfileOccupant(Pair(liveOccupant, null))
                 }
+            },
+            onGrantOwnership = { jid ->
+                roomSnapshot?.let { viewModel.grantOwnership(it.jid, jid, roomAcct) }
+                onClearSelectedOccupantForMenu()
+            },
+            onGrantAdmin = { jid ->
+                roomSnapshot?.let { viewModel.grantAdmin(it.jid, jid, roomAcct) }
+                onClearSelectedOccupantForMenu()
+            },
+            onGrantModerator = { nick ->
+                roomSnapshot?.let { viewModel.grantModerator(it.jid, nick, roomAcct) }
+                onClearSelectedOccupantForMenu()
+            },
+            onGrantMembership = { jid ->
+                roomSnapshot?.let { viewModel.grantMembership(it.jid, jid, roomAcct) }
+                onClearSelectedOccupantForMenu()
+            },
+            onGrantVoice = { nick ->
+                roomSnapshot?.let { viewModel.grantVoice(it.jid, nick, roomAcct) }
+                onClearSelectedOccupantForMenu()
+            },
+            onRevokeVoice = { nick ->
+                roomSnapshot?.let { viewModel.revokeVoice(it.jid, nick, roomAcct) }
+                onClearSelectedOccupantForMenu()
+            },
+            onKickUser = { nick, reason ->
+                roomSnapshot?.let { viewModel.kickParticipant(it.jid, nick, reason, roomAcct) }
+                onClearSelectedOccupantForMenu()
+            },
+            onBanUser = { jid, reason ->
+                roomSnapshot?.let { viewModel.banUser(it.jid, jid, reason, roomAcct) }
+                onClearSelectedOccupantForMenu()
             }
         )
     }
@@ -451,13 +497,15 @@ internal fun PrimaryDialogsHost(
 
     selectedProfileOccupant?.let { (occupant, vCard) ->
         val roomSnapshot = activeRoom
+        val resolvedRoomJid = roomSnapshot?.takeIf { it.isGroupChat }?.jid ?: ""
+        val resolvedOwnAccountJid = roomSnapshot?.accountJid?.ifBlank { currentAccount.jid } ?: currentAccount.jid
         val effectiveJid = resolveProfileLookupTargets(
             occupantJid = occupant.jid,
             occupantFullJid = occupant.fullJid,
-            roomJid = roomSnapshot?.jid ?: "",
+            roomJid = resolvedRoomJid,
             nickname = occupant.nickname,
             isMe = occupant.isMe,
-            ownAccountJid = currentAccount.jid
+            ownAccountJid = resolvedOwnAccountJid
         ).firstOrNull() ?: ""
         val displayName = if (vCard != null) {
             val nick = vCard.nickName ?: occupant.nickname
@@ -469,8 +517,8 @@ internal fun PrimaryDialogsHost(
         }
         val org = vCard?.organization ?: "-"
         val email = vCard?.emailHome ?: vCard?.emailWork ?: "-"
-        val fallbackAvatarKey = if (occupant.isMe && currentAccount.jid.contains("@")) {
-            currentAccount.jid.trim().substringBefore("/").lowercase()
+        val fallbackAvatarKey = if (occupant.isMe && resolvedOwnAccountJid.contains("@")) {
+            resolvedOwnAccountJid.trim().substringBefore("/").lowercase()
         } else {
             occupant.avatarKey
         }

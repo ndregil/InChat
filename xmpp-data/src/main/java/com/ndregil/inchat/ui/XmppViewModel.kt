@@ -175,6 +175,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             clearSelectedRoom()
             currentInputText.value = ""
+            resetInputCursor()
             ensureForegroundServiceIfRunningAllowed()
             repository.switchToSavedAccount(jid)
         }
@@ -1746,8 +1747,48 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Active input text
+    // Active input text & keyboard cursor/selection tracking
     val currentInputText = MutableStateFlow("")
+    val currentInputSelection = MutableStateFlow(0 to 0)
+    private val _pendingInputCursor = MutableStateFlow<Pair<Long, Int>?>(null)
+    val pendingInputCursor: StateFlow<Pair<Long, Int>?> = _pendingInputCursor.asStateFlow()
+    private var inputCursorSeq = 0L
+
+    fun updateInputSelection(start: Int, end: Int) {
+        currentInputSelection.value = start.coerceAtLeast(0) to end.coerceAtLeast(0)
+    }
+
+    fun resetInputCursor() {
+        currentInputSelection.value = 0 to 0
+        _pendingInputCursor.value = null
+    }
+
+    private fun insertMentionAtCursor(rawMention: String) {
+        val cleanMention = rawMention.trim()
+        if (cleanMention.isBlank()) return
+        val current = currentInputText.value
+        val (rawStart, rawEnd) = currentInputSelection.value
+        val start = minOf(rawStart, rawEnd).coerceIn(0, current.length)
+        val end = maxOf(rawStart, rawEnd).coerceIn(0, current.length)
+        val before = current.substring(0, start)
+        val after = current.substring(end)
+        val hasLeadingSpace = before.isEmpty() || before.last().isWhitespace()
+        val hasTrailingSpace = after.isNotEmpty() && after.first().isWhitespace()
+        val leading = if (hasLeadingSpace) "" else " "
+        val trailing = if (hasTrailingSpace) "" else " "
+        val inserted = leading + cleanMention + trailing
+        val newText = before + inserted + after
+        val newCursor = if (hasTrailingSpace) {
+            (before.length + inserted.length + 1).coerceIn(0, newText.length)
+        } else {
+            (before.length + inserted.length).coerceIn(0, newText.length)
+        }
+        currentInputText.value = newText
+        currentInputSelection.value = newCursor to newCursor
+        inputCursorSeq += 1L
+        _pendingInputCursor.value = inputCursorSeq to newCursor
+        _inputFocusTrigger.value = _inputFocusTrigger.value + 1
+    }
 
     init {
         // App will wait for user to configure account in AccountConnectionScreen
@@ -1768,26 +1809,12 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setReplyMessage(msg: XmppMessage) {
-        // Reply hanya mention @nickname saja tanpa menyertakan kutipan pesan asli
+        // Reply menyisipkan @nickname di posisi kursor tanpa menghapus mention lain
         replyingToMessage.value = null
         val cleanNick = msg.senderNickname.replace("@System", "").trim().removePrefix("@").trim()
-        val mention = if (cleanNick.isBlank()) "@user " else "@$cleanNick "
-        val rawCurrent = currentInputText.value
-        val withoutPrevReplyPrefix = lastReplyMentionPrefix?.let { prev ->
-            if (rawCurrent.startsWith(prev)) rawCurrent.removePrefix(prev) else rawCurrent
-        } ?: rawCurrent
-        val cleanCurrent = withoutPrevReplyPrefix
-            .trimStart()
-            .replace(Regex("^@[^ ]+\\s*\\([^)]+\\)\\s*\"[^\"]*\"\\s*\\n*"), "")
-            .replace(Regex("^@[^\\s]+\\s*"), "")
-            .trimStart()
-        lastReplyMentionPrefix = mention
-        currentInputText.value = if (cleanCurrent.isBlank()) {
-            mention
-        } else {
-            "$mention$cleanCurrent"
-        }
-        _inputFocusTrigger.value = _inputFocusTrigger.value + 1
+        val mention = if (cleanNick.isBlank()) "@user" else "@$cleanNick"
+        lastReplyMentionPrefix = null
+        insertMentionAtCursor(mention)
     }
 
     fun clearReplyMessage() {
@@ -1824,20 +1851,14 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun insertMention(nickname: String) {
         val cleanNick = nickname.trim().removePrefix("@").trim()
         if (cleanNick.isBlank()) return
-        val mention = "@$cleanNick "
-        val current = currentInputText.value
-        if (current.isBlank()) {
-            currentInputText.value = mention
-        } else if (!current.contains("@$cleanNick")) {
-            currentInputText.value = "$mention$current"
-        }
-        _inputFocusTrigger.value = _inputFocusTrigger.value + 1
+        insertMentionAtCursor("@$cleanNick")
     }
 
     fun clearSelectedRoom() {
         setSelectedRoomJid(null, null)
         replyingToMessage.value = null
         lastReplyMentionPrefix = null
+        resetInputCursor()
     }
 
     fun selectRoom(jid: String, accountJid: String? = null, skipAutoJoin: Boolean = false) {
@@ -1858,6 +1879,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         replyingToMessage.value = null
         lastReplyMentionPrefix = null
         _inputFocusTrigger.value = 0
+        resetInputCursor()
         setSelectedRoomJid(canonicalJid, resolvedAcct)
         FcmPushManager.clearRoomNotificationHistory(getApplication(), canonicalJid, resolvedAcct)
         val limitKey = roomCompositeKey(resolvedAcct, canonicalJid)
@@ -1981,6 +2003,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         replyingToMessage.value = null
         lastReplyMentionPrefix = null
         currentInputText.value = ""
+        resetInputCursor()
 
         val acctArg = acct.ifBlank { null }
         viewModelScope.launch(Dispatchers.IO) {

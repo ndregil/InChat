@@ -10,6 +10,7 @@ import com.ndregil.inchat.data.local.entity.AccountEntity
 import com.ndregil.inchat.data.local.entity.MessageEntity
 import com.ndregil.inchat.data.local.entity.RoomConfigEntity
 import com.ndregil.inchat.data.local.entity.RoomEntity
+import com.ndregil.inchat.data.local.security.LocalSecretCipher
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -49,12 +50,15 @@ class ChatBackupManager(
 ) {
     companion object {
         private const val TAG = "ChatBackupManager"
-        private const val DEFAULT_PASSPHRASE = "InChat-Default-Encrypted-Key-2026"
         private const val KEY_LENGTH_BITS = 256
         private const val PBKDF2_ITERATIONS = 600000
+        private const val MIN_PBKDF2_ITERATIONS = 10_000
+        private const val MAX_PBKDF2_ITERATIONS = 1_000_000
         private const val GCM_TAG_LENGTH_BITS = 128
         private const val GCM_IV_LENGTH_BYTES = 12
         private const val SALT_LENGTH_BYTES = 16
+        private const val EXPECTED_ALGORITHM = "AES/GCM/NoPadding"
+        private const val EXPECTED_KDF = "PBKDF2WithHmacSHA256"
     }
 
     private val moshi: Moshi = Moshi.Builder()
@@ -126,7 +130,10 @@ class ChatBackupManager(
         passphraseInput: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val passphrase = passphraseInput.ifBlank { DEFAULT_PASSPHRASE }
+            if (passphraseInput.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Kata sandi enkripsi diperlukan untuk memulihkan cadangan."))
+            }
+            val passphrase = passphraseInput
 
             // 1. Read envelope JSON from Uri
             val encryptedJson = context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
@@ -162,9 +169,9 @@ class ChatBackupManager(
                         val restoredAccount = rawAccount.copy(
                             jid = normJid,
                             password = if (rawAccount.password.isEmpty() && !local?.password.isNullOrEmpty()) {
-                                local?.password ?: rawAccount.password
+                                LocalSecretCipher.encrypt(local?.password.orEmpty())
                             } else {
-                                rawAccount.password
+                                LocalSecretCipher.encrypt(rawAccount.password)
                             },
                             isActive = if (hasAnyActiveLocally) (local?.isActive == true) else rawAccount.isActive
                         )
@@ -179,9 +186,13 @@ class ChatBackupManager(
                         val normalizedRoom = room.copy(accountJid = acct)
                         if (normalizedRoom.password.isNullOrEmpty()) {
                             val localPassword = existingRooms[acct to normalizedRoom.jid.lowercase()]?.password
-                            if (!localPassword.isNullOrEmpty()) normalizedRoom.copy(password = localPassword) else normalizedRoom
+                            if (!localPassword.isNullOrEmpty()) {
+                                normalizedRoom.copy(password = LocalSecretCipher.encryptNullable(localPassword))
+                            } else {
+                                normalizedRoom
+                            }
                         } else {
-                            normalizedRoom
+                            normalizedRoom.copy(password = LocalSecretCipher.encryptNullable(normalizedRoom.password))
                         }
                     }
                     database.roomDao().insertRooms(restoredRooms)
@@ -194,9 +205,13 @@ class ChatBackupManager(
                         val normalizedConfig = config.copy(accountJid = acct)
                         if (normalizedConfig.password.isNullOrEmpty()) {
                             val localPassword = existingConfigs[acct to normalizedConfig.roomJid.lowercase()]?.password
-                            if (!localPassword.isNullOrEmpty()) normalizedConfig.copy(password = localPassword) else normalizedConfig
+                            if (!localPassword.isNullOrEmpty()) {
+                                normalizedConfig.copy(password = LocalSecretCipher.encryptNullable(localPassword))
+                            } else {
+                                normalizedConfig
+                            }
                         } else {
-                            normalizedConfig
+                            normalizedConfig.copy(password = LocalSecretCipher.encryptNullable(normalizedConfig.password))
                         }
                     }
                     database.roomConfigDao().insertOrUpdateConfigs(restoredConfigs)
@@ -246,15 +261,23 @@ class ChatBackupManager(
     }
 
     private fun decryptPayload(envelope: EncryptedBackupEnvelope, passphrase: String): String {
+        require(envelope.algorithm == EXPECTED_ALGORITHM) { "Algoritma enkripsi cadangan tidak didukung." }
+        require(envelope.keyDerivation == EXPECTED_KDF) { "Fungsi derivasi kunci cadangan tidak didukung." }
+        require(envelope.iterations in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) {
+            "Jumlah iterasi enkripsi cadangan berada di luar batas aman."
+        }
         val salt = Base64.decode(envelope.salt, Base64.NO_WRAP)
         val iv = Base64.decode(envelope.iv, Base64.NO_WRAP)
         val cipherBytes = Base64.decode(envelope.ciphertext, Base64.NO_WRAP)
+        require(salt.size in SALT_LENGTH_BYTES..64) { "Ukuran salt cadangan tidak valid." }
+        require(iv.size in GCM_IV_LENGTH_BYTES..16) { "Ukuran IV cadangan tidak valid." }
+        require(cipherBytes.size > GCM_TAG_LENGTH_BITS / 8) { "Data cadangan terenkripsi tidak valid." }
 
         val keySpec = PBEKeySpec(passphrase.toCharArray(), salt, envelope.iterations, KEY_LENGTH_BITS)
-        val keyFactory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val keyFactory = SecretKeyFactory.getInstance(EXPECTED_KDF)
         val secretKey = SecretKeySpec(keyFactory.generateSecret(keySpec).encoded, "AES")
 
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val cipher = Cipher.getInstance(EXPECTED_ALGORITHM)
         val gcmSpec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
         cipher.init(Cipher.DECRYPT_MODE, secretKey, gcmSpec)
 

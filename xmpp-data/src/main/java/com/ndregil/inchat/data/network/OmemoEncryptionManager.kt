@@ -192,7 +192,9 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
                 mgr = OmemoManager.getInstanceFor(conn)
                 ensureTrustCallback(mgr, state)
                 state.omemoManager = mgr
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w(TAG, "[$acct] Failed to initialize OmemoManager lazily: ${e.message}")
+            }
         }
         return Pair(mgr, conn)
     }
@@ -254,7 +256,9 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load persisted OMEMO composite keys: ${e.message}")
+        }
         return allKeys
     }
 
@@ -273,7 +277,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
     private val _contactOmemoSupportComposite = MutableStateFlow<Map<String, Boolean?>>(emptyMap())
     val contactOmemoSupportComposite: StateFlow<Map<String, Boolean?>> = _contactOmemoSupportComposite.asStateFlow()
 
-    private val _autoTrustDevices = MutableStateFlow(true)
+    private val _autoTrustDevices = MutableStateFlow(false)
     val autoTrustDevices: StateFlow<Boolean> = _autoTrustDevices.asStateFlow()
 
     private val initLock = Any()
@@ -313,7 +317,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
     private fun refreshFocusedFlows() {
         val focused = currentAccountJid
         _omemoEnabledJids.value = loadPersistedEnabledJids(focused)
-        _autoTrustDevices.value = prefsFor(focused).getBoolean(KEY_AUTO_TRUST, true)
+        _autoTrustDevices.value = prefsFor(focused).getBoolean(KEY_AUTO_TRUST, false)
         val prefix = "$focused|"
         _contactOmemoSupport.value = _contactOmemoSupportComposite.value
             .filterKeys { it.startsWith(prefix) }
@@ -620,7 +624,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
                 TrustState.undecided
             }
         }
-        val autoTrust = prefsFor(accountJid).getBoolean(KEY_AUTO_TRUST, true)
+        val autoTrust = prefsFor(accountJid).getBoolean(KEY_AUTO_TRUST, false)
         if (autoTrust) {
             tPrefs.edit().putString(key, TrustState.trusted.name).apply()
             return TrustState.trusted
@@ -828,7 +832,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
             throw OmemoUnsupportedContactException(OmemoErrorCode.UNSUPPORTED_CONTACT)
         }
 
-        val autoTrust = prefsFor(accountJid).getBoolean(KEY_AUTO_TRUST, true)
+        val autoTrust = prefsFor(accountJid).getBoolean(KEY_AUTO_TRUST, false)
         return withTimeout(ENCRYPT_TIMEOUT_MS) {
             try {
                 runInterruptible(Dispatchers.IO) {

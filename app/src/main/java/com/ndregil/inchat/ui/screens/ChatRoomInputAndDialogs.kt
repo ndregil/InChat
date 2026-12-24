@@ -659,7 +659,9 @@ fun ChatInputBar(
     isOmemoEnabled: Boolean = false,
     isOmemoSupportedByContact: Boolean? = null,
     onToggleOmemo: (() -> Unit)? = null,
-    onOpenOmemoDetails: (() -> Unit)? = null
+    onOpenOmemoDetails: (() -> Unit)? = null,
+    pendingInputCursor: Pair<Long, Int>? = null,
+    onSelectionChange: ((Int, Int) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var showEmojiKeyboard by remember { mutableStateOf(false) }
@@ -714,9 +716,22 @@ fun ChatInputBar(
             )
         )
     }
+    var lastAppliedCursorSeq by remember { mutableStateOf(pendingInputCursor?.first ?: -1L) }
 
-    LaunchedEffect(inputText) {
-        if (inputText != tfvState.text) {
+    LaunchedEffect(focusResetKey) {
+        onSelectionChange?.invoke(tfvState.selection.start, tfvState.selection.end)
+    }
+
+    LaunchedEffect(inputText, pendingInputCursor) {
+        val pending = pendingInputCursor
+        if (pending != null && pending.first != lastAppliedCursorSeq) {
+            lastAppliedCursorSeq = pending.first
+            val targetCursor = pending.second.coerceIn(0, inputText.length)
+            tfvState = TextFieldValue(
+                text = inputText,
+                selection = TextRange(targetCursor)
+            )
+        } else if (inputText != tfvState.text) {
             tfvState = TextFieldValue(
                 text = inputText,
                 selection = TextRange(inputText.length)
@@ -1282,6 +1297,7 @@ fun ChatInputBar(
                                     value = tfvState,
                                     onValueChange = { newVal ->
                                         tfvState = newVal
+                                        onSelectionChange?.invoke(newVal.selection.start, newVal.selection.end)
                                         if (newVal.text != inputText) {
                                             onInputChange(newVal.text)
                                         }
@@ -1556,6 +1572,7 @@ fun ChatInputBar(
                                     val textToSend = tfvState.text
                                     if (textToSend.isNotBlank()) {
                                         tfvState = TextFieldValue("")
+                                        onSelectionChange?.invoke(0, 0)
                                         onInputChange("")
                                         onSendMessage(textToSend)
                                         showEmojiKeyboard = false
@@ -1592,6 +1609,7 @@ fun ChatInputBar(
                             text = newText,
                             selection = TextRange(newCursor)
                         )
+                        onSelectionChange?.invoke(newCursor, newCursor)
                         onInputChange(newText)
                     }
                 )
@@ -1783,6 +1801,38 @@ internal fun resolveProfileLookupTargets(
     return targets.toList()
 }
 
+internal suspend fun loadOccupantProfileForDialog(
+    viewModel: XmppViewModel,
+    occupant: RoomOccupant,
+    room: com.ndregil.inchat.data.model.XmppRoom?,
+    ownAccountJid: String
+): org.jivesoftware.smackx.vcardtemp.packet.VCard? {
+    val roomAcct = room?.accountJid?.ifBlank { null }
+    val lookupRoomJid = room?.takeIf { it.isGroupChat }?.jid ?: ""
+    val targets = resolveProfileLookupTargets(
+        occupantJid = occupant.jid,
+        occupantFullJid = occupant.fullJid,
+        roomJid = lookupRoomJid,
+        nickname = occupant.nickname,
+        isMe = occupant.isMe,
+        ownAccountJid = roomAcct ?: ownAccountJid
+    )
+    if (targets.isEmpty()) return null
+    var profile: org.jivesoftware.smackx.vcardtemp.packet.VCard? = null
+    var fetchedAvatar: ByteArray? = null
+    for (t in targets) {
+        if (profile == null) profile = viewModel.repository.loadVCard(t, roomAcct)
+        if (fetchedAvatar == null) {
+            fetchedAvatar = viewModel.repository.getAvatarForAccount(roomAcct, t)
+        }
+        if (profile != null && (profile.avatar != null || fetchedAvatar != null)) break
+    }
+    if (profile != null && fetchedAvatar != null && profile.avatar == null) {
+        profile.avatar = fetchedAvatar
+    }
+    return profile
+}
+
 @Composable
 fun OccupantActionDialog(
     occupant: RoomOccupant,
@@ -1829,7 +1879,10 @@ fun OccupantActionDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), modifier = Modifier.padding(bottom = 4.dp))
 
                 DropdownMenuItem(
@@ -1848,8 +1901,9 @@ fun OccupantActionDialog(
                     onClick = { onQueryVersion(); onDismiss() }
                 )
                 DropdownMenuItem(
-                    text = { Text(strings.viewMemberProfileMenu) },
+                    text = { Text(strings.memberProfileInfoMenu) },
                     leadingIcon = { Icon(Icons.Default.Person, null, tint = MaterialTheme.colorScheme.primary) },
+                    modifier = Modifier.testTag("btn_occupant_view_profile"),
                     onClick = { onViewProfile(); onDismiss() }
                 )
             }

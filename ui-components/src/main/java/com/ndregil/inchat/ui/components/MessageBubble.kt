@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Call
@@ -227,6 +229,7 @@ fun MessageBubble(
     onWhisperClick: (XmppMessage) -> Unit = {},
     onMentionClick: (String) -> Unit = {},
     onViewProfile: ((XmppMessage) -> Unit)? = null,
+    onAvatarClick: ((XmppMessage) -> Unit)? = null,
     onQuerySoftwareVersion: ((targetJid: String, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onQuerySoftwareVersionWithRefresh: ((targetJid: String, forceRefresh: Boolean, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
@@ -725,7 +728,20 @@ fun MessageBubble(
         verticalAlignment = Alignment.Top
     ) {
         if (!isMine) {
-            IncomingAvatar(message, senderColor, { showAvatarMenu = true }, { showAvatarMenu = true }, size = 28.dp)
+            val openAvatarAction: () -> Unit = {
+                if (onAvatarClick != null) {
+                    onAvatarClick(message)
+                } else {
+                    showAvatarMenu = true
+                }
+            }
+            IncomingAvatar(
+                message = message,
+                senderColor = senderColor,
+                onClick = { openAvatarAction() },
+                onLongClick = openAvatarAction,
+                size = 28.dp
+            )
             Spacer(modifier = Modifier.width(6.dp))
         }
 
@@ -784,7 +800,13 @@ fun MessageBubble(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .clickable { showAvatarMenu = true }
+                                .clickable {
+                                    if (onAvatarClick != null) {
+                                        onAvatarClick(message)
+                                    } else {
+                                        showAvatarMenu = true
+                                    }
+                                }
                         )
                     }
 
@@ -1075,7 +1097,10 @@ fun MessageBubble(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                         modifier = Modifier.padding(bottom = 4.dp)
@@ -1110,6 +1135,7 @@ fun MessageBubble(
                     DropdownMenuItem(
                         text = { Text(strings.memberProfileInfoMenu) },
                         leadingIcon = { Icon(Icons.Default.Person, null, tint = MaterialTheme.colorScheme.primary) },
+                        modifier = Modifier.testTag("btn_avatar_menu_view_profile"),
                         onClick = {
                             showAvatarMenu = false
                             if (onViewProfile != null) {

@@ -18,10 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class AppUpdateManager private constructor(
@@ -31,8 +34,16 @@ class AppUpdateManager private constructor(
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            if (!req.url.isHttps) {
+                throw SecurityException("Insecure update download URL blocked: ${req.url.scheme}")
+            }
+            chain.proceed(req)
+        }
+        .build(),
+    private val enforceStrictVerification: Boolean = true
 ) {
     companion object {
         private const val TAG = "AppUpdateManager"
@@ -66,9 +77,15 @@ class AppUpdateManager private constructor(
         fun createForTest(
             context: Context,
             releaseService: GitHubReleaseService,
-            downloadClient: OkHttpClient = OkHttpClient()
+            downloadClient: OkHttpClient = OkHttpClient(),
+            enforceStrictVerification: Boolean = false
         ): AppUpdateManager {
-            return AppUpdateManager(context.applicationContext, releaseService, downloadClient)
+            return AppUpdateManager(
+                context.applicationContext,
+                releaseService,
+                downloadClient,
+                enforceStrictVerification = enforceStrictVerification
+            )
         }
     }
 
@@ -334,7 +351,8 @@ class AppUpdateManager private constructor(
         val release = _uiState.value.availableRelease ?: return
         if (_uiState.value.isDownloading) return
 
-        val downloadUrl = selectApkAsset(release.assets)?.browserDownloadUrl
+        val selectedAsset = selectApkAsset(release.assets)
+        val downloadUrl = selectedAsset?.browserDownloadUrl
         if (downloadUrl.isNullOrBlank()) {
             _uiState.update {
                 it.copy(errorMessage = "APK download URL not found in latest release assets.")
@@ -342,15 +360,33 @@ class AppUpdateManager private constructor(
             return
         }
 
-        // If APK is already downloaded for this version, go directly to install check
-        val cleanVersion = AppVersionComparator.stripLeadingV(release.tagName)
+        if (!isAllowedDownloadUrl(downloadUrl)) {
+            _uiState.update {
+                it.copy(errorMessage = "Update URL rejected: only HTTPS downloads from official release hosts are allowed.")
+            }
+            return
+        }
+
+        // If APK is already downloaded for this version, verify and proceed to install check
+        val cleanVersion = sanitizeVersionSegment(AppVersionComparator.stripLeadingV(release.tagName))
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val targetFile = File(updatesDir, "inchat-$cleanVersion.apk")
+        if (!isInsideDirectory(targetFile, updatesDir)) {
+            _uiState.update {
+                it.copy(errorMessage = "Invalid update version identifier.")
+            }
+            return
+        }
 
+        val expectedSha256 = parseSha256Digest(selectedAsset.digest)
         val cachedDownloaded = _uiState.value.downloadedApkFile
         if (cachedDownloaded != null && cachedDownloaded == targetFile && targetFile.exists() && targetFile.length() > 0L) {
-            launchInstallerOrPromptPermission(context, targetFile)
-            return
+            if (verifyApkIntegrity(targetFile, expectedSha256)) {
+                launchInstallerOrPromptPermission(context, targetFile)
+                return
+            } else {
+                targetFile.delete()
+            }
         }
 
         downloadJob?.cancel()
@@ -375,9 +411,13 @@ class AppUpdateManager private constructor(
                     .header("User-Agent", "InChat-Android/${AppBuildInfo.resolveVersionName(appContext)}")
                     .build()
 
+                val sha256Digest = MessageDigest.getInstance("SHA-256")
                 downloadClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("HTTP ${response.code} ${response.message}")
+                    }
+                    if (!response.request.url.isHttps) {
+                        throw SecurityException("Insecure update redirect blocked.")
                     }
                     val body = response.body ?: throw IllegalStateException("Empty APK response body")
                     val totalBytes = body.contentLength()
@@ -388,6 +428,7 @@ class AppUpdateManager private constructor(
                             var bytesCopied = 0L
                             var bytesRead: Int
                             while (input.read(buffer).also { bytesRead = it } >= 0) {
+                                sha256Digest.update(buffer, 0, bytesRead)
                                 output.write(buffer, 0, bytesRead)
                                 bytesCopied += bytesRead
                                 val progress = if (totalBytes > 0L) {
@@ -404,6 +445,15 @@ class AppUpdateManager private constructor(
 
                 if (!targetFile.exists() || targetFile.length() == 0L) {
                     throw IllegalStateException("Downloaded APK file is empty")
+                }
+
+                val computedHex = sha256Digest.digest().joinToString("") { "%02x".format(it) }
+                if (expectedSha256 != null && !computedHex.equals(expectedSha256, ignoreCase = true)) {
+                    throw SecurityException("APK checksum verification failed.")
+                }
+
+                if (enforceStrictVerification && !verifyApkSignatureMatchesInstalled(targetFile)) {
+                    throw SecurityException("APK signature verification failed.")
                 }
 
                 _uiState.update {
@@ -491,6 +541,105 @@ class AppUpdateManager private constructor(
                 urlPath.endsWith(".apk", ignoreCase = true) ||
                 asset.contentType.equals("application/vnd.android.package-archive", ignoreCase = true)
             isApk && asset.browserDownloadUrl.isNotBlank()
+        }
+    }
+
+    private fun isAllowedDownloadUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return false
+        if (!parsed.isHttps) return false
+        if (!enforceStrictVerification) return true
+        val host = parsed.host.lowercase(Locale.ROOT)
+        return host == "github.com" ||
+            host == "api.github.com" ||
+            host == "objects.githubusercontent.com" ||
+            host == "release-assets.githubusercontent.com" ||
+            host.endsWith(".github.com") ||
+            host.endsWith(".githubusercontent.com")
+    }
+
+    private fun sanitizeVersionSegment(raw: String): String {
+        val sanitized = raw.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return sanitized.ifBlank { "update" }
+    }
+
+    private fun isInsideDirectory(file: File, dir: File): Boolean {
+        return try {
+            val dirPath = dir.canonicalPath + File.separator
+            file.canonicalPath.startsWith(dirPath)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed canonical path check: ${e.message}")
+            false
+        }
+    }
+
+    private fun parseSha256Digest(rawDigest: String?): String? {
+        val trimmed = rawDigest?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        val hex = trimmed.removePrefix("sha256:").removePrefix("SHA256:").trim()
+        return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            hex.lowercase(Locale.ROOT)
+        } else {
+            null
+        }
+    }
+
+    private fun verifyApkIntegrity(apkFile: File, expectedSha256: String?): Boolean {
+        if (expectedSha256 != null) {
+            val computed = try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                apkFile.inputStream().use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    var read: Int
+                    while (input.read(buf).also { read = it } >= 0) {
+                        digest.update(buf, 0, read)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed hashing cached APK: ${e.message}")
+                return false
+            }
+            if (!computed.equals(expectedSha256, ignoreCase = true)) {
+                return false
+            }
+        }
+        return !enforceStrictVerification || verifyApkSignatureMatchesInstalled(apkFile)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkSignatureMatchesInstalled(apkFile: File): Boolean {
+        return try {
+            val pm = appContext.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                android.content.pm.PackageManager.GET_SIGNATURES
+            }
+            val installedInfo = pm.getPackageInfo(appContext.packageName, flags)
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+            if (archiveInfo.packageName != appContext.packageName) return false
+
+            fun extractCertHashes(info: android.content.pm.PackageInfo): Set<String> {
+                val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val signingInfo = info.signingInfo ?: return emptySet()
+                    if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+                    else signingInfo.signingCertificateHistory
+                } else {
+                    info.signatures
+                } ?: return emptySet()
+                val md = MessageDigest.getInstance("SHA-256")
+                return sigs.map { sig ->
+                    md.reset()
+                    md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+                }.toSet()
+            }
+
+            val installedHashes = extractCertHashes(installedInfo)
+            val archiveHashes = extractCertHashes(archiveInfo)
+            installedHashes.isNotEmpty() && archiveHashes == installedHashes
+        } catch (e: Exception) {
+            Log.e(TAG, "APK signature verification error: ${e.message}", e)
+            false
         }
     }
 

@@ -332,7 +332,9 @@ class RosterManager(
                     if (resolvedFromDisco != null && resolvedFromDisco.hasClientInfo()) {
                         contactCaps = resolvedFromDisco
                     }
-                } catch (_: Exception) {}
+                } catch (e: Exception) {
+                    Log.d(TAG, "Failed to resolve disco caps for $capsFullJid: ${e.message}")
+                }
             }
             if (!contactCaps.hasClientInfo()) {
                 val cached = ClientRegistryManager.getCachedCaps(
@@ -430,8 +432,12 @@ class RosterManager(
 
     private fun setupPepStanzaListener(connection: org.jivesoftware.smack.tcp.XMPPTCPConnection) {
         pepStanzaListener?.let { oldListener ->
-            try { attachedListenerConnection?.removeAsyncStanzaListener(oldListener) } catch (_: Exception) {}
-            try { connection.removeAsyncStanzaListener(oldListener) } catch (_: Exception) {}
+            try { attachedListenerConnection?.removeAsyncStanzaListener(oldListener) } catch (e: Exception) {
+                Log.d(TAG, "Failed to remove previous PEP listener: ${e.message}")
+            }
+            try { connection.removeAsyncStanzaListener(oldListener) } catch (e: Exception) {
+                Log.d(TAG, "Failed to remove PEP listener on current connection: ${e.message}")
+            }
         }
         val filter = org.jivesoftware.smack.filter.StanzaTypeFilter(org.jivesoftware.smack.packet.Message::class.java)
         val listener = org.jivesoftware.smack.StanzaListener { stanza ->
