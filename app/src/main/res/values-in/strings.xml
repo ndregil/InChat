@@ -21,6 +21,11 @@
     <string name="notif_channel_direct_desc">Notifikasi pesan obrolan langsung (1-on-1) XMPP</string>
     <string name="notif_channel_feed_name">Feed InChat</string>
     <string name="notif_channel_feed_desc">Notifikasi untuk suka dan komentar pada postingan Feed Anda</string>
+    <string name="notif_channel_call_name">Panggilan Masuk</string>
+    <string name="notif_channel_call_desc">Notifikasi layar penuh dan nada dering untuk panggilan suara &amp; video XMPP</string>
+    <string name="notif_incoming_video_call">Panggilan video masuk…</string>
+    <string name="notif_incoming_voice_call">Panggilan suara masuk…</string>
+    <string name="call_group_unsupported">Panggilan grup MUC belum didukung. Buka whisper pribadi ke anggota untuk menelepon.</string>
     <string name="notif_person_me">Saya</string>
     <string name="notif_whisper_title_with_room">Bisikan dari %1$s (%2$s)</string>
     <string name="notif_whisper_title">Bisikan dari %1$s</string>
@@ -139,6 +144,7 @@
 
     <!-- Chat Input Bar & Accessibility -->
     <string name="cd_emoji">Emoji</string>
+    <string name="cd_keyboard">Papan ketik</string>
     <string name="cd_attach_file_or_photo">Lampirkan berkas atau foto</string>
     <string name="menu_pick_file_or_image">Pilih Berkas / Gambar</string>
     <string name="cd_record_voice">Rekam pesan suara</string>

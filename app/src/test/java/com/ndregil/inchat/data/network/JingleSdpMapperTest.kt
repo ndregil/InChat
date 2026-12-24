@@ -151,4 +151,43 @@ class JingleSdpMapperTest {
         val fallbackOnly = Xep0215ExternalServiceManager.toWebRtcIceServers(emptyList())
         assertTrue(fallbackOnly.any { it.urls.any { u -> u.contains("stun.l.google.com") } })
     }
+
+    @Test
+    fun numericUnifiedPlanMidFallbackAndContentIndices() {
+        val offerWithNumericMids = """
+            <jingle xmlns='urn:xmpp:jingle:1' action='session-initiate' sid='num-1'>
+                <content creator='initiator' name='0' senders='both'>
+                    <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='audio'>
+                        <payload-type id='111' name='opus' clockrate='48000' channels='2'/>
+                    </description>
+                    <transport xmlns='urn:xmpp:jingle:transports:ice-udp:1' ufrag='u0' pwd='p0'>
+                        <fingerprint xmlns='urn:xmpp:jingle:apps:dtls:0' hash='sha-256' setup='actpass'>AA:BB</fingerprint>
+                    </transport>
+                </content>
+                <content creator='initiator' name='1' senders='both'>
+                    <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='video'>
+                        <payload-type id='96' name='VP8' clockrate='90000'/>
+                    </description>
+                    <transport xmlns='urn:xmpp:jingle:transports:ice-udp:1' ufrag='u1' pwd='p1'>
+                        <fingerprint xmlns='urn:xmpp:jingle:apps:dtls:0' hash='sha-256' setup='actpass'>CC:DD</fingerprint>
+                    </transport>
+                </content>
+            </jingle>
+        """.trimIndent()
+        val parsedOffer = JingleSdpMapper.jingleToSdpAndCandidates(offerWithNumericMids, isRemoteOffer = true)
+        assertEquals(mapOf("0" to 0, "1" to 1), parsedOffer.contentMidIndices)
+
+        val transportXml = JingleSdpMapper.candidateToTransportInfoXml(
+            sdpMid = "1",
+            candidateSdp = "candidate:1 1 udp 2122260223 192.0.2.1 50000 typ host generation 0",
+            ufrag = "u1",
+            pwd = "p1"
+        )
+        assertNotNull(transportXml)
+        val iqXml = "<jingle xmlns='urn:xmpp:jingle:1' action='transport-info' sid='num-1'>$transportXml</jingle>"
+        val parsedCands = JingleSdpMapper.parseTransportInfoCandidates(iqXml, emptyMap())
+        assertEquals(1, parsedCands.size)
+        assertEquals("1", parsedCands[0].sdpMid)
+        assertEquals(1, parsedCands[0].sdpMLineIndex)
+    }
 }

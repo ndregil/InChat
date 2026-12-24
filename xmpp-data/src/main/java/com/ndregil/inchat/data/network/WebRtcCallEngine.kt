@@ -85,7 +85,13 @@ class WebRtcCallEngine(context: Context) {
     private val webrtcDispatcher = webrtcExecutor.asCoroutineDispatcher()
     private val engineScope = CoroutineScope(SupervisorJob() + webrtcDispatcher)
 
-    private val eglBase: EglBase by lazy { EglBase.create() }
+    @Volatile
+    private var eglBaseInstance: EglBase? = null
+    private val eglBaseLock = Any()
+    private val eglBase: EglBase
+        get() = eglBaseInstance ?: synchronized(eglBaseLock) {
+            eglBaseInstance ?: EglBase.create().also { eglBaseInstance = it }
+        }
     val eglBaseContext: EglBase.Context
         get() = eglBase.eglBaseContext
 
@@ -243,6 +249,13 @@ class WebRtcCallEngine(context: Context) {
                     }
                 }
 
+                override fun onRemoveTrack(receiver: RtpReceiver?) {
+                    val track = receiver?.track()
+                    if (track is VideoTrack && _remoteVideoTrack.value?.id() == track.id()) {
+                        _remoteVideoTrack.value = null
+                    }
+                }
+
                 override fun onTrack(transceiver: RtpTransceiver?) {
                     val track = transceiver?.receiver?.track()
                     if (track is VideoTrack) {
@@ -296,13 +309,19 @@ class WebRtcCallEngine(context: Context) {
         audioSource = aSource
         localAudioTrack = aTrack
 
+        val audioTransceiver = pc.transceivers.firstOrNull {
+            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+        }
         val existingAudioSender = pc.senders.firstOrNull {
             it.track()?.kind() == MediaStreamTrack.AUDIO_TRACK_KIND
-        } ?: pc.transceivers.firstOrNull {
-            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
-        }?.sender
+        } ?: audioTransceiver?.sender
 
         audioSender = if (existingAudioSender != null && existingAudioSender.track() == null) {
+            runCatching {
+                if (audioTransceiver != null && audioTransceiver.direction == RtpTransceiver.RtpTransceiverDirection.RECV_ONLY) {
+                    audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                }
+            }
             existingAudioSender.setTrack(aTrack, false)
             existingAudioSender
         } else {
@@ -356,13 +375,19 @@ class WebRtcCallEngine(context: Context) {
             startCapturerSafe(capturer)
         }
 
+        val videoTransceiver = pc.transceivers.firstOrNull {
+            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+        }
         val existingVideoSender = pc.senders.firstOrNull {
             it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND
-        } ?: pc.transceivers.firstOrNull {
-            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
-        }?.sender
+        } ?: videoTransceiver?.sender
 
         videoSender = if (existingVideoSender != null && existingVideoSender.track() == null) {
+            runCatching {
+                if (videoTransceiver != null && videoTransceiver.direction == RtpTransceiver.RtpTransceiverDirection.RECV_ONLY) {
+                    videoTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                }
+            }
             existingVideoSender.setTrack(vTrack, false)
             existingVideoSender
         } else {
@@ -563,6 +588,19 @@ class WebRtcCallEngine(context: Context) {
                 return@launch
             }
             disposeSessionInternal()
+        }
+    }
+
+    fun release() {
+        engineScope.launch {
+            disposeSessionInternal()
+            synchronized(eglBaseLock) {
+                try {
+                    eglBaseInstance?.release()
+                } catch (_: Exception) {
+                }
+                eglBaseInstance = null
+            }
         }
     }
 

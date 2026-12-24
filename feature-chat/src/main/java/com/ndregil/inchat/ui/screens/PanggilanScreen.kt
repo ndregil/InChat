@@ -1,14 +1,29 @@
 package com.ndregil.inchat.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Outline
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
 import android.util.Log
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -61,8 +76,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +103,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ndregil.inchat.data.model.CallInfo
 import com.ndregil.inchat.data.model.CallState
@@ -185,15 +206,43 @@ fun PanggilanScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasPromptedPermissions by remember(call.callId) { mutableStateOf(false) }
     var cameraUnavailable by remember(call.callId) { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        hasPromptedPermissions = true
         results[Manifest.permission.RECORD_AUDIO]?.let { hasMicPermission = it }
         results[Manifest.permission.CAMERA]?.let { hasCameraPermission = it }
         if (results.values.any { it }) {
             onPermissionsUpdated()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val micNow = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                val camNow = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                val newlyGranted = (!hasMicPermission && micNow) || (!hasCameraPermission && camNow)
+                hasMicPermission = micNow
+                hasCameraPermission = camNow
+                if (newlyGranted) {
+                    onPermissionsUpdated()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -211,20 +260,50 @@ fun PanggilanScreen(
             if (!hasMicPermission) add(Manifest.permission.RECORD_AUDIO)
             if (isVideoCall && !hasCameraPermission) add(Manifest.permission.CAMERA)
         }
-        if (missing.isNotEmpty()) {
+        if (missing.isNotEmpty() && !hasPromptedPermissions) {
+            hasPromptedPermissions = true
             permissionLauncher.launch(missing.toTypedArray())
         }
     }
 
-    // Manage AudioManager routing, mic mute, and cleanup
+    // Manage AudioManager routing, AudioFocus, headset hotplug, mic mute, and cleanup
     val audioManager = remember(context) {
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    val latestIsSpeakerOn by rememberUpdatedState(call.isSpeakerOn)
+    val isAudioRoutingActive = call.state == CallState.OUTGOING_RINGING ||
+        call.state == CallState.CONNECTING ||
+        call.state == CallState.CONNECTED
+
+    DisposableEffect(audioManager, isAudioRoutingActive) {
+        val am = audioManager
+        if (am == null || !isAudioRoutingActive) {
+            onDispose { }
+        } else {
+            val focusGainResult = requestCallAudioFocus(am)
+            val deviceCallback = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    runCatching { applySpeakerRouting(am, latestIsSpeakerOn) }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    runCatching { applySpeakerRouting(am, latestIsSpeakerOn) }
+                }
+            }
+            runCatching {
+                am.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
+            }
+            onDispose {
+                runCatching { am.unregisterAudioDeviceCallback(deviceCallback) }
+                abandonCallAudioFocus(am, focusGainResult)
+            }
+        }
     }
 
     LaunchedEffect(call.state, call.isAudioMuted, call.isSpeakerOn) {
         val am = audioManager ?: return@LaunchedEffect
         try {
-            if (call.state == CallState.CONNECTED) {
+            if (isAudioRoutingActive) {
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 am.isMicrophoneMute = call.isAudioMuted
                 applySpeakerRouting(am, call.isSpeakerOn)
@@ -242,16 +321,70 @@ fun PanggilanScreen(
         }
     }
 
-    // Incoming ringtone playback
-    DisposableEffect(call.state, call.callId) {
-        val ringtone = if (call.state == CallState.INCOMING_RINGING) {
+    // Proximity sensor screen-off wake lock for voice earpiece calls
+    val enableProximityLock = !isVideoCall &&
+        !call.isSpeakerOn &&
+        (call.state == CallState.OUTGOING_RINGING ||
+            call.state == CallState.CONNECTING ||
+            call.state == CallState.CONNECTED)
+
+    @SuppressLint("WakelockTimeout")
+    DisposableEffect(context, enableProximityLock) {
+        val wakeLock = if (enableProximityLock) {
+            try {
+                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (pm != null && pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+                    pm.newWakeLock(
+                        PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
+                        "InChat:ProximityCallLock"
+                    ).apply {
+                        acquire(4 * 60 * 60 * 1000L)
+                    }
+                } else null
+            } catch (e: Exception) {
+                Log.w(TAG_CALL_SCREEN, "Proximity wake lock acquire error: ${e.message}")
+                null
+            }
+        } else null
+
+        onDispose {
+            if (wakeLock != null) {
+                try {
+                    if (wakeLock.isHeld) {
+                        wakeLock.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    // Incoming ringtone & vibration playback respecting device ringer mode
+    DisposableEffect(call.state, call.callId, audioManager) {
+        val am = audioManager
+        val ringerMode = am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        val ringtone = if (call.state == CallState.INCOMING_RINGING && ringerMode == AudioManager.RINGER_MODE_NORMAL) {
             try {
                 val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                RingtoneManager.getRingtone(context, uri)?.also { it.play() }
+                RingtoneManager.getRingtone(context, uri)?.apply {
+                    audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        isLooping = true
+                    }
+                    play()
+                }
             } catch (e: Exception) {
                 Log.w(TAG_CALL_SCREEN, "Ringtone play error: ${e.message}")
                 null
             }
+        } else {
+            null
+        }
+        val vibrator = if (call.state == CallState.INCOMING_RINGING && ringerMode != AudioManager.RINGER_MODE_SILENT) {
+            startIncomingCallVibration(context)
         } else {
             null
         }
@@ -260,6 +393,10 @@ fun PanggilanScreen(
                 if (ringtone?.isPlaying == true) {
                     ringtone.stop()
                 }
+            } catch (_: Exception) {
+            }
+            try {
+                vibrator?.cancel()
             } catch (_: Exception) {
             }
         }
@@ -297,6 +434,7 @@ fun PanggilanScreen(
 
     val showRemoteVideo = isVideoCall &&
         call.state == CallState.CONNECTED &&
+        call.isRemoteVideoEnabled &&
         remoteVideoTrack != null &&
         eglBaseContext != null
 
@@ -331,23 +469,27 @@ fun PanggilanScreen(
     ) {
         // Real WebRTC Remote Video (or full-screen Local preview while ringing)
         if (showRemoteVideo && remoteVideoTrack != null && eglBaseContext != null) {
-            WebRtcVideoSurface(
-                track = remoteVideoTrack,
-                eglBaseContext = eglBaseContext,
-                mirror = false,
-                isOverlay = false,
-                onSurfaceError = { },
-                modifier = Modifier.fillMaxSize()
-            )
+            key(remoteVideoTrack) {
+                WebRtcVideoSurface(
+                    track = remoteVideoTrack,
+                    eglBaseContext = eglBaseContext,
+                    mirror = false,
+                    isOverlay = false,
+                    onSurfaceError = { },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         } else if (showLocalVideo && localVideoTrack != null && eglBaseContext != null) {
-            WebRtcVideoSurface(
-                track = localVideoTrack,
-                eglBaseContext = eglBaseContext,
-                mirror = call.isFrontCamera,
-                isOverlay = false,
-                onSurfaceError = { cameraUnavailable = true },
-                modifier = Modifier.fillMaxSize()
-            )
+            key(localVideoTrack) {
+                WebRtcVideoSurface(
+                    track = localVideoTrack,
+                    eglBaseContext = eglBaseContext,
+                    mirror = call.isFrontCamera,
+                    isOverlay = false,
+                    onSurfaceError = { cameraUnavailable = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if (showLiveVideo) {
@@ -392,15 +534,17 @@ fun PanggilanScreen(
                         shape = RoundedCornerShape(18.dp)
                     )
             ) {
-                WebRtcVideoSurface(
-                    track = localVideoTrack,
-                    eglBaseContext = eglBaseContext,
-                    mirror = call.isFrontCamera,
-                    isOverlay = true,
-                    cornerRadiusDp = 18f,
-                    onSurfaceError = { cameraUnavailable = true },
-                    modifier = Modifier.fillMaxSize()
-                )
+                key(localVideoTrack) {
+                    WebRtcVideoSurface(
+                        track = localVideoTrack,
+                        eglBaseContext = eglBaseContext,
+                        mirror = call.isFrontCamera,
+                        isOverlay = true,
+                        cornerRadiusDp = 18f,
+                        onSurfaceError = { cameraUnavailable = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
 
@@ -500,6 +644,7 @@ fun PanggilanScreen(
                     CallState.INCOMING_RINGING -> call.statusDetail.ifBlank {
                         "${strings.incomingCall} (${if (isVideoCall) strings.callVideo else strings.callVoice})"
                     }
+                    CallState.CONNECTING -> call.statusDetail.ifBlank { strings.callConnecting }
                     CallState.CONNECTED -> formatDuration(call.durationSeconds)
                     CallState.ENDED -> call.statusDetail.ifBlank { strings.callEnded }
                     CallState.IDLE -> ""
@@ -509,6 +654,7 @@ fun PanggilanScreen(
                     text = statusText,
                     color = when (call.state) {
                         CallState.CONNECTED -> OnlineGreen
+                        CallState.CONNECTING -> Color(0xFF93C5FD)
                         CallState.ENDED -> Color(0xFFFF8A80)
                         else -> Color.White
                     },
@@ -575,7 +721,19 @@ fun PanggilanScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(
-                                onClick = { permissionLauncher.launch(missingList.toTypedArray()) },
+                                onClick = {
+                                    val activity = context.findActivity()
+                                    val permanentlyDenied = hasPromptedPermissions && activity != null &&
+                                        missingList.none { perm ->
+                                            ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
+                                        }
+                                    if (permanentlyDenied) {
+                                        openAppSettingsForCallPermissions(context)
+                                    } else {
+                                        hasPromptedPermissions = true
+                                        permissionLauncher.launch(missingList.toTypedArray())
+                                    }
+                                },
                                 modifier = Modifier.testTag("grant_call_permission_button")
                             ) {
                                 Text(strings.grantPermission, color = OnlineGreen, fontWeight = FontWeight.Bold)
@@ -585,10 +743,19 @@ fun PanggilanScreen(
                     Spacer(modifier = Modifier.height(16.dp))
                 }
 
-                if (isVideoCall && call.state != CallState.ENDED && !showLiveVideo && hasCameraPermission) {
+                val showRemoteCamOffBanner = isVideoCall &&
+                    call.state == CallState.CONNECTED &&
+                    !showRemoteVideo &&
+                    !call.isRemoteVideoEnabled
+                val showLocalCamBanner = isVideoCall &&
+                    call.state != CallState.ENDED &&
+                    !showLiveVideo &&
+                    hasCameraPermission
+
+                if (showRemoteCamOffBanner || showLocalCamBanner) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = Color.White.copy(alpha = 0.08f)
+                        color = Color.White.copy(alpha = 0.12f)
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
@@ -597,17 +764,17 @@ fun PanggilanScreen(
                             Icon(
                                 imageVector = Icons.Default.VideocamOff,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.6f),
+                                tint = Color.White.copy(alpha = 0.7f),
                                 modifier = Modifier.size(44.dp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = if (cameraUnavailable) {
-                                    strings.cameraUnavailable
-                                } else {
-                                    strings.cameraOff
+                                text = when {
+                                    cameraUnavailable -> strings.cameraUnavailable
+                                    showRemoteCamOffBanner -> strings.remoteCameraOff
+                                    else -> strings.cameraOff
                                 },
-                                color = Color.White.copy(alpha = 0.75f),
+                                color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 14.sp,
                                 textAlign = TextAlign.Center
                             )
@@ -885,19 +1052,51 @@ fun CallActionButton(
 
 private fun applySpeakerRouting(audioManager: AudioManager, enableSpeaker: Boolean) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val targetType = if (enableSpeaker) {
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        } else {
-            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-        }
-        val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == targetType }
-        if (device != null) {
-            audioManager.setCommunicationDevice(device)
-            return
+        try {
+            val devices = audioManager.availableCommunicationDevices
+            val target = if (enableSpeaker) {
+                devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            } else {
+                val nonSpeakerPriority = listOf(
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_HEARING_AID,
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_USB_HEADSET
+                )
+                nonSpeakerPriority.firstNotNullOfOrNull { prefType ->
+                    devices.firstOrNull { it.type == prefType }
+                } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+            }
+            if (target != null) {
+                audioManager.setCommunicationDevice(target)
+                return
+            }
+        } catch (se: SecurityException) {
+            Log.w(TAG_CALL_SCREEN, "Bluetooth/audio device permission note: ${se.message}")
+        } catch (e: Exception) {
+            Log.w(TAG_CALL_SCREEN, "setCommunicationDevice warning: ${e.message}")
         }
     }
     @Suppress("DEPRECATION")
-    audioManager.isSpeakerphoneOn = enableSpeaker
+    try {
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val hasBtSco = outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        if (!enableSpeaker && hasBtSco) {
+            audioManager.isSpeakerphoneOn = false
+            audioManager.startBluetoothSco()
+            audioManager.isBluetoothScoOn = true
+        } else {
+            if (audioManager.isBluetoothScoOn) {
+                audioManager.isBluetoothScoOn = false
+                audioManager.stopBluetoothSco()
+            }
+            audioManager.isSpeakerphoneOn = enableSpeaker
+        }
+    } catch (_: Exception) {
+        audioManager.isSpeakerphoneOn = enableSpeaker
+    }
 }
 
 private fun resetAudioRouting(audioManager: AudioManager) {
@@ -907,9 +1106,95 @@ private fun resetAudioRouting(audioManager: AudioManager) {
             audioManager.clearCommunicationDevice()
         }
         @Suppress("DEPRECATION")
+        if (audioManager.isBluetoothScoOn) {
+            audioManager.isBluetoothScoOn = false
+            audioManager.stopBluetoothSco()
+        }
+        @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = false
         audioManager.mode = AudioManager.MODE_NORMAL
     } catch (_: Exception) {
+    }
+}
+
+private fun requestCallAudioFocus(audioManager: AudioManager): Any? {
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(false)
+                .build()
+            audioManager.requestAudioFocus(req)
+            req
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                null,
+                AudioManager.STREAM_VOICE_CALL,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            )
+            null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun abandonCallAudioFocus(audioManager: AudioManager, focusToken: Any?) {
+    try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusToken is AudioFocusRequest) {
+            audioManager.abandonAudioFocusRequest(focusToken)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(null)
+        }
+    } catch (_: Exception) {
+    }
+}
+
+private fun startIncomingCallVibration(context: Context): Vibrator? {
+    return try {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.applicationContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.applicationContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator != null && vibrator.hasVibrator()) {
+            val pattern = longArrayOf(0L, 700L, 500L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, 0)
+            }
+            vibrator
+        } else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun openAppSettingsForCallPermissions(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
     }
 }
 

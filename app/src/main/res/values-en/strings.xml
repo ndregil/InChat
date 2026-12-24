@@ -21,6 +21,11 @@
     <string name="notif_channel_direct_desc">Notifications for direct 1-on-1 XMPP chat messages</string>
     <string name="notif_channel_feed_name">InChat Feed</string>
     <string name="notif_channel_feed_desc">Notifications for likes and comments on your Feed posts</string>
+    <string name="notif_channel_call_name">Incoming Calls</string>
+    <string name="notif_channel_call_desc">Full-screen alerts and ringtones for incoming XMPP audio and video calls</string>
+    <string name="notif_incoming_video_call">Incoming video call…</string>
+    <string name="notif_incoming_voice_call">Incoming voice call…</string>
+    <string name="call_group_unsupported">Group MUC calls are not supported yet. Open a private whisper with a participant to call.</string>
     <string name="notif_person_me">Me</string>
     <string name="notif_whisper_title_with_room">Whisper from %1$s (%2$s)</string>
     <string name="notif_whisper_title">Whisper from %1$s</string>
@@ -139,6 +144,7 @@
 
     <!-- Chat Input Bar & Accessibility -->
     <string name="cd_emoji">Emoji</string>
+    <string name="cd_keyboard">Keyboard</string>
     <string name="cd_attach_file_or_photo">Attach file or photo</string>
     <string name="menu_pick_file_or_image">Choose File / Image</string>
     <string name="cd_record_voice">Record voice message</string>

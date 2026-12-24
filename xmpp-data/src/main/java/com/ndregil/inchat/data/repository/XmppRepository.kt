@@ -303,8 +303,24 @@ class XmppRepository(
         return sessions[clean]
     }
 
-    private fun activeCallSession(): XmppAccountSession? =
-        sessions.values.firstOrNull { it.smackCallManager.currentCall.value != null }
+    private fun activeCallSession(): XmppAccountSession? {
+        val focused = focusedSessionOrNull()
+        if (focused?.smackCallManager?.currentCall?.value?.let {
+                it.state != com.ndregil.inchat.data.model.CallState.ENDED
+            } == true
+        ) {
+            return focused
+        }
+        sessions.values.firstOrNull {
+            it.smackCallManager.currentCall.value?.let { c ->
+                c.state != com.ndregil.inchat.data.model.CallState.ENDED
+            } == true
+        }?.let { return it }
+        if (focused?.smackCallManager?.currentCall?.value != null) {
+            return focused
+        }
+        return sessions.values.firstOrNull { it.smackCallManager.currentCall.value != null }
+    }
 
     private fun resolveSession(accountJid: String? = null, roomJid: String? = null): XmppAccountSession {
         val cleanExplicit = normalizeBareJid(accountJid)
@@ -939,6 +955,21 @@ class XmppRepository(
             session.isAttached = true
         }
         val acctKey = session.accountJid
+        session.smackCallManager.canAcceptIncomingCallChecker = { incomingCallId ->
+            sessions.values.none { other ->
+                other !== session &&
+                    other.smackCallManager.currentCall.value?.let { c ->
+                        c.callId != incomingCallId && c.state != com.ndregil.inchat.data.model.CallState.ENDED
+                    } == true
+            }
+        }
+        session.smackCallManager.onBeforeStartNewCall = {
+            sessions.values.forEach { other ->
+                if (other.smackCallManager.currentCall.value?.state == com.ndregil.inchat.data.model.CallState.ENDED) {
+                    other.smackCallManager.clearEndedCallImmediately()
+                }
+            }
+        }
         session.smackAvatarManager.mucDomainResolver = { bare ->
             val clean = normalizeBareJid(bare)
             if (clean.isBlank() || clean == acctKey || sessions.containsKey(clean)) {
@@ -8554,18 +8585,36 @@ class XmppRepository(
             return Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
         }
 
+        val cleanTargetNick = targetNickname?.trim()?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException(AppRes.str(context, "call_group_unsupported")))
+
+        if (sessions.values.any {
+                it.smackCallManager.currentCall.value?.let { c ->
+                    c.state != com.ndregil.inchat.data.model.CallState.ENDED
+                } == true
+            }
+        ) {
+            return Result.failure(IllegalStateException("Sedang ada panggilan aktif."))
+        }
+
         val normalizedLabel = if (callType.equals("Video", ignoreCase = true)) "Video" else "Audio"
-        val targetJid = if (!targetNickname.isNullOrBlank()) "$roomJid/$targetNickname" else roomJid
-        val callResult = session.smackCallManager.initiateCall(targetJid, targetNickname ?: roomJid.substringBefore("@"), normalizedLabel)
+        val matchedOccupant = session.smackMucManager.getOccupants(roomJid)
+            .firstOrNull { it.nickname.equals(cleanTargetNick, ignoreCase = true) }
+        val occupantRealBareJid = matchedOccupant?.jid?.trim()?.substringBefore("/")
+            ?.takeIf { it.contains("@") && !isMucJid(it, acct) }
+        if (!occupantRealBareJid.isNullOrBlank()) {
+            return initiate1on1Call(occupantRealBareJid, cleanTargetNick, normalizedLabel, acct)
+        }
+
+        val targetJid = "$roomJid/$cleanTargetNick"
+        val callResult = session.smackCallManager.initiateCall(targetJid, cleanTargetNick, normalizedLabel)
 
         if (callResult.isSuccess && session.smackMucManager.isRoomJoined(roomJid)) {
-            val msgBody = if (!targetNickname.isNullOrBlank()) {
-                "Memulai panggilan $normalizedLabel ke @$targetNickname..."
-            } else {
-                "Memulai panggilan $normalizedLabel grup..."
-            }
             try {
-                session.smackMucManager.sendMessage(roomJid, msgBody)
+                session.smackMucManager.sendMessage(
+                    roomJid,
+                    "Memulai panggilan $normalizedLabel ke @$cleanTargetNick..."
+                )
             } catch (_: Exception) {
             }
         }
@@ -8582,7 +8631,50 @@ class XmppRepository(
         if (!session.smackConnectionManager.isConnected()) {
             return Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
         }
+        if (sessions.values.any {
+                it.smackCallManager.currentCall.value?.let { c ->
+                    c.state != com.ndregil.inchat.data.model.CallState.ENDED
+                } == true
+            }
+        ) {
+            return Result.failure(IllegalStateException("Sedang ada panggilan aktif."))
+        }
         return session.smackCallManager.initiateCall(targetJid, nickname, callType)
+    }
+
+    fun acceptCallById(callId: String? = null, accountJid: String? = null): Boolean {
+        val targetSession = findCallSession(callId, accountJid) ?: return false
+        val call = targetSession.smackCallManager.currentCall.value ?: return false
+        if (!callId.isNullOrBlank() && call.callId != callId) return false
+        val acct = normalizeBareJid(accountJid ?: targetSession.accountJid)
+        if (acct.isNotBlank()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { focusAccount(acct) }
+            }
+        }
+        targetSession.smackCallManager.acceptCall()
+        refreshAggregateCalls()
+        return true
+    }
+
+    fun rejectCallById(callId: String? = null, accountJid: String? = null): Boolean {
+        val targetSession = findCallSession(callId, accountJid) ?: return false
+        val call = targetSession.smackCallManager.currentCall.value ?: return false
+        if (!callId.isNullOrBlank() && call.callId != callId) return false
+        targetSession.smackCallManager.rejectCall()
+        refreshAggregateCalls()
+        return true
+    }
+
+    private fun findCallSession(callId: String?, accountJid: String?): XmppAccountSession? {
+        if (!callId.isNullOrBlank()) {
+            sessions.values.firstOrNull { it.smackCallManager.currentCall.value?.callId == callId }?.let { return it }
+        }
+        val cleanAcct = normalizeBareJid(accountJid)
+        if (cleanAcct.isNotBlank()) {
+            sessions[cleanAcct]?.takeIf { it.smackCallManager.currentCall.value != null }?.let { return it }
+        }
+        return activeCallSession()
     }
 
     suspend fun sendFileToContact(

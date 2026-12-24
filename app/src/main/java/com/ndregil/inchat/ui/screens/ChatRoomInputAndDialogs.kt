@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,7 +62,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
@@ -678,6 +678,10 @@ fun ChatInputBar(
     var allowInputFocus by remember { mutableStateOf(false) }
     var pendingTapFocus by remember { mutableStateOf(false) }
 
+    BackHandler(enabled = showEmojiKeyboard) {
+        showEmojiKeyboard = false
+    }
+
     LaunchedEffect(focusResetKey) {
         allowInputFocus = false
         pendingTapFocus = false
@@ -1231,27 +1235,24 @@ fun ChatInputBar(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 1. Emoji button
-                            IconButton(
-                                onClick = {
+                            // 1. Animated Emoji / Keyboard toggle button
+                            com.ndregil.inchat.ui.components.AnimatedEmojiKeyboardToggleButton(
+                                showEmojiKeyboard = showEmojiKeyboard,
+                                onToggle = {
                                     if (!showEmojiKeyboard) {
                                         allowInputFocus = false
                                         focusManager.clearFocus(force = true)
                                         keyboardController?.hide()
+                                        showEmojiKeyboard = true
+                                    } else {
+                                        focusInputField()
                                     }
-                                    showEmojiKeyboard = !showEmojiKeyboard
                                 },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("btn_toggle_emoji")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.EmojiEmotions,
-                                    contentDescription = stringResource(R.string.cd_emoji),
-                                    tint = if (showEmojiKeyboard) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                                emojiContentDescription = stringResource(R.string.cd_emoji),
+                                keyboardContentDescription = stringResource(R.string.cd_keyboard),
+                                modifier = Modifier.testTag("btn_toggle_emoji"),
+                                iconSize = 22.dp
+                            )
 
                             // 2. Text Input
                             val inputFontSizeSp = LocalThemePreferences.current.messageFontSizeSp

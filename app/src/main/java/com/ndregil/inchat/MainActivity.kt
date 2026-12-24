@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -127,7 +128,29 @@ class MainActivity : ComponentActivity() {
             val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
             val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
             val updateUiState by viewModel.updateUiState.collectAsStateWithLifecycle()
+            val currentCall by viewModel.currentCall.collectAsStateWithLifecycle()
             var onboardingTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+            LaunchedEffect(currentCall?.state) {
+                val isIncomingRinging = currentCall?.state == com.ndregil.inchat.data.model.CallState.INCOMING_RINGING
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    setShowWhenLocked(isIncomingRinging)
+                    setTurnScreenOn(isIncomingRinging)
+                } else {
+                    @Suppress("DEPRECATION")
+                    if (isIncomingRinging) {
+                        window.addFlags(
+                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        )
+                    } else {
+                        window.clearFlags(
+                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        )
+                    }
+                }
+            }
             var lastCrashReport by remember {
                 mutableStateOf(
                     if (BuildConfig.DEBUG) DebugCrashReporter.readLastCrash(this@MainActivity) else null
@@ -364,6 +387,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
+        if (intent?.action == FcmPushManager.ACTION_OPEN_CALL || intent?.action == FcmPushManager.ACTION_ACCEPT_CALL) {
+            val callId = intent.getStringExtra(FcmPushManager.EXTRA_CALL_ID)
+            val accountJid = intent.getStringExtra(FcmPushManager.EXTRA_ACCOUNT_JID)
+            val shouldAccept = intent.action == FcmPushManager.ACTION_ACCEPT_CALL
+            intent.removeExtra(FcmPushManager.EXTRA_CALL_ID)
+            intent.removeExtra(FcmPushManager.EXTRA_CALL_TYPE)
+            intent.removeExtra(FcmPushManager.EXTRA_ACCOUNT_JID)
+            FcmPushManager.cancelIncomingCallNotification(this, callId)
+            if (shouldAccept) {
+                viewModel.acceptIncomingCallFromNotification(callId, accountJid)
+            }
+            return
+        }
         if (intent?.action == FcmPushManager.ACTION_OPEN_FEED) {
             val postId = intent.getStringExtra(FcmPushManager.EXTRA_FEED_POST_ID)
             val commentId = intent.getStringExtra(FcmPushManager.EXTRA_FEED_COMMENT_ID)

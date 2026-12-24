@@ -342,6 +342,7 @@ object RussianStrings : AppStrings {
     override val callVideo = "Видеовызов XMPP"
     override val calling = "Вызов..."
     override val incomingCall = "Входящий вызов"
+    override val callConnecting = "Подключение медиа..."
     override val callConnected = "Соединено"
     override val callEnded = "Вызов завершён"
     override val callTimeout = "Нет ответа"
@@ -357,6 +358,7 @@ object RussianStrings : AppStrings {
     override val permissionCamRequired = "Требуется доступ к камере."
     override val grantPermission = "Разрешить"
     override val cameraOff = "Камера выключена"
+    override val remoteCameraOff = "Камера собеседника выключена"
     override val cameraUnavailable = "Камера недоступна на устройстве"
 
     override val settingsTitle = "Настройки"

@@ -11,6 +11,11 @@
     <string name="call_voice">Sprachanruf</string>
     <string name="call_video">Videoanruf</string>
     <string name="language_settings">App-Sprache</string>
+    <string name="notif_channel_call_name">Eingehende Anrufe</string>
+    <string name="notif_channel_call_desc">Vollbildbenachrichtigungen und Klingeltöne für eingehende XMPP-Audio- und Videoanrufe</string>
+    <string name="notif_incoming_video_call">Eingehender Videoanruf…</string>
+    <string name="notif_incoming_voice_call">Eingehender Sprachanruf…</string>
+    <string name="call_group_unsupported">Gruppen-MUC-Anrufe werden noch nicht unterstützt. Öffne ein privates Flüstern mit einem Teilnehmer, um anzurufen.</string>
 
     <!-- Chat Attachments & Video -->
     <string name="cd_attach_file_or_photo">Datei oder Foto anhängen</string>
@@ -146,6 +151,7 @@
     <string name="action_leave">Verlassen</string>
     <string name="action_retry">Erneut versuchen</string>
     <string name="cd_emoji">Emoji</string>
+    <string name="cd_keyboard">Tastatur</string>
     <string name="cd_mute_unmute_video">Video stummschalten oder Ton einschalten</string>
     <string name="cd_play_pause_video">Video abspielen oder pausieren</string>
     <string name="cd_record_voice">Sprachnachricht aufnehmen</string>

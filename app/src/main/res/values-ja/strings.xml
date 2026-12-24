@@ -11,6 +11,11 @@
     <string name="call_voice">音声通話</string>
     <string name="call_video">ビデオ通話</string>
     <string name="language_settings">アプリの言語</string>
+    <string name="notif_channel_call_name">着信通話</string>
+    <string name="notif_channel_call_desc">XMPP音声・ビデオ通話の着信全画面通知と着信音</string>
+    <string name="notif_incoming_video_call">ビデオ通話の着信…</string>
+    <string name="notif_incoming_voice_call">音声通話の着信…</string>
+    <string name="call_group_unsupported">グループMUC通話にはまだ対応していません。通話するには参加者とのプライベートささやきを開いてください。</string>
 
     <!-- Chat Attachments & Video -->
     <string name="cd_attach_file_or_photo">ファイルまたは写真を添付</string>
@@ -146,6 +151,7 @@
     <string name="action_leave">退出</string>
     <string name="action_retry">再試行</string>
     <string name="cd_emoji">絵文字</string>
+    <string name="cd_keyboard">キーボード</string>
     <string name="cd_mute_unmute_video">動画のミュートを切り替え</string>
     <string name="cd_play_pause_video">動画を再生または一時停止</string>
     <string name="cd_record_voice">音声メッセージを録音</string>

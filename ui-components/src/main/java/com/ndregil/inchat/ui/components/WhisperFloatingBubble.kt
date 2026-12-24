@@ -28,6 +28,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -65,7 +67,6 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -105,16 +106,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -620,6 +627,21 @@ private fun WhisperExpandedCard(
     }
 
     var showEmojiKeyboard by remember(activeSource.sessionKey) { mutableStateOf(false) }
+    val whisperFocusRequester = remember { FocusRequester() }
+    val whisperFocusManager = LocalFocusManager.current
+    val whisperKeyboardController = LocalSoftwareKeyboardController.current
+    var allowWhisperFocus by remember(activeSource.sessionKey) { mutableStateOf(true) }
+    var pendingWhisperKeyboard by remember(activeSource.sessionKey) { mutableStateOf(false) }
+
+    LaunchedEffect(pendingWhisperKeyboard) {
+        if (pendingWhisperKeyboard) {
+            allowWhisperFocus = true
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { whisperFocusRequester.requestFocus() }
+            runCatching { whisperKeyboardController?.show() }
+            pendingWhisperKeyboard = false
+        }
+    }
     var showAttachMenu by remember(activeSource.sessionKey) { mutableStateOf(false) }
     var showTranslationMenu by remember(activeSource.sessionKey) { mutableStateOf(false) }
     var showLocationDialog by remember(activeSource.sessionKey) { mutableStateOf(false) }
@@ -1400,20 +1422,29 @@ private fun WhisperExpandedCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        // Emoji Button
-                        IconButton(
-                            onClick = { showEmojiKeyboard = !showEmojiKeyboard },
+                        // Animated Emoji / Keyboard toggle button
+                        AnimatedEmojiKeyboardToggleButton(
+                            showEmojiKeyboard = showEmojiKeyboard,
+                            onToggle = {
+                                if (!showEmojiKeyboard) {
+                                    allowWhisperFocus = false
+                                    whisperFocusManager.clearFocus(force = true)
+                                    whisperKeyboardController?.hide()
+                                    showEmojiKeyboard = true
+                                } else {
+                                    showEmojiKeyboard = false
+                                    allowWhisperFocus = true
+                                    pendingWhisperKeyboard = true
+                                }
+                            },
+                            emojiContentDescription = appStringResource("cd_emoji"),
+                            keyboardContentDescription = appStringResource("cd_keyboard"),
                             modifier = Modifier
                                 .size(width = 32.dp, height = 40.dp)
-                                .testTag("btn_emoji_whisper")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.EmojiEmotions,
-                                contentDescription = appStringResource("cd_emoji"),
-                                tint = if (showEmojiKeyboard) MaterialTheme.colorScheme.primary else cardSubTextColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                                .testTag("btn_emoji_whisper"),
+                            iconSize = 20.dp,
+                            inactiveTint = cardSubTextColor
+                        )
 
                         // Text Input Box
                         Box(
@@ -1429,7 +1460,17 @@ private fun WhisperExpandedCard(
                                     cornerRadius = 20.dp,
                                     accentGlow = inputBorderColor
                                 )
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial
+                                        )
+                                        showEmojiKeyboard = false
+                                        allowWhisperFocus = true
+                                    }
+                                },
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (draft.isEmpty()) {
@@ -1463,6 +1504,8 @@ private fun WhisperExpandedCard(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusProperties { canFocus = allowWhisperFocus }
+                                    .focusRequester(whisperFocusRequester)
                                     .testTag("whisper_bubble_input")
                             )
                         }
