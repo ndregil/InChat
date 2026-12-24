@@ -281,4 +281,18 @@
     <string name="room_change_nick_empty_error">Nickname cannot be empty</string>
     <string name="room_change_nick_updated_toast">Nickname updated</string>
     <string name="room_change_nick_failed_toast">Failed to update nickname</string>
+    <string name="contact_card_label">Phone Contact</string>
+    <string name="contact_copied_toast">Contact details copied</string>
+    <string name="contact_copy_btn">Copy Contact</string>
+    <string name="contact_dial_failed_toast">Unable to open the Phone app</string>
+    <string name="contact_email_failed_toast">Unable to open an Email app</string>
+    <string name="contact_no_details_label">No phone number or email</string>
+    <string name="contact_open_save_failed_toast">Unable to open the Contacts app</string>
+    <string name="contact_read_failed_toast">Could not read contact details</string>
+    <string name="debug_last_crash_title">Last crash</string>
+    <string name="debug_last_crash_copy">Copy</string>
+    <string name="debug_last_crash_close">Close</string>
+    <string name="debug_last_crash_copied">Crash report copied</string>
+    <string name="room_loading_in_progress">Loading rooms, please wait…</string>
+    <string name="save_to_contacts_btn">Save to Contacts</string>
 </resources>
