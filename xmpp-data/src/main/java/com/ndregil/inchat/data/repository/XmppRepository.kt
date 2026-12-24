@@ -2,6 +2,7 @@ package com.ndregil.inchat.data.repository
 
 import androidx.room.withTransaction
 import com.ndregil.inchat.data.local.AppDatabase
+import com.ndregil.inchat.data.local.security.LocalSecretCipher
 import android.util.Log
 import com.ndregil.inchat.data.local.entity.AccountEntity
 import com.ndregil.inchat.data.local.entity.ContactEntity
@@ -732,6 +733,7 @@ class XmppRepository(
     }
 
     val roomConfigs: Flow<List<RoomConfigEntity>> = database.roomConfigDao().getAllRoomConfigs()
+        .map { list -> list.map { it.withDecryptedPassword() } }
 
     private val firestoreDbOrNull: FirebaseFirestore? by lazy {
         try {
@@ -1403,19 +1405,24 @@ class XmppRepository(
 
         scope.launch(Dispatchers.IO) {
             try {
+                migratePlaintextPasswordsIfNeeded()
                 cleanupLeakedInternalMessages()
                 migratePresenceUnreadCountsIfNeeded()
+                var lastShowPresence: Boolean? = null
                 themePreferencesManager.themePreferences.collect { prefs ->
                     currentAppLanguage = prefs.appLanguage
                     sessions.values.toList().forEach { it.smackMucManager.activeLanguageCode = prefs.appLanguage }
+                    val presenceChanged = lastShowPresence != prefs.showRoomPresenceMessages
+                    lastShowPresence = prefs.showRoomPresenceMessages
                     showRoomPresenceMessages = prefs.showRoomPresenceMessages
-                    if (!prefs.showRoomPresenceMessages) {
-                        sanitizeRoomPreviewsForDisabledPresence()
+                    if (presenceChanged) {
+                        sanitizeRoomPreviewsAndUnreadCounts()
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Theme preference observer error: ${e.message}")
             }
         }
 
@@ -1427,7 +1434,7 @@ class XmppRepository(
                         val key = compositeRoomKey(r.accountJid, r.jid)
                         updated[key] = r.isGroupChat
                     }
-                    roomGroupChatCache.clear()
+                    roomGroupChatCache.keys.retainAll(updated.keys)
                     roomGroupChatCache.putAll(updated)
                 }
             } catch (e: CancellationException) {
@@ -1445,7 +1452,7 @@ class XmppRepository(
                         val key = compositeRoomKey(c.accountJid, c.roomJid)
                         updated[key] = c.isGroupChat
                     }
-                    roomConfigGroupChatCache.clear()
+                    roomConfigGroupChatCache.keys.retainAll(updated.keys)
                     roomConfigGroupChatCache.putAll(updated)
                 }
             } catch (e: CancellationException) {
@@ -1527,7 +1534,7 @@ class XmppRepository(
                                 Log.i("XmppRepository", "[$cleanAcct] Starting account connection (index=$index, stagger=${staggerMs}ms, trigger=startup).")
                                 connectAccountInternal(
                                     account = freshEntity.toModel(),
-                                    password = freshEntity.password,
+                                    password = LocalSecretCipher.decrypt(freshEntity.password),
                                     focusIfUnset = true,
                                     setExplicitFocus = false
                                 )
@@ -1621,7 +1628,7 @@ class XmppRepository(
                 regenerateAccountResource(acctKey)
                 connectAccountInternal(
                     account = savedAccount.toModel(),
-                    password = savedAccount.password,
+                    password = LocalSecretCipher.decrypt(savedAccount.password),
                     focusIfUnset = true,
                     setExplicitFocus = false,
                     forceReconnect = true
@@ -2064,7 +2071,7 @@ class XmppRepository(
                                     )
                                     connectAccountInternal(
                                         account = latestEntity.toModel(),
-                                        password = latestEntity.password,
+                                        password = LocalSecretCipher.decrypt(latestEntity.password),
                                         focusIfUnset = true,
                                         setExplicitFocus = false
                                     )
@@ -2396,7 +2403,8 @@ class XmppRepository(
                 }
 
                 val savedEntity = database.accountDao().getAccountByJidSync(cleanJid)
-                val pwdToSave = if (password.isNotBlank()) password else (savedEntity?.password ?: "")
+                val savedPlainPassword = LocalSecretCipher.decrypt(savedEntity?.password ?: "")
+                val pwdToSave = if (password.isNotBlank()) password else savedPlainPassword
                 if (pwdToSave.isBlank()) {
                     Log.w("XmppRepository", "[$cleanJid] Aborting connectAccountInternal: password is blank.")
                     session.smackConnectionManager.setLastError(
@@ -2411,7 +2419,7 @@ class XmppRepository(
                     !cleanHost.equals(savedEntity.host, ignoreCase = true) ||
                         sanitizedAccount.port != savedEntity.port ||
                         sanitizedAccount.useTls != savedEntity.useTls ||
-                        (password.isNotBlank() && password != savedEntity.password)
+                        (password.isNotBlank() && password != savedPlainPassword)
                     )
                 val mergedAccount = sanitizedAccount.copy(
                     nickname = sanitizedAccount.nickname.ifBlank { savedEntity?.nickname.orEmpty() },
@@ -2583,7 +2591,7 @@ class XmppRepository(
             if (!latestEntity.isActive) return@withContext
             connectAccountInternal(
                 account = latestEntity.toModel().copy(isActive = true, lastActiveTime = now),
-                password = latestEntity.password,
+                password = LocalSecretCipher.decrypt(latestEntity.password),
                 focusIfUnset = true,
                 setExplicitFocus = _currentAccount.value.jid.isBlank()
             )
@@ -2671,7 +2679,7 @@ class XmppRepository(
         sessions[cleanJid]?.smackConnectionManager?.clearLastError()
         connectAccountInternal(
             account = entity.toModel().copy(isActive = true),
-            password = entity.password,
+            password = LocalSecretCipher.decrypt(entity.password),
             focusIfUnset = true,
             setExplicitFocus = false
         )
@@ -2773,7 +2781,7 @@ class XmppRepository(
                 nickname = cfg?.nickname?.takeIf { it.isNotBlank() }
                     ?: room?.myNickname?.takeIf { it.isNotBlank() }
                     ?: session.accountModel.nickname,
-                password = cfg?.password ?: room?.password,
+                password = LocalSecretCipher.decryptNullable(cfg?.password) ?: LocalSecretCipher.decryptNullable(room?.password),
                 autoJoin = pendingAutoJoin
             )
             if (pushRes.isSuccess || isBookmarkStorageUnsupportedError(pushRes.exceptionOrNull())) {
@@ -2852,7 +2860,7 @@ class XmppRepository(
                     roomJid = roomJid,
                     name = existingConfig?.roomName?.takeIf { it.isNotBlank() } ?: existing?.name?.takeIf { it.isNotBlank() } ?: name,
                     nickname = existingConfig?.nickname?.takeIf { it.isNotBlank() } ?: existing?.myNickname?.takeIf { it.isNotBlank() } ?: nick,
-                    password = if (allowServerOverwrite) bm.password else (existingConfig?.password ?: existing?.password ?: bm.password),
+                    password = if (allowServerOverwrite) bm.password else (LocalSecretCipher.decryptNullable(existingConfig?.password) ?: LocalSecretCipher.decryptNullable(existing?.password) ?: bm.password),
                     autoJoin = effectiveAutoJoin
                 )
                 if (pushRes.isFailure) {
@@ -2939,7 +2947,7 @@ class XmppRepository(
                     },
                     isBookmarked = isBookmarked,
                     isAutoJoin = isAutoJoin,
-                    password = if (overwritePasswordFromServer) normalizedPassword else (normalizedPassword ?: existingRoom.password)
+                    password = if (overwritePasswordFromServer) LocalSecretCipher.encryptNullable(normalizedPassword) else (LocalSecretCipher.encryptNullable(normalizedPassword) ?: existingRoom.password)
                 )
             )
         } else {
@@ -2958,7 +2966,7 @@ class XmppRepository(
                 myRole = OccupantRole.MEMBER,
                 myAffiliation = OccupantAffiliation.MEMBER,
                 colorHex = randomColorForRoom(cleanRoomJid),
-                password = normalizedPassword,
+                password = LocalSecretCipher.encryptNullable(normalizedPassword),
                 isAutoJoin = isAutoJoin,
                 isGroupChat = isMuc
             )
@@ -2978,7 +2986,7 @@ class XmppRepository(
             nickname = nickname,
             isBookmarked = isBookmarked,
             isAutoJoin = isAutoJoin,
-            password = normalizedPassword,
+            password = LocalSecretCipher.encryptNullable(normalizedPassword),
             isGroupChat = isMuc
         )).copy(
             roomName = if (overwriteNameFromServer && roomName.isNotBlank()) {
@@ -2993,7 +3001,7 @@ class XmppRepository(
             },
             isBookmarked = isBookmarked,
             isAutoJoin = isAutoJoin,
-            password = if (overwritePasswordFromServer) normalizedPassword else (normalizedPassword ?: existingConfig?.password)
+            password = if (overwritePasswordFromServer) LocalSecretCipher.encryptNullable(normalizedPassword) else (LocalSecretCipher.encryptNullable(normalizedPassword) ?: existingConfig?.password)
         )
         database.roomConfigDao().insertOrUpdateConfig(config)
         roomConfigGroupChatCache[compositeRoomKey(acct, cleanRoomJid)] = isMuc
@@ -3133,7 +3141,7 @@ class XmppRepository(
         }
         connectAccountInternal(
             account = targetEntity.toModel().copy(isActive = true),
-            password = targetEntity.password,
+            password = LocalSecretCipher.decrypt(targetEntity.password),
             focusIfUnset = true,
             setExplicitFocus = true
         )
@@ -3199,7 +3207,7 @@ class XmppRepository(
             scope.launch(Dispatchers.IO) {
                 connectAccountInternal(
                     account = nextEnabled.toModel(),
-                    password = nextEnabled.password,
+                    password = LocalSecretCipher.decrypt(nextEnabled.password),
                     focusIfUnset = true,
                     setExplicitFocus = true
                 )
@@ -4354,7 +4362,9 @@ class XmppRepository(
                     FcmPushManager.clearRoomNotificationHistory(context, finalMsg.roomJid, acct)
                 }
 
-                val shouldUpdateRoomPreview = !(isPresenceEvent && !showRoomPresenceMessages) &&
+                // Presence events (join/leave/status) stay in the room chat feed when enabled,
+                // but must never affect the room list preview, timestamp, or unread badge count.
+                val shouldUpdateRoomPreview = !isPresenceEvent &&
                     finalMsg.messageType != MessageType.CALL_SIGNALLING
 
                 if (shouldUpdateRoomPreview) {
@@ -4363,14 +4373,14 @@ class XmppRepository(
                     } else {
                         database.roomDao().updateLastMessage(finalMsg.roomJid, lastText, finalMsg.timestamp, unreadIncrement)
                     }
-                    if (updatedRows == 0 && unreadIncrement > 0) {
+                    if (updatedRows == 0 && unreadIncrement > 0 && !isNonMessageEvent) {
                         if (acct.isNotBlank()) {
                             database.roomDao().incrementUnreadCountForAccount(acct, finalMsg.roomJid, unreadIncrement)
                         } else {
                             database.roomDao().incrementUnreadCount(finalMsg.roomJid, unreadIncrement)
                         }
                     }
-                } else if (unreadIncrement > 0) {
+                } else if (unreadIncrement > 0 && !isNonMessageEvent) {
                     if (acct.isNotBlank()) {
                         database.roomDao().incrementUnreadCountForAccount(acct, finalMsg.roomJid, unreadIncrement)
                     } else {
@@ -4517,6 +4527,44 @@ class XmppRepository(
             trimmed.contains("mengganti nickname menjadi", ignoreCase = true)
     }
 
+    private suspend fun migratePlaintextPasswordsIfNeeded() {
+        try {
+            val accounts = database.accountDao().getAllAccountsList()
+            for (account in accounts) {
+                if (account.password.isNotEmpty() && !LocalSecretCipher.isEncrypted(account.password)) {
+                    val encrypted = LocalSecretCipher.encrypt(account.password)
+                    if (encrypted != account.password) {
+                        database.accountDao().saveAccount(account.copy(password = encrypted))
+                    }
+                }
+            }
+            val roomsList = database.roomDao().getAllRoomsList()
+            for (room in roomsList) {
+                val pwd = room.password
+                if (!pwd.isNullOrEmpty() && !LocalSecretCipher.isEncrypted(pwd)) {
+                    val encrypted = LocalSecretCipher.encrypt(pwd)
+                    if (encrypted != pwd) {
+                        database.roomDao().updatePasswordForAccount(room.accountJid, room.jid, encrypted)
+                    }
+                }
+            }
+            val configsList = database.roomConfigDao().getAllRoomConfigsList()
+            for (cfg in configsList) {
+                val pwd = cfg.password
+                if (!pwd.isNullOrEmpty() && !LocalSecretCipher.isEncrypted(pwd)) {
+                    val encrypted = LocalSecretCipher.encrypt(pwd)
+                    if (encrypted != pwd) {
+                        database.roomConfigDao().updatePasswordForAccount(cfg.accountJid, cfg.roomJid, encrypted)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("XmppRepository", "Password encryption migration warning: ${e.message}")
+        }
+    }
+
     private suspend fun migratePresenceUnreadCountsIfNeeded() {
         val prefs = context.getSharedPreferences("inchat_repo_migrations", android.content.Context.MODE_PRIVATE)
         if (prefs.getBoolean("migrated_presence_unread_v1", false)) return
@@ -4545,7 +4593,7 @@ class XmppRepository(
         }
     }
 
-    private suspend fun sanitizeRoomPreviewsForDisabledPresence() {
+    private suspend fun sanitizeRoomPreviewsAndUnreadCounts() {
         try {
             val roomsList = database.roomDao().getAllRoomsList()
             for (room in roomsList) {
@@ -4565,7 +4613,7 @@ class XmppRepository(
                             senderNickname = latestNonPresence.senderNickname
                         )
                         database.roomDao().updateLastMessagePreviewOnlyForAccount(room.accountJid, room.jid, previewText, latestNonPresence.timestamp)
-                    } else if (room.lastMessageText.isNotEmpty()) {
+                    } else if (bodyIsPresence) {
                         database.roomDao().updateLastMessagePreviewOnlyForAccount(room.accountJid, room.jid, "", room.lastMessageTime)
                     }
                 }
@@ -4669,7 +4717,7 @@ class XmppRepository(
             isJoined = existing.isJoined,
             myNickname = cleanNick,
             topic = if (topic.isNotBlank()) topic else existing.topic,
-            password = if (password.isNotBlank()) password else existing.password,
+            password = if (password.isNotBlank()) LocalSecretCipher.encrypt(password) else existing.password,
             isBookmarked = resolvedBookmarked,
             isAutoJoin = resolvedAutoJoin
         ) ?: RoomEntity(
@@ -4686,7 +4734,7 @@ class XmppRepository(
             myRole = OccupantRole.MEMBER,
             myAffiliation = OccupantAffiliation.MEMBER,
             colorHex = randomColorForRoom(canonicalRoomJid),
-            password = if (password.isNotBlank()) password else null,
+            password = if (password.isNotBlank()) LocalSecretCipher.encrypt(password) else null,
             isAutoJoin = resolvedAutoJoin,
             isGroupChat = initialIsGroup,
             accountJid = acct
@@ -4699,7 +4747,7 @@ class XmppRepository(
         val config = existingConfig?.copy(
             roomName = if (name.isNotBlank()) name else existingConfig.roomName,
             nickname = cleanNick,
-            password = if (password.isNotBlank()) password else existingConfig.password,
+            password = if (password.isNotBlank()) LocalSecretCipher.encrypt(password) else existingConfig.password,
             subject = if (topic.isNotBlank()) topic else existingConfig.subject,
             isBookmarked = resolvedBookmarked,
             isAutoJoin = resolvedAutoJoin,
@@ -4708,7 +4756,7 @@ class XmppRepository(
             roomJid = canonicalRoomJid,
             roomName = if (name.isNotBlank()) name else "# " + canonicalRoomJid.substringBefore("@"),
             nickname = cleanNick,
-            password = if (password.isNotBlank()) password else null,
+            password = if (password.isNotBlank()) LocalSecretCipher.encrypt(password) else null,
             isBookmarked = resolvedBookmarked,
             isAutoJoin = resolvedAutoJoin,
             notificationsEnabled = true,
@@ -4980,7 +5028,7 @@ class XmppRepository(
                 }
                 val nick = matchingRoom?.myNickname?.takeIf { it.isNotBlank() }
                     ?: cfg.nickname.ifBlank { defaultNick }
-                roomsToJoin[norm] = Triple(cfg.roomName, nick, cfg.password)
+                roomsToJoin[norm] = Triple(cfg.roomName, nick, LocalSecretCipher.decryptNullable(cfg.password))
                 originalJidByNorm.putIfAbsent(norm, cfg.roomJid)
             }
 
@@ -4996,7 +5044,7 @@ class XmppRepository(
                 }
                 if (!roomsToJoin.containsKey(norm) && allowFromRoom) {
                     val nick = room.myNickname.ifBlank { defaultNick }
-                    roomsToJoin[norm] = Triple(room.name, nick, room.password)
+                    roomsToJoin[norm] = Triple(room.name, nick, LocalSecretCipher.decryptNullable(room.password))
                     originalJidByNorm.putIfAbsent(norm, room.jid)
                 }
             }
@@ -5169,7 +5217,7 @@ class XmppRepository(
                                 roomJid = jid,
                                 name = cfg.roomName,
                                 nickname = nick,
-                                password = cfg.password.orEmpty(),
+                                password = LocalSecretCipher.decryptNullable(cfg.password).orEmpty(),
                                 isAutoRejoin = true,
                                 accountJid = acct
                             )
@@ -6056,25 +6104,27 @@ class XmppRepository(
         val cleanAcct = normalizeBareJid(accountJid).ifBlank {
             activeSelectedRoomPair?.takeIf { it.second.equals(roomJid.trim(), ignoreCase = true) }?.first.orEmpty()
         }
-        return if (cleanAcct.isNotBlank()) {
+        return (if (cleanAcct.isNotBlank()) {
             database.roomConfigDao().getRoomConfigForAccount(cleanAcct, roomJid)
         } else {
             database.roomConfigDao().getRoomConfig(roomJid)
-        }
+        }).map { it?.withDecryptedPassword() }
     }
 
     suspend fun getRoomConfigSync(roomJid: String, accountJid: String? = null): RoomConfigEntity? {
         val acct = resolveAccountForRoom(roomJid, accountJid)
-        return if (acct.isNotBlank()) {
+        return (if (acct.isNotBlank()) {
             database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
         } else {
             database.roomConfigDao().getRoomConfigSync(roomJid)
-        }
+        })?.withDecryptedPassword()
     }
 
     suspend fun saveRoomConfig(config: RoomConfigEntity) {
         val acct = normalizeBareJid(config.accountJid).ifBlank { resolveAccountForRoom(config.roomJid) }
-        val scopedConfig = if (config.accountJid != acct && acct.isNotBlank()) config.copy(accountJid = acct) else config
+        val scopedConfig = (if (config.accountJid != acct && acct.isNotBlank()) config.copy(accountJid = acct) else config).let {
+            it.copy(password = LocalSecretCipher.encryptNullable(it.password))
+        }
         database.roomConfigDao().insertOrUpdateConfig(scopedConfig)
         if (acct.isNotBlank()) {
             database.roomDao().updateAutoJoinForAccount(acct, scopedConfig.roomJid, scopedConfig.isAutoJoin)
@@ -6159,7 +6209,7 @@ class XmppRepository(
             if (newBookmarkState) {
                 removePendingBookmarkOp("pending_bm_del", acct, roomJid)
                 if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
-                    val pass = config?.password ?: room?.password
+                    val pass = LocalSecretCipher.decryptNullable(config?.password) ?: LocalSecretCipher.decryptNullable(room?.password)
                     val res = session.smackMucManager.saveBookmark(
                         roomJid = roomJid,
                         name = room?.name ?: roomJid.substringBefore("@"),
@@ -6241,7 +6291,8 @@ class XmppRepository(
             existingRoom != null -> existingRoom.isAutoJoin
             else -> true
         }
-        val finalPassword = cleanPassword ?: existingConfig?.password ?: existingRoom?.password
+        val finalPassword = cleanPassword ?: LocalSecretCipher.decryptNullable(existingConfig?.password) ?: LocalSecretCipher.decryptNullable(existingRoom?.password)
+        val encryptedFinalPassword = LocalSecretCipher.encryptNullable(finalPassword)
         val isOnlineAuth = session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()
         if (isGroup && isOnlineAuth) {
             val saveRes = session.smackMucManager.saveBookmark(
@@ -6265,7 +6316,7 @@ class XmppRepository(
             roomJid = validBareJid,
             roomName = name,
             nickname = nick,
-            password = finalPassword,
+            password = encryptedFinalPassword,
             subject = topic,
             isBookmarked = true,
             isAutoJoin = resolvedAutoJoin,
@@ -6274,7 +6325,7 @@ class XmppRepository(
         )).copy(
             roomName = name,
             nickname = nick,
-            password = finalPassword,
+            password = encryptedFinalPassword,
             subject = if (topic.isNotBlank()) topic else (existingConfig?.subject ?: ""),
             isBookmarked = true,
             isAutoJoin = resolvedAutoJoin,
@@ -6291,7 +6342,7 @@ class XmppRepository(
                     name = name,
                     topic = if (topic.isNotBlank()) topic else existingRoom.topic,
                     myNickname = nick,
-                    password = finalPassword,
+                    password = encryptedFinalPassword,
                     isBookmarked = true,
                     isAutoJoin = resolvedAutoJoin,
                     isGroupChat = isGroup
@@ -6480,7 +6531,7 @@ class XmppRepository(
                     nickname = existingConfig?.nickname?.takeIf { it.isNotBlank() }
                         ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
                         ?: session.accountModel.nickname,
-                    password = existingConfig?.password ?: existingRoom?.password,
+                    password = LocalSecretCipher.decryptNullable(existingConfig?.password) ?: LocalSecretCipher.decryptNullable(existingRoom?.password),
                     autoJoin = isAutoJoin
                 )
                 if (res.isFailure) {
@@ -6532,12 +6583,13 @@ class XmppRepository(
 
     suspend fun updateRoomPassword(roomJid: String, password: String?, accountJid: String? = null) {
         val acct = resolveAccountForRoom(roomJid, accountJid)
+        val encrypted = LocalSecretCipher.encryptNullable(password)
         if (acct.isNotBlank()) {
-            database.roomConfigDao().updatePasswordForAccount(acct, roomJid, password)
-            database.roomDao().updatePasswordForAccount(acct, roomJid, password)
+            database.roomConfigDao().updatePasswordForAccount(acct, roomJid, encrypted)
+            database.roomDao().updatePasswordForAccount(acct, roomJid, encrypted)
         } else {
-            database.roomConfigDao().updatePassword(roomJid, password)
-            database.roomDao().updatePassword(roomJid, password)
+            database.roomConfigDao().updatePassword(roomJid, encrypted)
+            database.roomDao().updatePassword(roomJid, encrypted)
         }
     }
 
@@ -6721,7 +6773,7 @@ class XmppRepository(
             val targetName = existingCfg?.roomName?.takeIf { it.isNotBlank() }
                 ?: existingRoom?.name?.takeIf { it.isNotBlank() }
                 ?: cleanRoom.substringBefore("@")
-            val targetPass = existingCfg?.password ?: existingRoom?.password
+            val targetPass = LocalSecretCipher.decryptNullable(existingCfg?.password) ?: LocalSecretCipher.decryptNullable(existingRoom?.password)
             if (isOnlineAuth) {
                 scope.launch(Dispatchers.IO) {
                     val saveRes = session.smackMucManager.saveBookmark(
@@ -6816,10 +6868,11 @@ class XmppRepository(
             addPendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
         }
 
+        val encryptedCleanPass = LocalSecretCipher.encryptNullable(cleanPass)
         if (existingCfg != null) {
-            database.roomConfigDao().updatePasswordForAccount(existingCfg.accountJid, cleanRoom, cleanPass)
+            database.roomConfigDao().updatePasswordForAccount(existingCfg.accountJid, cleanRoom, encryptedCleanPass)
             if (targetAcct.isNotBlank() && !existingCfg.accountJid.equals(targetAcct, ignoreCase = true)) {
-                database.roomConfigDao().updatePasswordForAccount(targetAcct, cleanRoom, cleanPass)
+                database.roomConfigDao().updatePasswordForAccount(targetAcct, cleanRoom, encryptedCleanPass)
             }
         } else {
             database.roomConfigDao().insertOrUpdateConfig(
@@ -6827,7 +6880,7 @@ class XmppRepository(
                     roomJid = cleanRoom,
                     roomName = existingRoom?.name ?: cleanRoom.substringBefore("@"),
                     nickname = existingRoom?.myNickname?.ifBlank { session.accountModel.nickname } ?: session.accountModel.nickname,
-                    password = cleanPass,
+                    password = encryptedCleanPass,
                     isAutoJoin = effectiveAutoJoin,
                     isBookmarked = existingRoom?.isBookmarked ?: true,
                     colorHex = existingRoom?.colorHex ?: randomColorForRoom(cleanRoom),
@@ -6838,9 +6891,9 @@ class XmppRepository(
         }
 
         if (existingRoom != null) {
-            database.roomDao().updatePasswordForAccount(existingRoom.accountJid, cleanRoom, cleanPass)
+            database.roomDao().updatePasswordForAccount(existingRoom.accountJid, cleanRoom, encryptedCleanPass)
             if (targetAcct.isNotBlank() && !existingRoom.accountJid.equals(targetAcct, ignoreCase = true)) {
-                database.roomDao().updatePasswordForAccount(targetAcct, cleanRoom, cleanPass)
+                database.roomDao().updatePasswordForAccount(targetAcct, cleanRoom, encryptedCleanPass)
             }
         }
         Result.success(Unit)
@@ -6951,7 +7004,7 @@ class XmppRepository(
         // Sync bookmark update to XMPP server (XEP-0048) asynchronously without blocking local save.
         if (isGroup) {
             val bmAcct = updatedCfg.accountJid.ifBlank { acct }
-            val bmPass = updatedCfg.password ?: existingRoom?.password
+            val bmPass = LocalSecretCipher.decryptNullable(updatedCfg.password) ?: LocalSecretCipher.decryptNullable(existingRoom?.password)
             val isOnlineAuth = session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()
             if (isOnlineAuth) {
                 removePendingBookmarkOp("pending_bm_del", bmAcct, cleanRoom)
@@ -9340,7 +9393,7 @@ class XmppRepository(
                         roomJid = roomJid,
                         name = existingConfig?.roomName ?: existingRoom?.name ?: "# inchat",
                         nickname = existingConfig?.nickname?.takeIf { it.isNotBlank() } ?: resolvedNick,
-                        password = existingConfig?.password ?: existingRoom?.password,
+                        password = LocalSecretCipher.decryptNullable(existingConfig?.password) ?: LocalSecretCipher.decryptNullable(existingRoom?.password),
                         autoJoin = desiredAutoJoin
                     )
                 }
@@ -9350,7 +9403,7 @@ class XmppRepository(
                     val targetNick = existingConfig?.nickname?.takeIf { it.isNotBlank() }
                         ?: existingRoom?.myNickname?.takeIf { it.isNotBlank() }
                         ?: resolvedNick
-                    val targetPass = existingConfig?.password ?: existingRoom?.password.orEmpty()
+                    val targetPass = LocalSecretCipher.decryptNullable(existingConfig?.password) ?: LocalSecretCipher.decryptNullable(existingRoom?.password).orEmpty()
                     val joinRes = joinRoom(
                         roomJid = roomJid,
                         name = existingRoom?.name ?: "# inchat",
@@ -11618,10 +11671,13 @@ private fun XmppAccount.toEntity(
     port = port,
     useTls = useTls,
     statusMessage = statusMessage,
-    password = password,
+    password = LocalSecretCipher.encrypt(password),
     isActive = isActive,
     lastActiveTime = lastActiveTime
 )
+
+private fun RoomConfigEntity.withDecryptedPassword(): RoomConfigEntity =
+    copy(password = LocalSecretCipher.decryptNullable(password))
 
 private fun RoomEntity.toModel(): XmppRoom = XmppRoom(
     jid = jid,
@@ -11641,7 +11697,7 @@ private fun RoomEntity.toModel(): XmppRoom = XmppRoom(
     bubbleTheme = bubbleTheme,
     wallpaperStyle = wallpaperStyle,
     isGroupChat = isGroupChat,
-    password = password,
+    password = LocalSecretCipher.decryptNullable(password),
     accountJid = accountJid
 )
 

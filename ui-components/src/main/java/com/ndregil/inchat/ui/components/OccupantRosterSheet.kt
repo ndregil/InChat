@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -114,6 +116,7 @@ fun OccupantRosterSheet(
     onOpenAdminPanel: () -> Unit,
     onQuerySoftwareVersion: ((targetJid: String, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onQuerySoftwareVersionWithRefresh: ((targetJid: String, forceRefresh: Boolean, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
+    onViewProfile: ((RoomOccupant) -> Unit)? = null,
     onGrantOwnership: ((targetJid: String) -> Unit)? = null,
     onGrantAdmin: ((targetJid: String) -> Unit)? = null,
     onGrantModerator: ((targetNickname: String) -> Unit)? = null,
@@ -463,6 +466,12 @@ fun OccupantRosterSheet(
                 selectedCapsOccupant = occupant
                 selectedActionOccupant = null
             },
+            onViewProfile = onViewProfile?.let { callback ->
+                {
+                    callback(occupant)
+                    selectedActionOccupant = null
+                }
+            },
             onGrantOwnership = { jid ->
                 onGrantOwnership?.invoke(jid)
                 selectedActionOccupant = null
@@ -743,7 +752,9 @@ fun OccupantItemRow(
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             IconButton(
                 onClick = onOccupantClick,
-                modifier = Modifier.size(width = 26.dp, height = 34.dp)
+                modifier = Modifier
+                    .size(width = 26.dp, height = 34.dp)
+                    .testTag("occupant_menu_${occupant.nickname}")
             ) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,
@@ -765,6 +776,7 @@ fun OccupantActionDialog(
     onWhisper: () -> Unit,
     onMention: () -> Unit,
     onViewCaps: () -> Unit = {},
+    onViewProfile: (() -> Unit)? = null,
     onGrantOwnership: (String) -> Unit,
     onGrantAdmin: (String) -> Unit,
     onGrantModerator: (String) -> Unit,
@@ -874,11 +886,21 @@ fun OccupantActionDialog(
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = occupant.nickname.take(2).uppercase(Locale.getDefault()),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    val avatarRequest = rememberAvatarImageRequest(occupant.avatarKey)
+                    if (avatarRequest != null) {
+                        coil.compose.AsyncImage(
+                            model = avatarRequest,
+                            contentDescription = "Avatar ${occupant.nickname}",
+                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                        )
+                    } else {
+                        Text(
+                            text = occupant.nickname.take(2).uppercase(Locale.getDefault()),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
@@ -888,7 +910,11 @@ fun OccupantActionDialog(
             }
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
                 if (canModerate) {
                     // Real JID section
                     Surface(
@@ -1006,6 +1032,31 @@ fun OccupantActionDialog(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    if (onViewProfile != null) {
+                        OutlinedButton(
+                            onClick = onViewProfile,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_occupant_view_profile"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.memberProfileInfoMenu,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 

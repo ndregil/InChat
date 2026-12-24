@@ -7,7 +7,8 @@ data class GitHubReleaseAssetDto(
     @Json(name = "name") val name: String = "",
     @Json(name = "browser_download_url") val browserDownloadUrl: String = "",
     @Json(name = "content_type") val contentType: String? = null,
-    @Json(name = "size") val size: Long = 0L
+    @Json(name = "size") val size: Long = 0L,
+    @Json(name = "digest") val digest: String? = null
 )
 
 data class GitHubReleaseDto(

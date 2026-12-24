@@ -111,7 +111,8 @@ internal fun SecondaryDialogsHost(
     omemoSecurityTargetJid: String?,
     omemoSecurityTargetAccountJid: String?,
     isOmemoActiveFor: (String, String?) -> Boolean,
-    onDismissOmemoSecurityDialog: () -> Unit
+    onDismissOmemoSecurityDialog: () -> Unit,
+    onViewOccupantProfile: ((RoomOccupant) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -145,7 +146,7 @@ internal fun SecondaryDialogsHost(
                 )
             },
             onMentionClick = { occ ->
-                viewModel.currentInputText.value = "${viewModel.currentInputText.value} @${occ.nickname} ".trimStart()
+                viewModel.insertMention(occ.nickname)
                 viewModel.isRosterSheetOpen.value = false
             },
             onOpenAdminPanel = {
@@ -153,6 +154,7 @@ internal fun SecondaryDialogsHost(
             },
             onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },
             onQuerySoftwareVersionWithRefresh = { jid, forceRefresh, callback -> viewModel.querySoftwareVersion(jid, forceRefresh, callback) },
+            onViewProfile = onViewOccupantProfile,
             onGrantOwnership = { jid -> activeRoom?.let { room -> viewModel.grantOwnership(room.jid, jid) } },
             onGrantAdmin = { jid -> activeRoom?.let { room -> viewModel.grantAdmin(room.jid, jid) } },
             onGrantModerator = { nick -> activeRoom?.let { room -> viewModel.grantModerator(room.jid, nick) } },
@@ -265,6 +267,7 @@ internal fun SecondaryDialogsHost(
                 )
                 if (currentInput.isNotBlank()) {
                     viewModel.currentInputText.value = ""
+                    viewModel.resetInputCursor()
                 }
                 onClearPendingAttachment()
             }
