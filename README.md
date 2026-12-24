@@ -1,6 +1,6 @@
 # InChat
 is a full featured XMPP Client for Android.
-# Secreenshots
+# Screenshots
 ![Navigation Drawer](screenshots/navigation_drawer.jpg)
 
 ![Chat Rooms](screenshots/rooms.jpg)
