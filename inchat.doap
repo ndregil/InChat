@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
          xmlns="http://usefulinc.com/ns/doap#"
-         xmlns:xmpp="https://linkmauve.fr/ns/xmpp-doap#">
+         xmlns:xmpp="https://linkmauve.fr/ns/xmpp-doap#"
+         xmlns:schema="https://schema.org/">
   <Project>
     <name>InChat</name>
+    <schema:logo rdf:resource="https://raw.githubusercontent.com/ndregil/InChat/main/logo.svg"/>
     <shortdesc xml:lang="en">Modern XMPP client for Android</shortdesc>
     <description xml:lang="en">InChat is an XMPP client for Android with multiple accounts, group chat and private messages, room management, OMEMO encryption, audio and video calls, file upload, contact management and blocking.</description>
     <homepage rdf:resource="https://github.com/ndregil/InChat/releases"/>
