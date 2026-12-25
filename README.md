@@ -1,67 +1,163 @@
 # InChat
 
-A modern XMPP client for Android.
+Aplikasi chat XMPP untuk Android (Kotlin, Jetpack Compose, Room, Firebase).
 
-## Features
+README ini menjelaskan cara membangun (build) APK dari kode sumber.
 
-- **Video and audio calls**
-- **Chat rooms (MUC)**: join and manage group chats
-- **Search public rooms**
-- **Room moderation**: manage participants and room settings
-- **Encrypted messages**
-- **Whispered messages** in chat bubbles
-- **Chat translation**
-- **Location sharing**
-- **Client version check** for your contacts
-- Background message notifications
-- Modern UI built with Jetpack Compose
+## Struktur modul
 
-## Download
+| Modul | Fungsi |
+| --- | --- |
+| `app` | Aplikasi utama dan layar-layar utama |
+| `core` | Model dan kode bersama |
+| `feature-chat` | Fitur chat dan panggilan |
+| `feature-feed-settings` | Fitur Feed dan Pengaturan |
+| `i18n` | Teks multi bahasa |
+| `ui-components` | Komponen UI bersama |
+| `xmpp-data` | Koneksi XMPP, repository, dan ViewModel |
 
-Get the latest APK from the [Releases](https://github.com/ndregil/InChat/releases) page.
+## Kebutuhan
 
-You can also use [Obtainium](https://github.com/ImranR98/Obtainium) to get automatic update notifications. Just paste this repository's link.
+- JDK 21
+- Android SDK: platform dan build-tools versi terbaru (Gradle mengunduh yang kurang)
+- Koneksi internet untuk build pertama (unduh dependensi)
+- Ruang penyimpanan sekitar 5 GB dan RAM minimal 4 GB
 
-Requirements: Android 7.0 (API 24) or newer.
+## File yang tidak ada di repo
 
-## Permissions
+Tiga file ini khusus perangkat dan tidak disimpan di Git. Buat atau salin sendiri di folder proyek sebelum build.
 
-| Permission | Purpose |
-|------------|---------|
-| Internet | Connect to the XMPP server |
-| Notifications | Show incoming messages |
-| Camera | Video calls and sending photos |
-| Microphone | Audio and video calls |
-| Location | Share your location |
-| Foreground service | Keep the connection alive |
-| Ignore battery optimizations | Prevent the system from killing the connection |
+| File | Letak | Cara mendapatkan |
+| --- | --- | --- |
+| `local.properties` | Folder utama | Isi `sdk.dir=/path/ke/android-sdk` |
+| `google-services.json` | Folder `app/` | Unduh dari Firebase Console (Project settings, Your apps) |
+| `debug.keystore` | Folder utama | Lihat perintah `keytool` di bawah |
 
-## Building from source
-
-Requirements: JDK 17 and the Android SDK.
+Buat `debug.keystore`:
 
 ```
-git clone https://github.com/ndregil/InChat.git
-cd InChat
-cp .env.example .env
+keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+```
+
+Jangan commit ketiga file ini ke GitHub.
+
+## Build di komputer (Android Studio)
+
+1. Buka folder proyek di Android Studio dan tunggu sinkronisasi Gradle selesai.
+2. Letakkan `google-services.json` di `app/` dan `debug.keystore` di folder utama.
+3. Pilih Build, Build APK(s), atau jalankan lewat terminal:
+
+```
 ./gradlew assembleDebug
 ```
 
-For a signed release build, create your own keystore and set:
+## Build di Termux (Android)
+
+### 1. Pasang alat (sekali saja)
+
+Gunakan Termux dari F-Droid atau GitHub, bukan Play Store.
 
 ```
-export KEYSTORE_PATH=/path/to/keystore.jks
-export STORE_PASSWORD="..."
-export KEY_PASSWORD="..."
+pkg update && pkg upgrade -y
+pkg install openjdk-21 gradle aapt aapt2 apksigner git wget unzip zip -y
+```
+
+### 2. Pasang Android SDK
+
+Paket `android-sdk` tidak tersedia di repo Termux, jadi pakai command-line tools resmi Google:
+
+```
+mkdir -p $HOME/android-sdk/cmdline-tools
+cd $HOME/android-sdk/cmdline-tools
+wget https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+unzip commandlinetools-linux-*.zip
+mv cmdline-tools latest
+```
+
+Kalau `wget` gagal karena nomor versi berubah, ambil link terbaru di developer.android.com/studio.
+
+### 3. Atur variabel lingkungan
+
+```
+cat > ~/.bashrc << 'EOF'
+export JAVA_HOME=$(dirname $(dirname $(readlink -f $(command -v java))))
+export ANDROID_HOME=$HOME/android-sdk
+export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin
+EOF
+source ~/.bashrc
+```
+
+Pasang komponen SDK:
+
+```
+yes | sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+```
+
+### 4. Pengaturan Gradle khusus Termux
+
+`aapt2` bawaan SDK berarsitektur x86 dan tidak jalan di HP. Arahkan Gradle ke `aapt2` milik Termux lewat file global (bukan file di dalam proyek):
+
+```
+mkdir -p ~/.gradle
+printf '%s\n' 'android.aapt2FromMavenOverride=/data/data/com.termux/files/usr/bin/aapt2' 'org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8' > ~/.gradle/gradle.properties
+aapt2 version
+```
+
+### 5. Ambil proyek dan siapkan file
+
+```
+git clone https://github.com/ndregil/InChat.git ~/InChat
+cd ~/InChat
+echo "sdk.dir=$HOME/android-sdk" > local.properties
+chmod +x gradlew
+```
+
+Salin `google-services.json` ke `app/` dan `debug.keystore` ke folder utama (lihat bagian "File yang tidak ada di repo").
+
+### 6. Build
+
+```
+./gradlew assembleDebug
+```
+
+Build pertama bisa 10 sampai 30 menit. Jangan tutup Termux dan biarkan layar menyala selama build. Build berikutnya jauh lebih cepat.
+
+### 7. Ambil APK
+
+Hasilnya ada di `app/build/outputs/apk/debug/app-debug.apk`. Salin ke penyimpanan HP:
+
+```
+termux-setup-storage
+cp app/build/outputs/apk/debug/app-debug.apk ~/storage/downloads/
+```
+
+## Build release
+
+Release memakai keystore sendiri (bukan `debug.keystore`). Konfigurasi di `app/build.gradle.kts` membaca variabel berikut, dan alias kuncinya adalah `upload`:
+
+```
+export KEYSTORE_PATH=$HOME/inchat-release.jks
+export STORE_PASSWORD='password-keystore'
+export KEY_PASSWORD='password-kunci'
 ./gradlew assembleRelease
 ```
 
-The key alias used is `upload`.
+Hasilnya di `app/build/outputs/apk/release/app-release.apk`.
 
-## Tech stack
+Simpan keystore release di luar folder proyek dan buat cadangannya. Kalau hilang, APK baru tidak bisa memperbarui aplikasi yang sudah terpasang. Jangan menulis password di file yang masuk ke Git.
 
-Kotlin, Jetpack Compose, Room, Smack (XMPP), OkHttp, Retrofit, Moshi, Coil, CameraX, WorkManager.
+## Masalah umum
 
-## License
+| Gejala | Solusi |
+| --- | --- |
+| `Keystore file debug.keystore not found` | Salin atau buat `debug.keystore` di folder utama |
+| `Unresolved reference default_web_client_id` | Salin `google-services.json` ke `app/` |
+| `Syntax error: ")" unexpected` dari AAPT2 (Termux) | Isi `~/.gradle/gradle.properties` (langkah 4), lalu `./gradlew --stop` |
+| `CANNOT LINK EXECUTABLE aapt2` (Termux) | `pkg upgrade -y` lalu `pkg reinstall aapt2 -y` |
+| `Daemon disappeared` atau kehabisan memori | Sesuaikan `-Xmx` di `~/.gradle/gradle.properties`, tutup aplikasi lain |
+| `./gradlew` langsung selesai tanpa pesan | `rm gradlew gradlew.bat`, lalu `gradle wrapper` |
 
-Released under the GPL-3.0 license. See the [LICENSE](LICENSE) file.
+## Lisensi
+
+Lihat file `LICENSE`.
