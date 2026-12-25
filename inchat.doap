@@ -6,7 +6,7 @@
   <Project>
     <name>InChat</name>
     <schema:logo rdf:resource="https://raw.githubusercontent.com/ndregil/InChat/main/logo.svg"/>
-    <shortdesc xml:lang="en">Modern XMPP client for Android</shortdesc>
+    <shortdesc xml:lang="en">A modern, full featured XMPP client for Android</shortdesc>
     <description xml:lang="en">InChat is an XMPP client for Android with multiple accounts, group chat and private messages, room management, OMEMO encryption, audio and video calls, file upload, contact management and blocking.</description>
     <homepage rdf:resource="https://github.com/ndregil/InChat/releases"/>
     <download-page rdf:resource="https://github.com/ndregil/InChat/releases"/>
@@ -63,5 +63,6 @@
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0428.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0433.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0461.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0402.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
   </Project>
 </rdf:RDF>
