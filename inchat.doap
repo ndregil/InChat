@@ -33,6 +33,8 @@
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0167.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0176.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0320.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0215.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0353.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
     <!-- Block contact -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0191.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <!-- File upload -->
@@ -41,5 +43,12 @@
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0384.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <!-- Bookmarks -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0402.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+    <!-- Core XMPP, TLS, Instant Messaging -->
+    <implements rdf:resource="https://xmpp.org/rfcs/rfc6120.html"/>
+    <implements rdf:resource="https://xmpp.org/rfcs/rfc7590.html"/>
+    <implements rdf:resource="https://xmpp.org/rfcs/rfc6121.html"/>
+    <!-- Mobile -->
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0198.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0352.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
   </Project>
 </rdf:RDF>
