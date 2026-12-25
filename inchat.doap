@@ -6,7 +6,7 @@
   <Project>
     <name>InChat</name>
     <schema:logo rdf:resource="https://raw.githubusercontent.com/ndregil/InChat/main/logo.svg"/>
-    <shortdesc xml:lang="en">Modern XMPP client for Android</shortdesc>
+    <shortdesc xml:lang="en">A modern, full-featured XMPP client for Android</shortdesc>
     <description xml:lang="en">InChat is an XMPP client for Android with multiple accounts, group chat and private messages, room management, OMEMO encryption, audio and video calls, file upload, contact management and blocking.</description>
     <homepage rdf:resource="https://github.com/ndregil/InChat/releases"/>
     <download-page rdf:resource="https://github.com/ndregil/InChat/releases"/>
@@ -28,8 +28,10 @@
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0077.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <!-- Client version -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0092.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
-    <!-- Entity capabilities -->
+    <!-- Core, Entity capabilities -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0115.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0163.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0368.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <!-- Audio and video calls -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0166.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0167.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
@@ -37,6 +39,10 @@
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0320.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0215.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0353.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <!-- Instant messaging -->
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0245.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0249.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0280.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <!-- Block contact -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0191.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <!-- File upload -->
@@ -52,5 +58,7 @@
     <!-- Mobile -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0198.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0352.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0357.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+
   </Project>
 </rdf:RDF>
