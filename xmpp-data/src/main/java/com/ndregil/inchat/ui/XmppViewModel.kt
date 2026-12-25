@@ -1095,6 +1095,9 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     private val _isDirectoryLoading = MutableStateFlow(false)
     val isDirectoryLoading: StateFlow<Boolean> = _isDirectoryLoading.asStateFlow()
 
+    private val _directoryError = MutableStateFlow<String?>(null)
+    val directoryError: StateFlow<String?> = _directoryError.asStateFlow()
+
     val discoveredRooms: StateFlow<List<DiscoveredRoom>> = repository.discoveredRooms
     val isDiscovering: StateFlow<Boolean> = repository.isDiscovering
     val mucServiceDomains: StateFlow<List<String>> = repository.mucServiceDomains
@@ -1134,13 +1137,17 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     // Local Service Discovery (scoped per account JID)
     private val _discoveredServicesByAccount = MutableStateFlow<Map<String, List<com.ndregil.inchat.data.model.DiscoveredItem>>>(emptyMap())
     private val _servicesLoadingAccounts = MutableStateFlow<Set<String>>(emptySet())
+    private val _localServicesErrorsByAccount = MutableStateFlow<Map<String, String?>>(emptyMap())
+    private val _attemptedServicesAccounts = MutableStateFlow<Set<String>>(emptySet())
+    private val localServicesJobs = mutableMapOf<String, Job>()
+    private val discoServerJobs = mutableMapOf<String, Job>()
 
     val discoveredServices: StateFlow<List<com.ndregil.inchat.data.model.DiscoveredItem>> = combine(
         _discoveredServicesByAccount,
         discoverAccountJid
     ) { map, acct ->
         val clean = normalizeAccountKey(acct)
-        map[clean] ?: map[""] ?: emptyList()
+        map[clean] ?: emptyList()
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -1158,61 +1165,86 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = false
     )
 
+    val localServicesError: StateFlow<String?> = combine(
+        _localServicesErrorsByAccount,
+        discoverAccountJid
+    ) { errMap, acct ->
+        errMap[normalizeAccountKey(acct)]
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = null
+    )
+
+    val hasAttemptedLocalServices: StateFlow<Boolean> = combine(
+        _attemptedServicesAccounts,
+        discoverAccountJid
+    ) { attemptedSet, acct ->
+        attemptedSet.contains(normalizeAccountKey(acct))
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = false
+    )
+
     fun selectDiscoverAccount(accountJid: String) {
         val clean = normalizeAccountKey(accountJid)
         if (clean.isBlank()) return
         _discoverAccountJid.value = clean
-        val hasCached = _discoveredServicesByAccount.value[clean]?.isNotEmpty() == true
-        if (!hasCached && accountConnectionStatuses.value[clean] == ConnectionStatus.CONNECTED) {
+        val alreadyAttempted = _attemptedServicesAccounts.value.contains(clean)
+        if (!alreadyAttempted && accountConnectionStatuses.value[clean] == ConnectionStatus.CONNECTED) {
             discoverLocalServices(clean)
         }
     }
 
     fun discoverLocalServices(accountJid: String? = null) {
-        viewModelScope.launch {
-            val acct = normalizeAccountKey(accountJid ?: discoverAccountJid.value.ifBlank { currentAccount.value.jid })
+        val acct = normalizeAccountKey(accountJid ?: discoverAccountJid.value.ifBlank { currentAccount.value.jid })
+        localServicesJobs[acct]?.cancel()
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             _servicesLoadingAccounts.value = _servicesLoadingAccounts.value + acct
+            _localServicesErrorsByAccount.value = _localServicesErrorsByAccount.value + (acct to null)
             val accModel = savedAccounts.value.find { normalizeAccountKey(it.jid) == acct } ?: currentAccount.value
-            val domain = accModel.domain.ifBlank { "trashserver.net" }
-            val fallbackItems = listOf(
-                com.ndregil.inchat.data.model.DiscoveredItem(
-                    jid = "conference.$domain",
-                    name = "Multi-User Chat (MUC)",
-                    node = "rooms"
-                ),
-                com.ndregil.inchat.data.model.DiscoveredItem(
-                    jid = "upload.$domain",
-                    name = "HTTP File Upload (XEP-0363)",
-                    node = "upload"
-                ),
-                com.ndregil.inchat.data.model.DiscoveredItem(
-                    jid = "proxy.$domain",
-                    name = "SOCKS5 Bytestreams Proxy",
-                    node = "bytestreams"
-                ),
-                com.ndregil.inchat.data.model.DiscoveredItem(
-                    jid = "pubsub.$domain",
-                    name = "Publish-Subscribe (PubSub / PEP)",
-                    node = "pubsub"
-                ),
-                com.ndregil.inchat.data.model.DiscoveredItem(
-                    jid = "vjud.$domain",
-                    name = "User Directory (JUD / XEP-0055)",
-                    node = "directory"
-                )
-            )
+            val domain = accModel.domain.trim()
+            if (domain.isBlank()) {
+                _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (acct to emptyList())
+                _localServicesErrorsByAccount.value = _localServicesErrorsByAccount.value + (acct to "Domain server akun belum dikonfigurasi.")
+                _attemptedServicesAccounts.value = _attemptedServicesAccounts.value + acct
+                if (localServicesJobs[acct] === job) {
+                    _servicesLoadingAccounts.value = _servicesLoadingAccounts.value - acct
+                }
+                return@launch
+            }
             try {
                 val result = repository.discoverItems(domain, accountJid = acct.ifBlank { null })
-                val items = result.getOrElse { emptyList() }
-                _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (
-                    acct to if (items.isNotEmpty()) items else fallbackItems
+                result.fold(
+                    onSuccess = { items ->
+                        _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (acct to items)
+                        _localServicesErrorsByAccount.value = _localServicesErrorsByAccount.value + (acct to null)
+                    },
+                    onFailure = { err ->
+                        _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (acct to emptyList())
+                        _localServicesErrorsByAccount.value = _localServicesErrorsByAccount.value + (
+                            acct to (err.localizedMessage ?: "Gagal memindai layanan $domain.")
+                        )
+                    }
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (acct to fallbackItems)
+                _discoveredServicesByAccount.value = _discoveredServicesByAccount.value + (acct to emptyList())
+                _localServicesErrorsByAccount.value = _localServicesErrorsByAccount.value + (
+                    acct to (e.localizedMessage ?: "Gagal memindai layanan $domain.")
+                )
             } finally {
-                _servicesLoadingAccounts.value = _servicesLoadingAccounts.value - acct
+                _attemptedServicesAccounts.value = _attemptedServicesAccounts.value + acct
+                if (localServicesJobs[acct] === job) {
+                    _servicesLoadingAccounts.value = _servicesLoadingAccounts.value - acct
+                }
             }
         }
+        localServicesJobs[acct] = job
+        job.start()
     }
 
     // UI state flags
@@ -1923,6 +1955,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             val acctArg = resolvedAcct.ifBlank { null }
             repository.markRoomAsRead(canonicalJid, acctArg)
             try {
+                repository.sendDisplayedMarker(canonicalJid, acctArg)
+            } catch (e: Exception) {
+                Log.w("XmppViewModel", "Displayed marker failed on selectRoom for $canonicalJid: ${e.message}")
+            }
+            try {
                 repository.syncMamHistory(canonicalJid, accountJid = acctArg)
             } catch (e: Exception) {
                 Log.w("XmppViewModel", "MAM sync failed on selectRoom for $canonicalJid: ${e.message}")
@@ -1934,9 +1971,15 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         val cleanJid = roomJid.trim()
         if (cleanJid.isBlank()) return
         val acct = resolveSelectedAccount(cleanJid, accountJid)
+        val acctArg = acct.ifBlank { null }
         FcmPushManager.clearRoomNotificationHistory(getApplication(), cleanJid, acct)
         viewModelScope.launch(Dispatchers.IO) {
-            repository.markRoomAsRead(cleanJid, acct.ifBlank { null })
+            repository.markRoomAsRead(cleanJid, acctArg)
+            try {
+                repository.sendDisplayedMarker(cleanJid, acctArg)
+            } catch (e: Exception) {
+                Log.w("XmppViewModel", "Displayed marker failed on markRoomAsRead for $cleanJid: ${e.message}")
+            }
         }
     }
 
@@ -2482,6 +2525,16 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 accountJid = acctArg
             )
             repository.markRoomAsRead(cleanJid, acctArg)
+            try {
+                repository.sendDisplayedMarker(cleanJid, acctArg)
+            } catch (e: Exception) {
+                Log.w("XmppViewModel", "Displayed marker failed on startDirectChat for $cleanJid: ${e.message}")
+            }
+            try {
+                repository.syncMamHistory(cleanJid, accountJid = acctArg)
+            } catch (e: Exception) {
+                Log.w("XmppViewModel", "MAM sync failed on startDirectChat for $cleanJid: ${e.message}")
+            }
         }
     }
 
@@ -2802,6 +2855,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         lateinit var launchedJob: Job
         launchedJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             _isDirectoryLoading.value = true
+            _directoryError.value = null
             try {
                 val cachedPageUrl = if (safePage > 1 && !forceRefresh) {
                     directoryNextPageUrlCache[cleanQuery to safePage]
@@ -2833,11 +2887,13 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                         directoryNextPageUrlCache[cleanQuery to (paged.currentPage + 1)] = nextUrl
                     }
                 }
+                _directoryError.value = paged.errorMessage
                 _hasLoadedDirectoryOnce.value = true
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Superseded by a newer directory request
             } catch (e: Exception) {
                 Log.w("XmppViewModel", "loadDirectory failed: ${e.message}")
+                _directoryError.value = e.localizedMessage ?: "Gagal memuat direktori room."
             } finally {
                 if (directoryLoadJob === launchedJob) {
                     _isDirectoryLoading.value = false
@@ -2871,11 +2927,16 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
      * (e.g. jabber.ru, conference.jabber.ru).
      */
     fun discoServer(targetJid: String, node: String? = null, accountJid: String? = null) {
-        viewModelScope.launch {
+        val acctKey = normalizeAccountKey(accountJid ?: discoverAccountJid.value.ifBlank { currentAccount.value.jid })
+        discoServerJobs[acctKey]?.cancel()
+        val job = viewModelScope.launch {
             try {
                 repository.discoServer(targetJid, node, accountJid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {}
         }
+        discoServerJobs[acctKey] = job
     }
 
     // Backup & Restore state

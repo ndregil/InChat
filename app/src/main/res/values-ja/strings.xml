@@ -108,7 +108,7 @@
     <string name="inchat_account_xmpp_status">XMPP 接続状態: %1$s</string>
 
     <!-- Bookmarks -->
-    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_title">ブックマーク</string>
     <string name="bookmark_search_placeholder">ブックマークを検索…</string>
     <string name="bookmark_no_match_search">一致するブックマークがありません。</string>
     <string name="bookmark_menu_add">ブックマークを追加</string>

@@ -78,7 +78,7 @@
     <string name="feed_discover_results_header">Resultados (%1$d) • %2$s</string>
     <string name="feed_discover_add_contact">Añadir</string>
     <string name="feed_discover_is_contact">Contacto</string>
-    <string name="feed_discover_chat_btn">Chat</string>
+    <string name="feed_discover_chat_btn">Chatear</string>
     <string name="feed_xep0055_connect_required">Conecta primero tu cuenta XMPP para usar la búsqueda.</string>
     <string name="feed_xep0055_not_connected">Aún no estás conectado a un servidor XMPP.</string>
     <string name="feed_xep0055_search_failed">Error en la búsqueda jabber:iq:search.</string>
@@ -108,7 +108,7 @@
     <string name="inchat_account_xmpp_status">Estado de conexión XMPP: %1$s</string>
 
     <!-- Bookmarks -->
-    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_title">Marcador</string>
     <string name="bookmark_search_placeholder">Buscar marcadores…</string>
     <string name="bookmark_no_match_search">Ningún marcador coincide con la búsqueda.</string>
     <string name="bookmark_menu_add">Añadir marcador</string>

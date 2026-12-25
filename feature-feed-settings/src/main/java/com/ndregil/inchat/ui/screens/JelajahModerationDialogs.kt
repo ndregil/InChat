@@ -95,6 +95,7 @@ fun JelajahModerationPanelDialog(
     onUnbanUser: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedModTab by rememberSaveable { mutableIntStateOf(0) }
     var manualBanJid by remember { mutableStateOf("") }
     var manualBanReason by remember { mutableStateOf("") }
@@ -147,7 +148,7 @@ fun JelajahModerationPanelDialog(
                                     .minimumInteractiveComponentSize()
                                     .testTag("btn_close_moderation_panel")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Tutup")
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.close)
                             }
                             Icon(
                                 imageVector = Icons.Default.AdminPanelSettings,
@@ -158,13 +159,13 @@ fun JelajahModerationPanelDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Moderasi Jelajah",
+                                    text = strings.jelajahModerationTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 if (!adminEmail.isNullOrBlank()) {
                                     Text(
-                                        text = "Admin: $adminEmail",
+                                        text = String.format(strings.jelajahModAdminLabelFormat, adminEmail),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -181,7 +182,7 @@ fun JelajahModerationPanelDialog(
                                 modifier = Modifier.testTag("tab_mod_reports"),
                                 text = {
                                     Text(
-                                        text = "Laporan ($openCount terbuka)",
+                                        text = String.format(strings.jelajahModReportsTabFormat, openCount),
                                         fontWeight = if (selectedModTab == 0) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -194,7 +195,7 @@ fun JelajahModerationPanelDialog(
                                 modifier = Modifier.testTag("tab_mod_banned"),
                                 text = {
                                     Text(
-                                        text = "Diblokir (${bannedUsers.size})",
+                                        text = String.format(strings.jelajahModBannedTabFormat, bannedUsers.size),
                                         fontWeight = if (selectedModTab == 1) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -231,12 +232,12 @@ fun JelajahModerationPanelDialog(
                                     modifier = Modifier.size(48.dp)
                                 )
                                 Text(
-                                    text = "Belum ada laporan masuk",
+                                    text = strings.jelajahModNoReportsTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Laporan pengguna terhadap postingan atau komentar Jelajah akan tampil di sini.",
+                                    text = strings.jelajahModNoReportsDesc,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -282,8 +283,13 @@ fun JelajahModerationPanelDialog(
                                                 shape = RoundedCornerShape(6.dp),
                                                 color = statusColor.copy(alpha = 0.16f)
                                             ) {
+                                                val statusDisplay = when (report.status) {
+                                                    "OPEN" -> strings.jelajahModStatusOpen
+                                                    "RESOLVED" -> strings.jelajahModStatusResolved
+                                                    else -> strings.jelajahModStatusDismissed
+                                                }
                                                 Text(
-                                                    text = report.status,
+                                                    text = statusDisplay,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     color = statusColor,
@@ -295,7 +301,7 @@ fun JelajahModerationPanelDialog(
                                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                                             ) {
                                                 Text(
-                                                    text = if (report.commentId != null) "Komentar" else "Postingan",
+                                                    text = if (report.commentId != null) strings.jelajahModTypeComment else strings.jelajahModTypePost,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -312,17 +318,17 @@ fun JelajahModerationPanelDialog(
                                     }
 
                                     Text(
-                                        text = "Terlapor: ${report.postAuthorName} (${report.postAuthorJid})",
+                                        text = String.format(strings.jelajahModReportedUserFormat, report.postAuthorName, report.postAuthorJid),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Pelapor: ${report.reporterJid}",
+                                        text = String.format(strings.jelajahModReporterFormat, report.reporterJid),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "Alasan: ${report.reason}",
+                                        text = String.format(strings.jelajahReasonFormat, report.reason),
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = DndRed
@@ -363,7 +369,7 @@ fun JelajahModerationPanelDialog(
                                         ) {
                                             Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text(if (report.commentId != null) "Hapus Komentar" else "Hapus Postingan")
+                                            Text(if (report.commentId != null) strings.jelajahModDeleteCommentBtn else strings.jelajahModDeletePostBtn)
                                         }
 
                                         if (!isAlreadyBanned) {
@@ -373,7 +379,7 @@ fun JelajahModerationPanelDialog(
                                             ) {
                                                 Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Blokir Penulis")
+                                                Text(strings.jelajahModBanAuthorBtn)
                                             }
                                         } else {
                                             OutlinedButton(
@@ -382,7 +388,7 @@ fun JelajahModerationPanelDialog(
                                             ) {
                                                 Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Buka Blokir")
+                                                Text(strings.unbanBtn)
                                             }
                                         }
 
@@ -391,7 +397,7 @@ fun JelajahModerationPanelDialog(
                                                 onClick = { onUpdateReportStatus(report.id, "DISMISSED") },
                                                 modifier = Modifier.heightIn(min = 40.dp)
                                             ) {
-                                                Text("Abaikan")
+                                                Text(strings.jelajahModDismissBtn)
                                             }
                                         }
 
@@ -399,7 +405,7 @@ fun JelajahModerationPanelDialog(
                                             onClick = { onDeleteReport(report.id) },
                                             modifier = Modifier.heightIn(min = 40.dp)
                                         ) {
-                                            Text("Hapus Log", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(strings.jelajahModDeleteLogBtn, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -427,21 +433,21 @@ fun JelajahModerationPanelDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "Blokir JID Secara Langsung",
+                                    text = strings.jelajahModBanJidCardTitle,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
                                 OutlinedTextField(
                                     value = manualBanJid,
                                     onValueChange = { manualBanJid = it },
-                                    label = { Text("JID XMPP (mis. user@domain.com)") },
+                                    label = { Text(strings.jelajahModJidLabel) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 OutlinedTextField(
                                     value = manualBanReason,
                                     onValueChange = { if (it.length <= 500) manualBanReason = it },
-                                    label = { Text("Alasan pemblokiran") },
+                                    label = { Text(strings.jelajahModBanReasonLabel) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -460,7 +466,7 @@ fun JelajahModerationPanelDialog(
                                 ) {
                                     Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Blokir JID")
+                                    Text(strings.jelajahModBanJidBtn)
                                 }
                             }
                         }
@@ -475,7 +481,7 @@ fun JelajahModerationPanelDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Belum ada pengguna yang diblokir dari Jelajah.",
+                                    text = strings.jelajahModNoBannedUsers,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -514,13 +520,13 @@ fun JelajahModerationPanelDialog(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "Alasan: ${banned.reason.ifBlank { "-" }}",
+                                            text = String.format(strings.jelajahReasonFormat, banned.reason.ifBlank { "-" }),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         if (banned.bannedAtMs > 0L) {
                                             Text(
-                                                text = "Diblokir: ${sdf.format(Date(banned.bannedAtMs))}",
+                                                text = String.format(strings.jelajahModBannedAtFormat, sdf.format(Date(banned.bannedAtMs))),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -532,7 +538,7 @@ fun JelajahModerationPanelDialog(
                                             .heightIn(min = 44.dp)
                                             .testTag("btn_unban_${banned.jid}")
                                     ) {
-                                        Text("Buka Blokir")
+                                        Text(strings.unbanBtn)
                                     }
                                 }
                             }
@@ -552,25 +558,26 @@ fun JelajahBanUserDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var reason by remember(targetJid, initialReason) {
-        mutableStateOf(initialReason.ifBlank { "Melanggar aturan komunitas Jelajah" })
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    var reason by remember(targetJid, initialReason, strings.jelajahDefaultBanReason) {
+        mutableStateOf(initialReason.ifBlank { strings.jelajahDefaultBanReason })
     }
     val presets = listOf(
-        "Spam / Promosi",
-        "Ujaran Kebencian",
-        "Konten Tidak Pantas",
-        "Pelecehan"
+        strings.jelajahModPresetSpamPromo,
+        strings.jelajahModPresetHateSpeech,
+        strings.jelajahModPresetInappropriate,
+        strings.jelajahModPresetHarassment
     )
 
     ClayAlertDialog(
         onDismissRequest = onDismiss,
         accentGlow = DndRed,
         icon = { Icon(Icons.Default.Block, contentDescription = null, tint = DndRed) },
-        title = { Text("Blokir Pengguna di Jelajah", fontWeight = FontWeight.Bold) },
+        title = { Text(strings.jelajahModBanDialogTitle, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Pengguna ($targetJid) tidak akan bisa membuat postingan, berkomentar, atau mengirim laporan di Jelajah.",
+                    text = String.format(strings.jelajahModBanDialogDescFormat, targetJid),
                     style = MaterialTheme.typography.bodySmall
                 )
                 FlowRow(
@@ -588,7 +595,7 @@ fun JelajahBanUserDialog(
                 OutlinedTextField(
                     value = reason,
                     onValueChange = { if (it.length <= 500) reason = it },
-                    label = { Text("Alasan pemblokiran") },
+                    label = { Text(strings.jelajahModBanReasonLabel) },
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -600,12 +607,12 @@ fun JelajahBanUserDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = DndRed),
                 modifier = Modifier.testTag("btn_confirm_ban_user")
             ) {
-                Text("Blokir")
+                Text(strings.banAction)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text(strings.cancel)
             }
         }
     )
@@ -619,12 +626,13 @@ fun JelajahReportDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var reason by remember { mutableStateOf("") }
     val presets = listOf(
-        "Spam atau Iklan",
-        "Ujaran Kebencian",
-        "Konten Tidak Pantas",
-        "Penipuan / Phishing"
+        strings.jelajahModPresetSpamAds,
+        strings.jelajahModPresetHateSpeech,
+        strings.jelajahModPresetInappropriate,
+        strings.jelajahModPresetPhishing
     )
 
     ClayAlertDialog(
@@ -633,14 +641,14 @@ fun JelajahReportDialog(
         icon = { Icon(Icons.Default.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
         title = {
             Text(
-                text = if (isComment) "Laporkan Komentar" else "Laporkan Postingan",
+                text = if (isComment) strings.jelajahReportCommentTitle else strings.jelajahReportPostTitle,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Laporkan konten dari $targetAuthorName ke moderator Jelajah.",
+                    text = String.format(strings.jelajahModReportDialogDescFormat, targetAuthorName),
                     style = MaterialTheme.typography.bodySmall
                 )
                 FlowRow(
@@ -658,7 +666,7 @@ fun JelajahReportDialog(
                 OutlinedTextField(
                     value = reason,
                     onValueChange = { if (it.length <= 500) reason = it },
-                    label = { Text("Alasan laporan (min. 3 karakter)") },
+                    label = { Text(strings.jelajahModReportReasonMinLabel) },
                     maxLines = 3,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -672,12 +680,12 @@ fun JelajahReportDialog(
                 enabled = reason.trim().length >= 3,
                 modifier = Modifier.testTag("btn_confirm_report_content")
             ) {
-                Text("Kirim Laporan")
+                Text(strings.jelajahModSendReportBtn)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text(strings.cancel)
             }
         }
     )
@@ -690,6 +698,7 @@ fun JelajahAdminDeleteConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     ClayAlertDialog(
         onDismissRequest = onDismiss,
         accentGlow = DndRed,
@@ -702,12 +711,12 @@ fun JelajahAdminDeleteConfirmDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = DndRed),
                 modifier = Modifier.testTag("btn_confirm_admin_delete")
             ) {
-                Text("Hapus")
+                Text(strings.delete)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text(strings.cancel)
             }
         }
     )

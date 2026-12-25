@@ -139,7 +139,7 @@ fun StoryViewerDialog(
                 } else if (currentStory.mediaType == StoryMediaType.IMAGE && currentMediaUrl != null) {
                     AsyncImage(
                         model = currentMediaUrl,
-                        contentDescription = "Foto Status",
+                        contentDescription = strings.storyPhotoDesc,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
                     )
@@ -459,7 +459,7 @@ fun StoryViewerDialog(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = "Belum ada yang melihat status ini.",
+                                            text = strings.storyNoViewersYet,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

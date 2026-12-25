@@ -218,7 +218,7 @@ fun DrawerBrandHeader(modifier: Modifier = Modifier) {
             }
 
             Text(
-                text = "is a full featured XMPP Client for android",
+                text = strings.drawerAppTagline,
                 fontSize = 10.5.sp,
                 lineHeight = 13.sp,
                 fontWeight = FontWeight.Medium,

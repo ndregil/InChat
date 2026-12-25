@@ -439,7 +439,7 @@ fun ParticipantsTab(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
-                        contentDescription = "Muat ulang peserta disco",
+                        contentDescription = strings.discoParticipantsRefreshDesc,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -492,7 +492,7 @@ fun ParticipantsTab(
                         CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Mengambil daftar peserta dari disco#info...",
+                            text = strings.discoParticipantsLoading,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -517,11 +517,11 @@ fun ParticipantsTab(
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = if (!discoParticipantsError.isNullOrBlank()) {
-                                "Daftar peserta disco#items tidak tersedia. Masuk ke room untuk melihat partisipan online."
+                                strings.discoItemsUnavailableDesc
                             } else if ((discoParticipantsCount ?: 0) > 0) {
-                                "Room memiliki $discoParticipantsCount peserta (disco#info), namun server tidak mengembalikan daftar nama lewat disco#items."
+                                String.format(strings.discoItemsCountHiddenFormat, discoParticipantsCount ?: 0)
                             } else {
-                                "Tidak ada partisipan aktif yang dikembalikan server (masuk ke room untuk melihat partisipan online)."
+                                strings.discoNoActiveParticipantsDesc
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -537,7 +537,7 @@ fun ParticipantsTab(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Muat Ulang")
+                            Text(strings.refreshAction)
                         }
                     }
                 }
@@ -587,7 +587,7 @@ fun ParticipantsTab(
                     if (extraDiscoParticipants.isNotEmpty()) {
                         item(key = "disco_extra_header") {
                             Text(
-                                text = "Terdeteksi dari disco#items (${extraDiscoParticipants.size})",
+                                text = String.format(strings.discoExtraParticipantsFormat, extraDiscoParticipants.size),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1123,7 +1123,7 @@ fun AffiliationsManagementTab(
             }
             Tab(selected = affiliationSubTab == 3, onClick = { affiliationSubTab = 3 }) {
                 Text(
-                    text = "Outcast (${outcastsList.size})",
+                    text = "${strings.roleOutcast} (${outcastsList.size})",
                     modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
                     fontSize = 12.sp,
                     maxLines = 1,

@@ -18,7 +18,7 @@ android {
   }
   kotlinOptions {
     jvmTarget = "11"
-    freeCompilerArgs += listOf("-Xbackend-threads=4")
+    freeCompilerArgs += listOf("-Xbackend-threads=2")
   }
 }
 

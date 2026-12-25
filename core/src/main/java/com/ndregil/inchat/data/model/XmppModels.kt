@@ -196,7 +196,13 @@ data class ClientCaps(
     val fallbackErrorMessage: String? = null
 ) {
     fun isIdentified(): Boolean = iconResId != null && iconResId != 0
-    fun hasClientInfo(): Boolean = isIdentified() || clientName.isNotBlank() || platform != ClientPlatform.UNKNOWN
+    fun hasClientInfo(): Boolean {
+        val cleanName = clientName.trim()
+        val hasRealName = cleanName.isNotBlank() &&
+            !cleanName.equals("Unknown", ignoreCase = true) &&
+            !cleanName.equals("Tidak diketahui", ignoreCase = true)
+        return isIdentified() || hasRealName || platform != ClientPlatform.UNKNOWN
+    }
 
     val summaryText: String
         get() = "$clientName $version ($os)"
@@ -447,6 +453,7 @@ data class DiscoveredRoom(
 
 data class ServerDiscoResult(
     val targetJid: String = "",
+    val node: String? = null,
     val services: List<DiscoveredItem> = emptyList(),
     val rooms: List<DiscoveredRoom> = emptyList(),
     val serverIdentity: String = "",

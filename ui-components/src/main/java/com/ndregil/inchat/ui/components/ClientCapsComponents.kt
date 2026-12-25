@@ -98,6 +98,13 @@ private fun isValidDrawableResource(context: android.content.Context, resId: Int
     }
 }
 
+private fun isValidClientDisplayName(raw: String?): Boolean {
+    val clean = raw?.trim().orEmpty()
+    return clean.isNotBlank() &&
+        !clean.equals("Unknown", ignoreCase = true) &&
+        !clean.equals("Tidak diketahui", ignoreCase = true)
+}
+
 @Composable
 fun ClientCapsIcon(
     platform: ClientPlatform = ClientPlatform.UNKNOWN,
@@ -116,26 +123,27 @@ fun ClientCapsIcon(
         val capsName = clientCaps?.clientName
         when {
             isValidDrawableResource(context, iconRes) -> iconRes
-            !capsName.isNullOrBlank() -> {
-                val fallback = bridge?.resolveExactIconRes(capsName)
+            isValidClientDisplayName(capsName) -> {
+                val fallback = bridge?.resolveExactIconRes(capsName!!.trim())
                 if (isValidDrawableResource(context, fallback)) fallback else null
             }
             else -> null
         }
     }
 
+    val hasValidName = isValidClientDisplayName(clientCaps?.clientName)
     if (resolvedDrawableRes != null) {
         Image(
             painter = painterResource(id = resolvedDrawableRes),
-            contentDescription = contentDescription ?: clientCaps?.clientName?.takeIf { it.isNotBlank() } ?: "Client Caps Icon",
+            contentDescription = contentDescription ?: clientCaps?.clientName?.takeIf { hasValidName } ?: "Client Caps Icon",
             modifier = modifier
         )
-    } else if (effectivePlatform != ClientPlatform.UNKNOWN || (clientCaps != null && clientCaps.clientName.isNotBlank()) || showFallbackForUnknown) {
+    } else if (effectivePlatform != ClientPlatform.UNKNOWN || (hasValidName && showFallbackForUnknown) || showFallbackForUnknown) {
         val icon = getClientPlatformIcon(effectivePlatform)
         val color = tint ?: getClientPlatformColor(effectivePlatform)
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription ?: clientCaps?.clientName?.takeIf { it.isNotBlank() } ?: "Client Caps Icon",
+            contentDescription = contentDescription ?: clientCaps?.clientName?.takeIf { hasValidName } ?: "Client Caps Icon",
             tint = color,
             modifier = modifier
         )
@@ -156,17 +164,22 @@ fun ClientCapsBadge(
     showLabel: Boolean = true,
     showFallbackForUnknown: Boolean = false
 ) {
-    // If no identification info and fallback is not requested, don't show the badge at all
-    if (!showFallbackForUnknown && clientCaps.clientName.isBlank() && clientCaps.platform == ClientPlatform.UNKNOWN && clientCaps.iconResId == null) {
-        return
-    }
-
+    val context = LocalContext.current
+    val bridge = com.ndregil.inchat.core.ClientRegistryBridge.get()
     val displayClientName = remember(clientCaps.clientName) {
-        clientCaps.clientName.trim().takeIf { name ->
-            name.isNotBlank() &&
-                !name.equals("Unknown", ignoreCase = true) &&
-                !name.equals("Tidak diketahui", ignoreCase = true)
-        }
+        clientCaps.clientName.trim().takeIf { isValidClientDisplayName(it) }
+    }
+    val hasValidIcon = remember(clientCaps.iconResId, displayClientName, bridge != null) {
+        isValidDrawableResource(context, clientCaps.iconResId) ||
+            (displayClientName != null && isValidDrawableResource(context, bridge?.resolveExactIconRes(displayClientName)))
+    }
+    val hasKnownPlatform = clientCaps.platform != ClientPlatform.UNKNOWN
+    val willShowIcon = hasValidIcon || hasKnownPlatform || showFallbackForUnknown
+    val willShowLabel = showLabel && displayClientName != null
+
+    // If neither a valid icon nor a valid label will render, hide the badge completely
+    if (!willShowIcon && !willShowLabel) {
+        return
     }
 
     val platformColor = getClientPlatformColor(clientCaps.platform)
@@ -188,15 +201,17 @@ fun ClientCapsBadge(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            ClientCapsIcon(
-                platform = clientCaps.platform,
-                clientCaps = clientCaps,
-                modifier = Modifier.size(15.dp),
-                tint = platformColor,
-                showFallbackForUnknown = showFallbackForUnknown
-            )
+            if (willShowIcon) {
+                ClientCapsIcon(
+                    platform = clientCaps.platform,
+                    clientCaps = clientCaps,
+                    modifier = Modifier.size(15.dp),
+                    tint = platformColor,
+                    showFallbackForUnknown = showFallbackForUnknown
+                )
+            }
 
-            if (showLabel && displayClientName != null) {
+            if (willShowLabel && displayClientName != null) {
                 Text(
                     text = displayClientName,
                     fontSize = 11.sp,
@@ -331,7 +346,7 @@ fun ClientCapsDialog(
                             if (isLiveVerified) {
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Verified XEP-0092",
+                                    contentDescription = strings.verifiedXep0092Desc,
                                     tint = Color(0xFF16A34A),
                                     modifier = Modifier.size(16.dp)
                                 )

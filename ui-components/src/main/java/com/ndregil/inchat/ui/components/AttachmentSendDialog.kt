@@ -190,6 +190,7 @@ fun AttachmentSendDialog(
     onDismiss: () -> Unit,
     onConfirm: (description: String) -> Unit
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var description by remember(attachment.uri) { mutableStateOf(initialDescription) }
     var isDescriptionFocused by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
@@ -309,9 +310,9 @@ fun AttachmentSendDialog(
                             )
                             Text(
                                 text = when {
-                                    isImage -> "Kirim Gambar"
+                                    isImage -> strings.attachmentSendImageTitle
                                     isVideo -> appStringResource("send_video_title")
-                                    else -> "Kirim Berkas"
+                                    else -> strings.attachmentSendFileTitle
                                 },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
@@ -405,7 +406,7 @@ fun AttachmentSendDialog(
                                     val sizeLabel = if (attachment.fileSize > 0L) {
                                         formatAttachmentSize(attachment.fileSize)
                                     } else {
-                                        "Ukuran dihitung saat unggah"
+                                        strings.attachmentSizeOnUpload
                                     }
                                     Text(
                                         text = "$sizeLabel • ${attachment.mimeType}",
@@ -421,8 +422,8 @@ fun AttachmentSendDialog(
                         OutlinedTextField(
                             value = description,
                             onValueChange = { description = it },
-                            label = { Text("Deskripsi pesan (opsional)") },
-                            placeholder = { Text("Tulis deskripsi atau keterangan berkas...") },
+                            label = { Text(strings.attachmentDescOptionalLabel) },
+                            placeholder = { Text(strings.attachmentDescPlaceholder) },
                             minLines = 2,
                             maxLines = 4,
                             shape = RoundedCornerShape(14.dp),
@@ -451,7 +452,7 @@ fun AttachmentSendDialog(
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("btn_cancel_attachment")
                         ) {
-                            Text("Batal")
+                            Text(strings.cancel)
                         }
                         Button(
                             onClick = { onConfirm(description.trim()) },
@@ -465,7 +466,7 @@ fun AttachmentSendDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Kirim")
+                            Text(strings.send)
                         }
                     }
                 }

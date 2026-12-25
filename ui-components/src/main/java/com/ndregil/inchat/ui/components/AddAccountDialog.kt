@@ -50,7 +50,7 @@ fun AddAccountDialog(
                 OutlinedTextField(
                     value = jidInput,
                     onValueChange = { jidInput = it; errorMessage = null },
-                    label = { Text("Jabber ID (JID) e.g. user@server.com") },
+                    label = { Text(strings.addAccountJidHintLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
@@ -59,7 +59,7 @@ fun AddAccountDialog(
                 OutlinedTextField(
                     value = passwordInput,
                     onValueChange = { passwordInput = it; errorMessage = null },
-                    label = { Text("Password") },
+                    label = { Text(strings.password) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -75,14 +75,14 @@ fun AddAccountDialog(
                 )
 
                 TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                    Text(if (showAdvanced) "Hide Advanced Settings" else "Show Advanced Settings (Custom Host/Port)")
+                    Text(if (showAdvanced) strings.hideAdvancedSettingsBtn else strings.showAdvancedSettingsBtn)
                 }
 
                 if (showAdvanced) {
                     OutlinedTextField(
                         value = hostInput,
                         onValueChange = { hostInput = it },
-                        label = { Text("Custom Host (Optional)") },
+                        label = { Text(strings.customHostOptionalLabel) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -94,7 +94,7 @@ fun AddAccountDialog(
                         OutlinedTextField(
                             value = portInput,
                             onValueChange = { portInput = it },
-                            label = { Text("Port") },
+                            label = { Text(strings.portLabel) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
@@ -104,7 +104,7 @@ fun AddAccountDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             Checkbox(checked = useTls, onCheckedChange = { useTls = it })
-                            Text("Use TLS", style = MaterialTheme.typography.bodyMedium)
+                            Text(strings.useTlsCheckboxLabel, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -123,11 +123,11 @@ fun AddAccountDialog(
                 onClick = {
                     val cleanJid = jidInput.trim()
                     if (!cleanJid.contains("@") || cleanJid.length < 3) {
-                        errorMessage = "Please enter a valid Jabber ID (e.g. user@chat.org)"
+                        errorMessage = strings.invalidJidExampleError
                         return@Button
                     }
                     if (passwordInput.isEmpty()) {
-                        errorMessage = "Password cannot be empty"
+                        errorMessage = strings.passwordEmptyError
                         return@Button
                     }
                     val portNum = portInput.toIntOrNull() ?: 5222
@@ -135,12 +135,12 @@ fun AddAccountDialog(
                     onDismiss()
                 }
             ) {
-                Text("Add & Connect")
+                Text(strings.addAndConnectBtn)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(strings.cancel)
             }
         }
     )

@@ -87,6 +87,8 @@ internal fun SecondaryDialogsHost(
     discoverAccountJid: String,
     joinCreatePreferredAccountJid: String,
     onClearJoinCreatePreferredAccountJid: () -> Unit,
+    joinCreatePreferredMucDomain: String = "",
+    onClearJoinCreatePreferredMucDomain: () -> Unit = {},
     showAddAccountDialog: Boolean,
     onDismissAddAccountDialog: () -> Unit,
     pendingAttachment: PendingAttachment?,
@@ -190,9 +192,12 @@ internal fun SecondaryDialogsHost(
             defaultNickname = currentAccount.nickname,
             isLoading = isJoinLoading,
             status = joinStatus,
-            defaultMucDomain = currentAccount.domain.trim().takeIf { it.isNotBlank() }?.let { "conference.$it" } ?: "",
+            defaultMucDomain = joinCreatePreferredMucDomain.ifBlank {
+                currentAccount.domain.trim().takeIf { it.isNotBlank() }?.let { "conference.$it" } ?: ""
+            },
             onDismiss = {
                 onClearJoinCreatePreferredAccountJid()
+                onClearJoinCreatePreferredMucDomain()
                 viewModel.isJoinCreateDialogOpen.value = false
                 viewModel.clearJoinStatus()
             },

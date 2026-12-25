@@ -420,7 +420,7 @@ fun StoriesTabContent(
                                     if (bmp != null) {
                                         Image(
                                             bitmap = bmp.asImageBitmap(),
-                                            contentDescription = "Avatar Saya",
+                                            contentDescription = strings.myAvatarDesc,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .clip(CircleShape),
@@ -1272,7 +1272,7 @@ fun CreateMediaStoryContent(
                 } else {
                     AsyncImage(
                         model = imageUri,
-                        contentDescription = "Preview Status",
+                        contentDescription = strings.statusPreviewDesc,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
                     )

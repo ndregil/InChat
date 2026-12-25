@@ -166,7 +166,8 @@ class JabberNetworkSearchManager {
         val rooms: List<DiscoveredRoom>,
         val currentPage: Int = 1,
         val hasNextPage: Boolean = false,
-        val nextPageUrl: String? = null
+        val nextPageUrl: String? = null,
+        val errorMessage: String? = null
     )
 
     private data class CachedQueryEntry(
@@ -204,7 +205,7 @@ class JabberNetworkSearchManager {
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cacheLock = Any()
     private val apiFetchMutex = Mutex()
-    private var inFlightDirectoryFetch: Deferred<DirectoryIndex>? = null
+    private var inFlightDirectoryFetch: Deferred<Pair<DirectoryIndex, Boolean>>? = null
     private var cachedApiRooms: List<DiscoveredRoom> = emptyList()
     private var cachedApiLanguages: Map<String, String> = emptyMap()
     private var cachedApiTags: Map<String, List<String>> = emptyMap()
@@ -234,7 +235,7 @@ class JabberNetworkSearchManager {
         }
 
         // Empty query (full channel directory): prefer bulk JSON API for deterministic multi-page slicing
-        val apiDirectory = getOrFetchApiDirectory(forceRefresh = forceRefresh)
+        val (apiDirectory, apiFetchFailed) = getOrFetchApiDirectoryWithStatus(forceRefresh = forceRefresh)
         if (apiDirectory.rooms.isNotEmpty()) {
             val paged = paginateRooms(
                 allRooms = apiDirectory.rooms,
@@ -247,7 +248,8 @@ class JabberNetworkSearchManager {
                 TAG,
                 "API directory page=$safePage -> ${paged.rooms.size} rooms (hasNext=${paged.hasNextPage})"
             )
-            return@withContext Result.success(paged)
+            val errMsg = if (forceRefresh && apiFetchFailed) "Gagal memperbarui direktori dari server; menampilkan data cache." else null
+            return@withContext Result.success(paged.copy(errorMessage = errMsg))
         }
 
         // Fallback for empty query: HTML /channels/{page}
@@ -327,23 +329,26 @@ class JabberNetworkSearchManager {
             }
         }
 
-        // 3. Ensure full JSON directory fetch is running in background (survives keystroke cancellations).
-        // If it is already in flight and we are not force-refreshing, await it directly for instant accurate results.
+        // 3. If full JSON directory fetch is already in flight, wait briefly (not full 25s) so fast direct search isn't stalled.
         var directoryAlreadyAwaited = false
         val existingInFlight = synchronized(cacheLock) { inFlightDirectoryFetch?.takeIf { it.isActive } }
         if (!forceRefresh && existingInFlight != null) {
-            directoryAlreadyAwaited = true
-            val fetchedIndex = existingInFlight.await()
-            if (fetchedIndex.rooms.isNotEmpty()) {
-                val paged = paginateRooms(
-                    allRooms = fetchedIndex.rooms,
-                    roomLanguages = fetchedIndex.languages,
-                    roomTags = fetchedIndex.tags,
-                    query = trimmedQuery,
-                    page = safePage
-                )
-                Log.i(TAG, "Awaited directory search page=$safePage query='$trimmedQuery' -> ${paged.rooms.size} rooms")
-                return Result.success(paged)
+            val fetchedIndex = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                existingInFlight.await().first
+            }
+            if (fetchedIndex != null) {
+                directoryAlreadyAwaited = true
+                if (fetchedIndex.rooms.isNotEmpty()) {
+                    val paged = paginateRooms(
+                        allRooms = fetchedIndex.rooms,
+                        roomLanguages = fetchedIndex.languages,
+                        roomTags = fetchedIndex.tags,
+                        query = trimmedQuery,
+                        page = safePage
+                    )
+                    Log.i(TAG, "Awaited directory search page=$safePage query='$trimmedQuery' -> ${paged.rooms.size} rooms")
+                    return Result.success(paged)
+                }
             }
         }
 
@@ -379,7 +384,7 @@ class JabberNetworkSearchManager {
 
         // 5. Fallback to full JSON directory (single-flight, survives keystroke cancellation)
         if (!directoryAlreadyAwaited) {
-            val fetchedIndex = getOrFetchApiDirectory(forceRefresh = forceRefresh)
+            val (fetchedIndex, dirFailed) = getOrFetchApiDirectoryWithStatus(forceRefresh = forceRefresh)
             if (fetchedIndex.rooms.isNotEmpty()) {
                 val paged = paginateRooms(
                     allRooms = fetchedIndex.rooms,
@@ -389,7 +394,8 @@ class JabberNetworkSearchManager {
                     page = safePage
                 )
                 Log.i(TAG, "Directory search query='$trimmedQuery' page=$safePage -> ${paged.rooms.size} rooms")
-                return Result.success(paged)
+                val errMsg = if (forceRefresh && dirFailed) "Gagal memperbarui hasil pencarian; menampilkan data cache." else null
+                return Result.success(paged.copy(errorMessage = errMsg))
             }
         }
 
@@ -473,8 +479,8 @@ class JabberNetworkSearchManager {
                     .build()
                 val result = executeCancellable(searchClient, request)
                 if (result.statusCode == 404 || result.statusCode == 405) {
-                    // Endpoint does not exist on this host; skip remaining POST/GET probes quickly
-                    return false to DirectoryIndex(emptyList(), emptyMap(), emptyMap())
+                    // POST method unsupported; skip remaining POST payloads and still try GET fallback below
+                    break
                 }
                 if (result.isSuccess) {
                     anyHttpSuccess = true
@@ -517,11 +523,11 @@ class JabberNetworkSearchManager {
         return anyHttpSuccess to DirectoryIndex(emptyList(), emptyMap(), emptyMap())
     }
 
-    private suspend fun getOrFetchApiDirectory(forceRefresh: Boolean): DirectoryIndex {
+    private suspend fun getOrFetchApiDirectoryWithStatus(forceRefresh: Boolean): Pair<DirectoryIndex, Boolean> {
         val now = System.currentTimeMillis()
         val deferred = synchronized(cacheLock) {
             if (!forceRefresh && cachedApiRooms.isNotEmpty() && (now - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
-                return DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                return DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags) to false
             }
             val current = inFlightDirectoryFetch
             if (current != null && current.isActive && !forceRefresh) {
@@ -532,7 +538,7 @@ class JabberNetworkSearchManager {
                         val recheckNow = System.currentTimeMillis()
                         synchronized(cacheLock) {
                             if (!forceRefresh && cachedApiRooms.isNotEmpty() && (recheckNow - cachedApiFetchedAtMs) < API_CACHE_TTL_MS) {
-                                return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                                return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags) to false
                             }
                         }
 
@@ -559,7 +565,7 @@ class JabberNetworkSearchManager {
                                         cachedApiFetchedAtMs = System.currentTimeMillis()
                                     }
                                     Log.i(TAG, "Cached ${parsed.rooms.size} rooms from $endpoint")
-                                    return@withLock parsed
+                                    return@withLock parsed to false
                                 }
                             } catch (e: Exception) {
                                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -569,10 +575,10 @@ class JabberNetworkSearchManager {
 
                         synchronized(cacheLock) {
                             if (cachedApiRooms.isNotEmpty()) {
-                                return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags)
+                                return@withLock DirectoryIndex(cachedApiRooms, cachedApiLanguages, cachedApiTags) to true
                             }
                         }
-                        DirectoryIndex(emptyList(), emptyMap(), emptyMap())
+                        DirectoryIndex(emptyList(), emptyMap(), emptyMap()) to true
                     }
                 }
                 inFlightDirectoryFetch = job
@@ -1265,8 +1271,12 @@ class JabberNetworkSearchManager {
                     description = description,
                     occupantsCount = occupantsCount,
                     subject = description.take(60),
-                    isPasswordProtected = cardHtml.contains("icon-lock") || cardHtml.contains("password"),
-                    isMembersOnly = cardHtml.contains("members_only") || cardHtml.contains("members-only"),
+                    isPasswordProtected = cardHtml.contains("icon-lock", ignoreCase = true) ||
+                        cardHtml.contains("fa-lock", ignoreCase = true) ||
+                        cardHtml.contains("password-protected", ignoreCase = true) ||
+                        cardHtml.contains("password_protected", ignoreCase = true),
+                    isMembersOnly = cardHtml.contains("members_only", ignoreCase = true) ||
+                        cardHtml.contains("members-only", ignoreCase = true),
                     isPersistent = true,
                     avatarUrl = avatarUrl
                 )
@@ -1302,16 +1312,34 @@ class JabberNetworkSearchManager {
     }
 
     private fun cleanHtml(html: String): String {
-        return html
+        val stripped = html
             .replace(Regex("<[^>]+>"), "") // strip HTML tags
-            .replace("&#x2f;", "/")
-            .replace("&amp;", "&")
+            .replace("&apos;", "'")
+            .replace("&rsquo;", "’")
+            .replace("&lsquo;", "‘")
+            .replace("&rdquo;", "”")
+            .replace("&ldquo;", "“")
+            .replace("&ndash;", "–")
+            .replace("&mdash;", "—")
+            .replace("&hellip;", "…")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
-            .replace("&#39;", "'")
             .replace("&nbsp;", " ")
-            .trim()
+        val numericDecoded = Regex("&#(x[0-9a-fA-F]+|\\d+);").replace(stripped) { match ->
+            val token = match.groupValues[1]
+            val codePoint = if (token.startsWith("x", ignoreCase = true)) {
+                token.substring(1).toIntOrNull(16)
+            } else {
+                token.toIntOrNull(10)
+            }
+            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+                String(Character.toChars(codePoint))
+            } else {
+                match.value
+            }
+        }
+        return numericDecoded.replace("&amp;", "&").trim()
     }
 
     private fun getFallbackRooms(query: String): List<DiscoveredRoom> {

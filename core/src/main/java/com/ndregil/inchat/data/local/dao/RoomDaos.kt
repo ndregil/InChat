@@ -510,11 +510,51 @@ interface MessageDao {
     @Query("UPDATE messages SET id = :newId, serverMsgId = :serverMsgId WHERE LOWER(accountJid) = LOWER(:accountJid) AND id = :oldId")
     suspend fun upgradeFcmMessageIdsForAccount(accountJid: String, oldId: String, newId: String, serverMsgId: String?)
 
-    @Query("UPDATE messages SET status = :status WHERE id = :id")
+    @Query("""
+        UPDATE messages SET status = :status
+        WHERE id = :id
+          AND NOT (
+            (:status = 'DELIVERED' AND status = 'READ') OR
+            (:status = 'SENT' AND status IN ('DELIVERED', 'READ'))
+          )
+    """)
     suspend fun updateMessageStatus(id: String, status: DeliveryStatus)
 
-    @Query("UPDATE messages SET status = :status WHERE LOWER(accountJid) = LOWER(:accountJid) AND id = :id")
+    @Query("""
+        UPDATE messages SET status = :status
+        WHERE LOWER(accountJid) = LOWER(:accountJid)
+          AND id = :id
+          AND NOT (
+            (:status = 'DELIVERED' AND status = 'READ') OR
+            (:status = 'SENT' AND status IN ('DELIVERED', 'READ'))
+          )
+    """)
     suspend fun updateMessageStatusForAccount(accountJid: String, id: String, status: DeliveryStatus)
+
+    @Query("""
+        UPDATE messages SET status = :status
+        WHERE LOWER(roomJid) = LOWER(:roomJid)
+          AND id = :id
+          AND isMine = 1
+          AND NOT (
+            (:status = 'DELIVERED' AND status = 'READ') OR
+            (:status = 'SENT' AND status IN ('DELIVERED', 'READ'))
+          )
+    """)
+    suspend fun updateMineMessageStatusForRoom(roomJid: String, id: String, status: DeliveryStatus)
+
+    @Query("""
+        UPDATE messages SET status = :status
+        WHERE LOWER(accountJid) = LOWER(:accountJid)
+          AND LOWER(roomJid) = LOWER(:roomJid)
+          AND id = :id
+          AND isMine = 1
+          AND NOT (
+            (:status = 'DELIVERED' AND status = 'READ') OR
+            (:status = 'SENT' AND status IN ('DELIVERED', 'READ'))
+          )
+    """)
+    suspend fun updateMineMessageStatusForRoomForAccount(accountJid: String, roomJid: String, id: String, status: DeliveryStatus)
 
     @Query("UPDATE messages SET status = :status WHERE id = :id AND status = 'SENDING'")
     suspend fun updateMessageStatusIfSending(id: String, status: DeliveryStatus)

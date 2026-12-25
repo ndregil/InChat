@@ -4,6 +4,7 @@ import android.util.Log
 import com.ndregil.inchat.data.model.DiscoveredItem
 import com.ndregil.inchat.data.model.DiscoveredRoom
 import com.ndregil.inchat.data.model.ServerDiscoResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager as SmackServiceDiscoveryManager
@@ -25,16 +28,11 @@ import org.jivesoftware.smackx.muc.RoomInfo
 import org.jxmpp.jid.DomainBareJid
 import org.jxmpp.jid.EntityBareJid
 import org.jxmpp.jid.impl.JidCreate
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Manager class implementing XMPP Service Discovery (XEP-0030) and MUC Room Discovery.
- *
- * Allows querying:
- * - Hosted items (disco#items) on server entities and conference components
- * - Identity and feature information (disco#info)
- * - MUC service domains (e.g. conference.domain.com)
- * - Fast manual server disco (e.g. jabber.ru, conference.jabber.ru)
- * - Available public chat rooms with background RoomInfo enrichment
  */
 class ServiceDiscoveryManager(
     private val connectionManager: XmppConnectionManager
@@ -46,12 +44,20 @@ class ServiceDiscoveryManager(
         const val DISCO_ITEMS_NAMESPACE = "http://jabber.org/protocol/disco#items"
         private const val DISCO_TIMEOUT_MS = 8_000L
         private const val ROOM_INFO_ENRICH_LIMIT = 12
-        private const val ROOM_INFO_ENRICH_TIMEOUT_MS = 2_500L
+        private const val ROOM_INFO_ENRICH_CONCURRENCY = 4
+        private const val ROOM_INFO_ENRICH_TIMEOUT_MS = 3_500L
         private val TRAILING_COUNT_REGEX = Regex("""^(.+?)\s*\((\d+)\)\s*$""")
     }
 
+    @Volatile
+    var activeLanguageCode: String = "system"
+
+    private fun activeStrings(): com.ndregil.inchat.ui.i18n.AppStrings =
+        com.ndregil.inchat.ui.i18n.getAppStrings(activeLanguageCode)
+
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var enrichmentJob: Job? = null
+    private val discoRequestSeq = AtomicLong(0L)
 
     // State flow of discovered rooms
     private val _discoveredRooms = MutableStateFlow<List<DiscoveredRoom>>(emptyList())
@@ -72,9 +78,6 @@ class ServiceDiscoveryManager(
     private val _isDiscoServerLoading = MutableStateFlow(false)
     val isDiscoServerLoading: StateFlow<Boolean> = _isDiscoServerLoading.asStateFlow()
 
-    /**
-     * Helper to obtain Smack's underlying ServiceDiscoveryManager.
-     */
     private fun getSmackDiscoManager(): SmackServiceDiscoveryManager {
         val conn = connectionManager.getRawConnection()
             ?: throw IllegalStateException("XMPP connection is not established. Please connect first.")
@@ -84,9 +87,6 @@ class ServiceDiscoveryManager(
         return SmackServiceDiscoveryManager.getInstanceFor(conn)
     }
 
-    /**
-     * Helper to obtain Smack's MultiUserChatManager for room info & service domain discovery.
-     */
     private fun getSmackMucManager(): SmackMultiUserChatManager {
         val conn = connectionManager.getRawConnection()
             ?: throw IllegalStateException("XMPP connection is not established. Please connect first.")
@@ -96,18 +96,50 @@ class ServiceDiscoveryManager(
         return SmackMultiUserChatManager.getInstanceFor(conn)
     }
 
+    private fun normalizeDiscoTarget(rawTargetJid: String): String {
+        val base = rawTargetJid
+            .trim()
+            .removePrefix("xmpp:")
+            .removePrefix("XMPP:")
+            .substringBefore("?")
+            .substringBefore("#")
+            .trim()
+            .trimStart('/')
+            .trimEnd('/')
+        val withoutResource = if (base.contains("@") && base.contains("/")) {
+            base.substringBefore("/")
+        } else {
+            base.substringBefore("/")
+        }
+        return withoutResource.trim().lowercase(Locale.ROOT)
+    }
+
+    private fun looksLikeMucService(domainOrJid: String): Boolean {
+        val lower = domainOrJid.lowercase(Locale.ROOT).substringAfter("@", domainOrJid)
+        return lower.startsWith("conference.") ||
+            lower.startsWith("muc.") ||
+            lower.startsWith("chat.") ||
+            lower.startsWith("rooms.") ||
+            lower.startsWith("channels.") ||
+            lower.startsWith("salas.") ||
+            lower.startsWith("groups.") ||
+            lower.contains(".conference.") ||
+            lower.contains(".muc.")
+    }
+
     private fun parseRoomItem(item: DiscoverItems.Item, serviceJid: String): DiscoveredRoom {
         val itemJid = item.entityID.toString()
         val rawName = item.name?.trim().orEmpty()
-        var cleanName = rawName.ifBlank { itemJid.substringBefore("@") }
+        // Keep original room name intact so names like "Diskusi (2)" are never destructively truncated;
+        // RoomInfo enrichment updates both name and occupantsCount with authoritative values.
+        val cleanName = rawName.ifBlank { itemJid.substringBefore("@") }
         var parsedOccupants = 0
 
         if (rawName.isNotBlank()) {
             TRAILING_COUNT_REGEX.matchEntire(rawName)?.let { match ->
                 val baseName = match.groupValues[1].trim()
                 val count = match.groupValues[2].toIntOrNull()
-                if (baseName.isNotBlank() && count != null) {
-                    cleanName = baseName
+                if (baseName.isNotBlank() && count != null && count >= 0) {
                     parsedOccupants = count
                 }
             }
@@ -128,25 +160,32 @@ class ServiceDiscoveryManager(
      * (e.g., "jabber.ru" or "conference.jabber.ru").
      */
     suspend fun discoServer(rawTargetJid: String, node: String? = null): ServerDiscoResult = withContext(Dispatchers.IO) {
-        val cleanedTarget = rawTargetJid
-            .trim()
-            .removePrefix("xmpp:")
-            .substringBefore("?")
-            .trimEnd('/')
-            .lowercase()
+        val requestId = discoRequestSeq.incrementAndGet()
+        val cleanedTarget = normalizeDiscoTarget(rawTargetJid)
+        val cleanNode = node?.trim()?.takeIf { it.isNotBlank() }
 
+        val strings = activeStrings()
         if (cleanedTarget.isBlank()) {
-            val emptyResult = ServerDiscoResult(errorMessage = "Masukkan domain server XMPP (contoh: jabber.ru)")
-            _serverDiscoResult.value = emptyResult
+            val emptyResult = ServerDiscoResult(errorMessage = strings.discoEnterDomainError)
+            if (discoRequestSeq.get() == requestId) {
+                enrichmentJob?.cancel()
+                _serverDiscoResult.value = emptyResult
+                _isDiscoServerLoading.value = false
+            }
             return@withContext emptyResult
         }
 
         if (!connectionManager.isConnected() || !connectionManager.isAuthenticated()) {
             val offlineResult = ServerDiscoResult(
                 targetJid = cleanedTarget,
-                errorMessage = "Belum terhubung ke server XMPP. Silakan login terlebih dahulu."
+                node = cleanNode,
+                errorMessage = strings.discoNotConnectedError
             )
-            _serverDiscoResult.value = offlineResult
+            if (discoRequestSeq.get() == requestId) {
+                enrichmentJob?.cancel()
+                _serverDiscoResult.value = offlineResult
+                _isDiscoServerLoading.value = false
+            }
             return@withContext offlineResult
         }
 
@@ -156,27 +195,43 @@ class ServiceDiscoveryManager(
         try {
             val discoManager = getSmackDiscoManager()
             val jid = JidCreate.from(cleanedTarget)
-            val cleanNode = node?.takeIf { it.isNotBlank() }
 
-            val (infoResult, itemsResult) = coroutineScope {
+            val (infoOutcome, itemsOutcome) = coroutineScope {
                 val infoDeferred = async {
                     withTimeoutOrNull(DISCO_TIMEOUT_MS) {
-                        runCatching {
-                            if (cleanNode != null) discoManager.discoverInfo(jid, cleanNode)
+                        try {
+                            val info = if (cleanNode != null) discoManager.discoverInfo(jid, cleanNode)
                             else discoManager.discoverInfo(jid)
-                        }.getOrNull()
+                            Result.success(info)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
                     }
                 }
                 val itemsDeferred = async {
                     withTimeoutOrNull(DISCO_TIMEOUT_MS) {
-                        runCatching {
-                            if (cleanNode != null) discoManager.discoverItems(jid, cleanNode)
+                        try {
+                            val items = if (cleanNode != null) discoManager.discoverItems(jid, cleanNode)
                             else discoManager.discoverItems(jid)
+                            Result.success(items)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
                         }
                     }
                 }
                 infoDeferred.await() to itemsDeferred.await()
             }
+
+            if (discoRequestSeq.get() != requestId) {
+                return@withContext _serverDiscoResult.value
+            }
+
+            val infoResult = infoOutcome?.getOrNull()
+            val infoError = infoOutcome?.exceptionOrNull()
 
             val identityLabel = infoResult?.identities
                 ?.firstOrNull()
@@ -188,32 +243,41 @@ class ServiceDiscoveryManager(
                 .orEmpty()
 
             val featuresList = infoResult?.features?.mapNotNull { it.`var` } ?: emptyList()
+            val isTargetMuc = infoResult?.identities?.any { it.category.equals("conference", ignoreCase = true) } == true ||
+                featuresList.any { it.equals(MUC_FEATURE_NAMESPACE, ignoreCase = true) }
+            val classifyAtAsRoom = isTargetMuc || (infoResult == null && looksLikeMucService(cleanedTarget))
 
-            if (itemsResult == null) {
+            if (itemsOutcome == null) {
                 val timeoutResult = ServerDiscoResult(
                     targetJid = cleanedTarget,
+                    node = cleanNode,
                     serverIdentity = identityLabel,
                     features = featuresList,
-                    errorMessage = "Waktu koneksi ke $cleanedTarget habis (timeout). Server mungkin lambat atau tidak merespons."
+                    errorMessage = String.format(strings.discoTimeoutFormat, cleanedTarget)
                 )
-                _serverDiscoResult.value = timeoutResult
+                if (discoRequestSeq.get() == requestId) {
+                    _serverDiscoResult.value = timeoutResult
+                }
                 return@withContext timeoutResult
             }
 
-            val discoverItems = itemsResult.getOrNull()
+            val discoverItems = itemsOutcome.getOrNull()
             if (discoverItems == null) {
-                val ex = itemsResult.exceptionOrNull()
+                val ex = itemsOutcome.exceptionOrNull() ?: infoError
                 val errResult = ServerDiscoResult(
                     targetJid = cleanedTarget,
+                    node = cleanNode,
                     serverIdentity = identityLabel,
                     features = featuresList,
-                    errorMessage = if (featuresList.isNotEmpty()) {
-                        null
-                    } else {
-                        "Gagal disco ke $cleanedTarget: ${ex?.localizedMessage ?: "Server menolak atau tidak mendukung disco#items"}"
-                    }
+                    errorMessage = String.format(
+                        strings.discoFailedFormat,
+                        cleanedTarget,
+                        ex?.localizedMessage ?: strings.discoServerRejectedFallback
+                    )
                 )
-                _serverDiscoResult.value = errResult
+                if (discoRequestSeq.get() == requestId) {
+                    _serverDiscoResult.value = errResult
+                }
                 return@withContext errResult
             }
 
@@ -222,7 +286,7 @@ class ServiceDiscoveryManager(
 
             for (item in discoverItems.items) {
                 val itemJid = item.entityID.toString()
-                if (itemJid.contains("@")) {
+                if (itemJid.contains("@") && classifyAtAsRoom) {
                     rooms.add(parseRoomItem(item, cleanedTarget))
                 } else {
                     services.add(
@@ -237,70 +301,104 @@ class ServiceDiscoveryManager(
 
             val result = ServerDiscoResult(
                 targetJid = cleanedTarget,
+                node = cleanNode,
                 services = services,
                 rooms = rooms,
                 serverIdentity = identityLabel,
                 features = featuresList,
                 errorMessage = null
             )
-            _serverDiscoResult.value = result
-            Log.i(TAG, "Disco $cleanedTarget completed: ${services.size} services, ${rooms.size} rooms")
+            if (discoRequestSeq.get() == requestId) {
+                _serverDiscoResult.value = result
+                Log.i(TAG, "Disco $cleanedTarget completed: ${services.size} services, ${rooms.size} rooms")
 
-            // Enrich up to the first ROOM_INFO_ENRICH_LIMIT rooms in background without blocking UI loading state
-            if (rooms.isNotEmpty() && rooms.size <= 40) {
-                launchRoomEnrichmentForServerDisco(cleanedTarget, rooms)
+                // Enrich top rooms even on large MUC directories without blocking UI loading state
+                if (rooms.isNotEmpty()) {
+                    launchRoomEnrichmentForServerDisco(requestId, cleanedTarget, cleanNode, rooms)
+                }
             }
 
             result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "discoServer error for $cleanedTarget: ${e.message}", e)
             val errResult = ServerDiscoResult(
                 targetJid = cleanedTarget,
-                errorMessage = "Gagal disco ke $cleanedTarget: ${e.localizedMessage ?: "Terjadi kesalahan"}"
+                node = cleanNode,
+                errorMessage = String.format(
+                    strings.discoFailedFormat,
+                    cleanedTarget,
+                    e.localizedMessage ?: strings.unknownErrorDefault
+                )
             )
-            _serverDiscoResult.value = errResult
+            if (discoRequestSeq.get() == requestId) {
+                _serverDiscoResult.value = errResult
+            }
             errResult
         } finally {
-            _isDiscoServerLoading.value = false
+            if (discoRequestSeq.get() == requestId) {
+                _isDiscoServerLoading.value = false
+            }
         }
     }
 
-    private fun launchRoomEnrichmentForServerDisco(targetJid: String, initialRooms: List<DiscoveredRoom>) {
+    private fun launchRoomEnrichmentForServerDisco(
+        requestId: Long,
+        targetJid: String,
+        targetNode: String?,
+        initialRooms: List<DiscoveredRoom>
+    ) {
         enrichmentJob = backgroundScope.launch {
             try {
+                if (discoRequestSeq.get() != requestId) return@launch
                 if (!connectionManager.isConnected() || !connectionManager.isAuthenticated()) return@launch
                 val mucManager = getSmackMucManager()
-                val toEnrich = initialRooms.take(ROOM_INFO_ENRICH_LIMIT)
+                val toEnrich = initialRooms
+                    .sortedByDescending { it.occupantsCount }
+                    .take(ROOM_INFO_ENRICH_LIMIT)
+                val semaphore = Semaphore(ROOM_INFO_ENRICH_CONCURRENCY)
 
                 val enrichedMap = withTimeoutOrNull(ROOM_INFO_ENRICH_TIMEOUT_MS) {
                     coroutineScope {
                         toEnrich.map { room ->
                             async {
-                                try {
-                                    val info = mucManager.getRoomInfo(JidCreate.entityBareFrom(room.jid))
-                                    room.jid to room.copy(
-                                        name = info.name?.takeIf { it.isNotBlank() } ?: room.name,
-                                        description = info.description ?: room.description,
-                                        occupantsCount = if (info.occupantsCount >= 0) info.occupantsCount else room.occupantsCount,
-                                        subject = info.subject ?: room.subject,
-                                        isPasswordProtected = info.isPasswordProtected,
-                                        isMembersOnly = info.isMembersOnly,
-                                        isPersistent = info.isPersistent
-                                    )
-                                } catch (_: Exception) {
-                                    null
+                                semaphore.withPermit {
+                                    try {
+                                        val info = mucManager.getRoomInfo(JidCreate.entityBareFrom(room.jid))
+                                        room.jid to room.copy(
+                                            name = info.name?.takeIf { it.isNotBlank() } ?: room.name,
+                                            description = info.description ?: room.description,
+                                            occupantsCount = if (info.occupantsCount >= 0) info.occupantsCount else room.occupantsCount,
+                                            subject = info.subject ?: room.subject,
+                                            isPasswordProtected = info.isPasswordProtected,
+                                            isMembersOnly = info.isMembersOnly,
+                                            isPersistent = info.isPersistent
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        null
+                                    }
                                 }
                             }
                         }.awaitAll().filterNotNull().toMap()
                     }
                 } ?: emptyMap()
 
-                if (enrichedMap.isNotEmpty() && _serverDiscoResult.value.targetJid == targetJid) {
-                    val updatedRooms = _serverDiscoResult.value.rooms.map { room ->
+                val current = _serverDiscoResult.value
+                if (enrichedMap.isNotEmpty() &&
+                    discoRequestSeq.get() == requestId &&
+                    current.targetJid == targetJid &&
+                    current.node == targetNode
+                ) {
+                    val updatedRooms = current.rooms.map { room ->
                         enrichedMap[room.jid] ?: room
                     }
-                    _serverDiscoResult.value = _serverDiscoResult.value.copy(rooms = updatedRooms)
+                    _serverDiscoResult.value = current.copy(rooms = updatedRooms)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -312,34 +410,36 @@ class ServiceDiscoveryManager(
      */
     suspend fun findMucServices(): Result<List<String>> = withContext(Dispatchers.IO) {
         if (!connectionManager.isConnected() || !connectionManager.isAuthenticated()) {
-            val fallbackDomain = "conference.${connectionManager.currentCredentials.domain}"
-            val list = listOf(fallbackDomain)
-            _mucServiceDomains.value = list
-            return@withContext Result.success(list)
+            return@withContext Result.failure(IllegalStateException("Not connected or authenticated"))
         }
 
         try {
             val smackMucManager = getSmackMucManager()
-            val domains: List<DomainBareJid> = withTimeoutOrNull(DISCO_TIMEOUT_MS) {
+            val domains: List<DomainBareJid>? = withTimeoutOrNull(DISCO_TIMEOUT_MS) {
                 smackMucManager.mucServiceDomains
-            } ?: emptyList()
-            val domainStrings = domains.map { it.toString() }
+            }
+            if (domains == null) {
+                return@withContext Result.failure(
+                    Exception(String.format(activeStrings().discoTimeoutFormat, connectionManager.currentCredentials.domain))
+                )
+            }
+            val domainStrings = domains.map { it.toString() }.filter { it.isNotBlank() }
 
             val resultList = if (domainStrings.isNotEmpty()) {
                 domainStrings
             } else {
-                listOf("conference.${connectionManager.currentCredentials.domain}")
+                val baseDomain = connectionManager.currentCredentials.domain.trim()
+                if (baseDomain.isNotBlank()) listOf("conference.$baseDomain") else emptyList()
             }
 
             _mucServiceDomains.value = resultList
             Log.d(TAG, "Discovered MUC service domains: $resultList")
             Result.success(resultList)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Error finding MUC services via Smack: ${e.message}")
-            val fallbackDomain = "conference.${connectionManager.currentCredentials.domain}"
-            val fallbackList = listOf(fallbackDomain)
-            _mucServiceDomains.value = fallbackList
-            Result.success(fallbackList)
+            Result.failure(e)
         }
     }
 
@@ -356,19 +456,21 @@ class ServiceDiscoveryManager(
             val jid = JidCreate.from(targetJid.trim())
             val discoItems: DiscoverItems = withTimeoutOrNull(DISCO_TIMEOUT_MS) {
                 discoManager.discoverItems(jid)
-            } ?: return@withContext Result.failure(Exception("Server tidak merespon permintaan daftar item (Timeout)."))
+            } ?: return@withContext Result.failure(Exception(String.format(activeStrings().discoTimeoutFormat, targetJid)))
 
             val items = discoItems.items.map { item ->
                 DiscoveredItem(
                     jid = item.entityID.toString(),
-                    name = item.name ?: item.entityID.toString().substringBefore("@"),
+                    name = item.name?.takeIf { it.isNotBlank() } ?: item.entityID.toString().substringBefore("@"),
                     node = item.node
                 )
             }
             Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: org.jivesoftware.smack.SmackException.NoResponseException) {
             Log.e(TAG, "Discovery items timeout on $targetJid: ${e.message}")
-            Result.failure(Exception("Server tidak merespon permintaan daftar item (Timeout).", e))
+            Result.failure(Exception(String.format(activeStrings().discoTimeoutFormat, targetJid), e))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to discover items on $targetJid: ${e.message}", e)
             Result.failure(e)
@@ -388,11 +490,13 @@ class ServiceDiscoveryManager(
             val jid = JidCreate.from(targetJid.trim())
             val info = withTimeoutOrNull(DISCO_TIMEOUT_MS) {
                 discoManager.discoverInfo(jid)
-            } ?: return@withContext Result.failure(Exception("Server tidak merespon permintaan informasi (Timeout)."))
+            } ?: return@withContext Result.failure(Exception(String.format(activeStrings().discoTimeoutFormat, targetJid)))
             Result.success(info)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: org.jivesoftware.smack.SmackException.NoResponseException) {
             Log.e(TAG, "Discovery info timeout on $targetJid: ${e.message}")
-            Result.failure(Exception("Server tidak merespon permintaan informasi (Timeout).", e))
+            Result.failure(Exception(String.format(activeStrings().discoTimeoutFormat, targetJid), e))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to discover info for $targetJid: ${e.message}", e)
             Result.failure(e)
@@ -412,6 +516,8 @@ class ServiceDiscoveryManager(
             withTimeoutOrNull(DISCO_TIMEOUT_MS) {
                 discoManager.supportsFeature(jid, featureNamespace)
             } ?: false
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Error checking feature support: ${e.message}")
             false
@@ -431,7 +537,7 @@ class ServiceDiscoveryManager(
             val bareJid: EntityBareJid = JidCreate.entityBareFrom(roomJid.trim())
             val roomInfo: RoomInfo = withTimeoutOrNull(DISCO_TIMEOUT_MS) {
                 mucManager.getRoomInfo(bareJid)
-            } ?: return@withContext Result.failure(Exception("Timeout mengambil detail room"))
+            } ?: return@withContext Result.failure(Exception(String.format(activeStrings().discoTimeoutFormat, roomJid)))
 
             val discoveredRoom = DiscoveredRoom(
                 jid = roomInfo.room.toString(),
@@ -446,6 +552,8 @@ class ServiceDiscoveryManager(
             )
 
             Result.success(discoveredRoom)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to fetch room info for $roomJid: ${e.message}")
             Result.failure(e)
@@ -454,38 +562,48 @@ class ServiceDiscoveryManager(
 
     /**
      * Discovers available MUC chat rooms on the server or a specific MUC service quickly via disco#items.
-     * Avoids blocking UI on sequential per-room RoomInfo roundtrips.
      */
     suspend fun discoverRooms(serviceJid: String? = null): Result<List<DiscoveredRoom>> = withContext(Dispatchers.IO) {
         _isDiscovering.value = true
         try {
             if (!connectionManager.isConnected() || !connectionManager.isAuthenticated()) {
-                val sampleRooms = getFallbackDiscoveredRooms()
-                _discoveredRooms.value = sampleRooms
-                return@withContext Result.success(sampleRooms)
+                return@withContext Result.failure(IllegalStateException("Not connected or authenticated"))
             }
 
             val discoManager = getSmackDiscoManager()
 
-            val servicesToQuery = if (serviceJid != null && serviceJid.isNotBlank()) {
+            val servicesToQuery = if (!serviceJid.isNullOrBlank()) {
                 listOf(serviceJid.trim())
             } else {
-                val foundServices = findMucServices().getOrNull()
-                if (!foundServices.isNullOrEmpty()) {
+                val foundServices = findMucServices().getOrNull().orEmpty()
+                if (foundServices.isNotEmpty()) {
                     foundServices
                 } else {
-                    listOf("conference.${connectionManager.currentCredentials.domain}")
+                    val baseDomain = connectionManager.currentCredentials.domain.trim()
+                    if (baseDomain.isNotBlank()) listOf("conference.$baseDomain") else emptyList()
                 }
             }
 
+            if (servicesToQuery.isEmpty()) {
+                _discoveredRooms.value = emptyList()
+                return@withContext Result.failure(IllegalStateException("No MUC services available"))
+            }
+
             val allDiscoveredRooms = mutableListOf<DiscoveredRoom>()
+            var anySuccess = false
+            var lastError: Exception? = null
 
             for (service in servicesToQuery) {
                 try {
                     val serviceDomainJid = JidCreate.from(service)
                     val discoverItems = withTimeoutOrNull(DISCO_TIMEOUT_MS) {
                         discoManager.discoverItems(serviceDomainJid)
-                    } ?: continue
+                    }
+                    if (discoverItems == null) {
+                        lastError = Exception(String.format(activeStrings().discoTimeoutFormat, service))
+                        continue
+                    }
+                    anySuccess = true
 
                     for (item in discoverItems.items) {
                         val itemJid = item.entityID.toString()
@@ -493,28 +611,29 @@ class ServiceDiscoveryManager(
                             allDiscoveredRooms.add(parseRoomItem(item, service))
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (serviceEx: Exception) {
+                    lastError = serviceEx
                     Log.w(TAG, "Failed to query rooms from service $service: ${serviceEx.message}")
                 }
+            }
+
+            val err = lastError
+            if (!anySuccess && err != null) {
+                return@withContext Result.failure(err)
             }
 
             _discoveredRooms.value = allDiscoveredRooms
             Log.i(TAG, "Fast-discovered ${allDiscoveredRooms.size} MUC rooms via disco#items")
             Result.success(allDiscoveredRooms)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Service discovery failed: ${e.message}", e)
-            val fallback = getFallbackDiscoveredRooms()
-            _discoveredRooms.value = fallback
-            Result.success(fallback)
+            Result.failure(e)
         } finally {
             _isDiscovering.value = false
         }
-    }
-
-    /**
-     * Fallback standard rooms for disconnected or initial display.
-     */
-    private fun getFallbackDiscoveredRooms(): List<DiscoveredRoom> {
-        return emptyList()
     }
 }

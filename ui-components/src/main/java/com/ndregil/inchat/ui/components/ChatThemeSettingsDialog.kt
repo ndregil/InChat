@@ -452,7 +452,7 @@ fun ChatThemeSettingsDialog(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Halo!",
+                            text = strings.themePreviewGreetingOther,
                             color = previewPalette.otherText,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -464,7 +464,7 @@ fun ChatThemeSettingsDialog(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Keren!",
+                            text = strings.themePreviewGreetingMine,
                             color = previewPalette.mineText,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
