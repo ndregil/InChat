@@ -343,6 +343,7 @@ fun MultiRoomMainScreen(
 
     val discoverAccountJid by viewModel.discoverAccountJid.collectAsStateWithLifecycle()
     var joinCreatePreferredAccountJid by rememberSaveable { mutableStateOf("") }
+    var joinCreatePreferredMucDomain by rememberSaveable { mutableStateOf("") }
     val isLoadingOlder by viewModel.isLoadingOlderMessages.collectAsStateWithLifecycle()
     val translationPrefs by viewModel.translationPreferences.collectAsStateWithLifecycle()
     val omemoEnabledJids by viewModel.omemoEnabledJids.collectAsStateWithLifecycle()
@@ -1007,9 +1008,6 @@ fun MultiRoomMainScreen(
                             activeNavIndex = 3
                             showBookmarksScreen = false
                             showCustomThemeScreen = false
-                            if (directoryRooms.isEmpty() && !isDirectoryLoading && directoryQuery.isBlank() && !hasLoadedDirectoryOnce) {
-                                viewModel.loadDirectory()
-                            }
                             coroutineScope.launch { drawerState.close() }
                         },
                         colors = NavigationDrawerItemDefaults.colors(
@@ -2167,7 +2165,21 @@ fun MultiRoomMainScreen(
                                                                 affiliation = OccupantAffiliation.NONE,
                                                                 isMe = clickedMsg.isMine,
                                                                 avatarKey = clickedMsg.avatarKey.ifBlank { clickedMsg.senderJid },
-                                                                clientCaps = clickedMsg.senderClientCaps
+                                                                clientCaps = if (clickedMsg.senderClientCaps.isIdentified()) {
+                                                                    clickedMsg.senderClientCaps
+                                                                } else {
+                                                                    val cached = com.ndregil.inchat.data.network.ClientRegistryManager.getCachedCaps(
+                                                                        jid = clickedMsg.senderJid.ifBlank { "${room.jid}/$targetNick" },
+                                                                        ver = clickedMsg.senderClientCaps.ver.takeIf { it.isNotBlank() },
+                                                                        node = clickedMsg.senderClientCaps.rawNode.takeIf { it.isNotBlank() },
+                                                                        hash = clickedMsg.senderClientCaps.hash.takeIf { it.isNotBlank() }
+                                                                    )
+                                                                    if (cached != null && (cached.isIdentified() || !clickedMsg.senderClientCaps.hasClientInfo())) {
+                                                                        cached
+                                                                    } else {
+                                                                        clickedMsg.senderClientCaps
+                                                                    }
+                                                                }
                                                             )
                                                             overlayState.selectedOccupantForMenu = occ
                                                         },
@@ -3272,6 +3284,9 @@ fun MultiRoomMainScreen(
                     // Public MUC Directory, Manual Disco Server & Local Service Discovery
                     val discoveredServices by viewModel.discoveredServices.collectAsStateWithLifecycle()
                     val isServicesLoading by viewModel.isServicesLoading.collectAsStateWithLifecycle()
+                    val localServicesError by viewModel.localServicesError.collectAsStateWithLifecycle()
+                    val hasAttemptedLocalServices by viewModel.hasAttemptedLocalServices.collectAsStateWithLifecycle()
+                    val directoryError by viewModel.directoryError.collectAsStateWithLifecycle()
                     val serverDiscoResult by viewModel.discoverServerDiscoResult.collectAsStateWithLifecycle()
                     val isDiscoServerLoading by viewModel.isDiscoverServerDiscoLoading.collectAsStateWithLifecycle()
                     val directoryAvatarRev by viewModel.avatarRevision.collectAsStateWithLifecycle()
@@ -3295,7 +3310,7 @@ fun MultiRoomMainScreen(
                         if (directoryRooms.isEmpty() && !isDirectoryLoading && directoryQuery.isBlank() && !hasLoadedDirectoryOnce) {
                             viewModel.loadDirectory(accountJid = activeDiscoverAccount.jid.ifBlank { null })
                         }
-                        if (activeDiscoverConnStatus == ConnectionStatus.CONNECTED && discoveredServices.isEmpty()) {
+                        if (activeDiscoverConnStatus == ConnectionStatus.CONNECTED && discoveredServices.isEmpty() && !hasAttemptedLocalServices) {
                             viewModel.discoverLocalServices(activeDiscoverAccount.jid.ifBlank { null })
                         }
                     }
@@ -3322,7 +3337,7 @@ fun MultiRoomMainScreen(
                                 topic = dirRoom.description,
                                 accountJid = activeDiscoverAccount.jid.ifBlank { null }
                             )
-                            activeNavIndex = if (isMucJid(dirRoom.jid)) 0 else 1
+                            activeNavIndex = 0
                         },
                         onSaveRoom = { dirRoom ->
                             val cleanAcct = activeDiscoverAccount.jid.trim().substringBefore("/").lowercase()
@@ -3344,12 +3359,19 @@ fun MultiRoomMainScreen(
                         },
                         onSelectJoinedRoom = { jid ->
                             val acctArg = activeDiscoverAccount.jid.ifBlank { null }
+                            val cleanAcct = acctArg?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                            val matchedRoom = mergedJoinedAndSavedRooms.find {
+                                it.jid.equals(jid, ignoreCase = true) &&
+                                    (cleanAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.trim().substringBefore("/").lowercase() == cleanAcct)
+                            }
+                            val isDirect = matchedRoom != null && !matchedRoom.isGroupChat
                             viewModel.selectRoom(jid, acctArg)
-                            if (!isMucJid(jid)) isDirectConversationOpen = true
-                            activeNavIndex = if (isMucJid(jid)) 0 else 1
+                            if (isDirect) isDirectConversationOpen = true
+                            activeNavIndex = if (isDirect) 1 else 0
                         },
                         onOpenCreateRoom = {
                             joinCreatePreferredAccountJid = activeDiscoverAccount.jid
+                            joinCreatePreferredMucDomain = ""
                             viewModel.isJoinCreateDialogOpen.value = true
                         },
                         serverDiscoResult = serverDiscoResult,
@@ -3365,7 +3387,7 @@ fun MultiRoomMainScreen(
                                 topic = discRoom.description.ifBlank { discRoom.subject },
                                 accountJid = activeDiscoverAccount.jid.ifBlank { null }
                             )
-                            activeNavIndex = if (isMucJid(discRoom.jid)) 0 else 1
+                            activeNavIndex = 0
                         },
                         avatarRevision = directoryAvatarRev,
                         getRoomAvatar = { jid ->
@@ -3387,7 +3409,7 @@ fun MultiRoomMainScreen(
                                 topic = dirRoom.description,
                                 accountJid = acct
                             )
-                            activeNavIndex = if (isMucJid(dirRoom.jid)) 0 else 1
+                            activeNavIndex = 0
                         },
                         onSaveRoomWithAccount = { dirRoom, acct ->
                             val cleanAcct = acct?.trim()?.substringBefore("/")?.lowercase().orEmpty()
@@ -3411,9 +3433,15 @@ fun MultiRoomMainScreen(
                             }
                         },
                         onSelectJoinedRoomWithAccount = { jid, acct ->
+                            val cleanAcct = acct?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                            val matchedRoom = mergedJoinedAndSavedRooms.find {
+                                it.jid.equals(jid, ignoreCase = true) &&
+                                    (cleanAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.trim().substringBefore("/").lowercase() == cleanAcct)
+                            }
+                            val isDirect = matchedRoom != null && !matchedRoom.isGroupChat
                             viewModel.selectRoom(jid, acct)
-                            if (!isMucJid(jid)) isDirectConversationOpen = true
-                            activeNavIndex = if (isMucJid(jid)) 0 else 1
+                            if (isDirect) isDirectConversationOpen = true
+                            activeNavIndex = if (isDirect) 1 else 0
                         },
                         onJoinDiscoveredRoomWithAccount = { discRoom, acct ->
                             val targetAcctObj = savedAccounts.find {
@@ -3426,7 +3454,7 @@ fun MultiRoomMainScreen(
                                 topic = discRoom.description.ifBlank { discRoom.subject },
                                 accountJid = acct
                             )
-                            activeNavIndex = if (isMucJid(discRoom.jid)) 0 else 1
+                            activeNavIndex = 0
                         },
                         onDiscoverLocalForAccount = { acct ->
                             viewModel.discoverLocalServices(acct)
@@ -3436,6 +3464,12 @@ fun MultiRoomMainScreen(
                         },
                         onOpenCreateRoomForAccount = { acct ->
                             joinCreatePreferredAccountJid = acct.orEmpty()
+                            joinCreatePreferredMucDomain = ""
+                            viewModel.isJoinCreateDialogOpen.value = true
+                        },
+                        onOpenCreateRoomForService = { serviceJid, acct ->
+                            joinCreatePreferredAccountJid = acct.orEmpty()
+                            joinCreatePreferredMucDomain = serviceJid
                             viewModel.isJoinCreateDialogOpen.value = true
                         },
                         getRoomAvatarForAccount = { jid, acct ->
@@ -3457,7 +3491,9 @@ fun MultiRoomMainScreen(
                                 page = page,
                                 forceRefresh = true
                             )
-                        }
+                        },
+                        directoryError = directoryError,
+                        localServicesError = localServicesError
                     )
                 }
 
@@ -3922,6 +3958,8 @@ fun MultiRoomMainScreen(
         discoverAccountJid = discoverAccountJid,
         joinCreatePreferredAccountJid = joinCreatePreferredAccountJid,
         onClearJoinCreatePreferredAccountJid = { joinCreatePreferredAccountJid = "" },
+        joinCreatePreferredMucDomain = joinCreatePreferredMucDomain,
+        onClearJoinCreatePreferredMucDomain = { joinCreatePreferredMucDomain = "" },
         showAddAccountDialog = overlayState.showAddAccountDialog,
         onDismissAddAccountDialog = { overlayState.showAddAccountDialog = false },
         pendingAttachment = overlayState.pendingAttachment,

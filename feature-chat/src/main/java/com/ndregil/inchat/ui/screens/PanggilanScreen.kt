@@ -861,7 +861,7 @@ fun PanggilanScreen(
                                         icon = if (call.isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
                                         color = if (call.isVideoEnabled) Color.White.copy(alpha = 0.18f) else Color(0xFF475569),
                                         onClick = onToggleVideo,
-                                        label = "Video",
+                                        label = strings.callVideoLabel,
                                         buttonSize = 52.dp,
                                         testTag = "call_video_button"
                                     )

@@ -233,7 +233,7 @@
     <string name="feed_discover_results_header">Hasil Pencarian (%1$d) • %2$s</string>
     <string name="feed_discover_add_contact">Tambah</string>
     <string name="feed_discover_is_contact">Kontak</string>
-    <string name="feed_discover_chat_btn">Chat</string>
+    <string name="feed_discover_chat_btn">Obrolan</string>
     <string name="feed_xep0055_connect_required">Hubungkan akun XMPP Anda terlebih dahulu untuk menggunakan fitur pencarian.</string>
     <string name="feed_xep0055_not_connected">Belum terhubung ke server XMPP.</string>
     <string name="feed_xep0055_search_failed">Pencarian jabber:iq:search gagal.</string>
@@ -263,7 +263,7 @@
     <string name="inchat_account_xmpp_status">Status koneksi XMPP: %1$s</string>
 
     <!-- Bookmark -->
-    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_title">Penanda</string>
     <string name="bookmark_search_placeholder">Cari bookmark…</string>
     <string name="bookmark_no_match_search">Tidak ada bookmark yang cocok.</string>
     <string name="bookmark_menu_add">Tambah Bookmark</string>

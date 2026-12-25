@@ -108,7 +108,7 @@
     <string name="inchat_account_xmpp_status">Статус подключения XMPP: %1$s</string>
 
     <!-- Bookmarks -->
-    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_title">Закладка</string>
     <string name="bookmark_search_placeholder">Поиск закладок…</string>
     <string name="bookmark_no_match_search">Подходящие закладки не найдены.</string>
     <string name="bookmark_menu_add">Добавить закладку</string>

@@ -1057,6 +1057,9 @@ class XmppRepository(
                 }
             }
         }
+        session.smackConnectionManager.onCarbonMessageReceived = { direction, carbonMessage, _ ->
+            handleIncomingCarbonMessage(session, direction, carbonMessage)
+        }
         session.smackConnectionManager.onReconnectedAuthenticated = { conn, resumed ->
             scope.launch(Dispatchers.IO) {
                 try {
@@ -1442,7 +1445,10 @@ class XmppRepository(
                 var lastShowPresence: Boolean? = null
                 themePreferencesManager.themePreferences.collect { prefs ->
                     currentAppLanguage = prefs.appLanguage
-                    sessions.values.toList().forEach { it.smackMucManager.activeLanguageCode = prefs.appLanguage }
+                    sessions.values.toList().forEach {
+                        it.smackMucManager.activeLanguageCode = prefs.appLanguage
+                        it.smackDiscoManager.activeLanguageCode = prefs.appLanguage
+                    }
                     val presenceChanged = lastShowPresence != prefs.showRoomPresenceMessages
                     lastShowPresence = prefs.showRoomPresenceMessages
                     showRoomPresenceMessages = prefs.showRoomPresenceMessages
@@ -1518,6 +1524,7 @@ class XmppRepository(
                     if (cleanAcct.isNotBlank()) {
                         val session = getOrCreateSession(cleanAcct, acctEntity.toModel())
                         session.smackMucManager.activeLanguageCode = currentAppLanguage
+                        session.smackDiscoManager.activeLanguageCode = currentAppLanguage
                         val acctContacts = contactsByAccount[cleanAcct].orEmpty()
                         if (acctContacts.isNotEmpty()) {
                             session.smackRosterManager.setInitialContacts(
@@ -2237,16 +2244,31 @@ class XmppRepository(
                 val avatarJid = if (model.isMine && myJid.isNotBlank()) myJid else model.senderJid
                 val enrichedCaps = when {
                     model.isMine -> ownCaps
-                    model.senderClientCaps.hasClientInfo() -> model.senderClientCaps
+                    model.senderClientCaps.isIdentified() -> model.senderClientCaps
                     else -> {
-                        val mucNickCaps = if (isGroup && model.senderNickname.isNotBlank()) {
+                        val verArg = model.senderClientCaps.ver.takeIf { it.isNotBlank() }
+                        val nodeArg = model.senderClientCaps.rawNode.takeIf { it.isNotBlank() }
+                        val hashArg = model.senderClientCaps.hash.takeIf { it.isNotBlank() }
+                        val candidateCaps = if (isGroup && model.senderNickname.isNotBlank()) {
                             ownerSession.smackMucManager.getOccupantCaps(roomJid, model.senderNickname)
-                                ?: ClientRegistryManager.getCachedCaps("$roomJid/${model.senderNickname}")
-                        } else null
-                        mucNickCaps?.takeIf { it.hasClientInfo() }
-                            ?: ClientRegistryManager.getCachedCaps(avatarJid)
-                            ?: ClientRegistryManager.getCachedCaps(model.senderJid)
-                            ?: model.senderClientCaps
+                                ?: ClientRegistryManager.getCachedCaps("$roomJid/${model.senderNickname}", verArg, nodeArg, hashArg)
+                        } else {
+                            val bareSender = normalizeBareJid(avatarJid.ifBlank { model.senderJid })
+                            ownerSession.smackRosterManager.contacts.value
+                                .firstOrNull { normalizeBareJid(it.jid) == bareSender }
+                                ?.clientCaps
+                                ?.takeIf { it.hasClientInfo() }
+                        }
+                        val cachedCaps = candidateCaps?.takeIf { it.hasClientInfo() }
+                            ?: ClientRegistryManager.getCachedCaps(avatarJid, verArg, nodeArg, hashArg)
+                            ?: ClientRegistryManager.getCachedCaps(model.senderJid, verArg, nodeArg, hashArg)
+                        when {
+                            cachedCaps != null && cachedCaps.isIdentified() -> cachedCaps
+                            !model.senderClientCaps.hasClientInfo() && cachedCaps != null -> cachedCaps
+                            model.senderClientCaps.platform == com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN &&
+                                cachedCaps != null && cachedCaps.platform != com.ndregil.inchat.data.model.ClientPlatform.UNKNOWN -> cachedCaps
+                            else -> model.senderClientCaps
+                        }
                     }
                 }
                 model.copy(avatarKey = avatarJid, senderClientCaps = enrichedCaps, accountJid = entity.accountJid)
@@ -2258,10 +2280,8 @@ class XmppRepository(
         val acct = resolveAccountForRoom(roomJid, accountJid)
         if (acct.isNotBlank()) {
             database.roomDao().markRoomAsReadForAccount(acct, roomJid)
-            database.messageDao().updateMineMessagesStatusForRoomForAccount(acct, roomJid, DeliveryStatus.READ)
         } else {
             database.roomDao().markRoomAsRead(roomJid)
-            database.messageDao().updateMineMessagesStatusForRoom(roomJid, DeliveryStatus.READ)
         }
     }
 
@@ -3369,13 +3389,18 @@ class XmppRepository(
                         ?: Regex("""<received[^>]*id=['"]([^'"]+)['"][^>]*xmlns=['"]urn:xmpp:receipts['"]""", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)
                 } else null
 
-            if (!receiptId.isNullOrBlank()) {
+            val markerFromBare = message.from?.asBareJid()?.toString().orEmpty()
+            val canApplyMarker = markerFromBare.isNotBlank() &&
+                message.type != org.jivesoftware.smack.packet.Message.Type.groupchat &&
+                !session.blockedContactsManager.isBlocked(markerFromBare)
+
+            if (!receiptId.isNullOrBlank() && canApplyMarker) {
                 scope.launch(Dispatchers.IO) {
                     try {
                         if (acctKey.isNotBlank()) {
-                            database.messageDao().updateMessageStatusForAccount(acctKey, receiptId, DeliveryStatus.DELIVERED)
+                            database.messageDao().updateMineMessageStatusForRoomForAccount(acctKey, markerFromBare, receiptId, DeliveryStatus.DELIVERED)
                         } else {
-                            database.messageDao().updateMessageStatus(receiptId, DeliveryStatus.DELIVERED)
+                            database.messageDao().updateMineMessageStatusForRoom(markerFromBare, receiptId, DeliveryStatus.DELIVERED)
                         }
                     } catch (e: Exception) {
                         Log.e("XmppRepository", "[$acctKey] Failed to update receipt status: ${e.message}")
@@ -3387,13 +3412,13 @@ class XmppRepository(
                 ?: if (message.hasExtension("displayed", "urn:xmpp:chat-markers:0")) {
                     Regex("""<displayed[^>]*id=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(cachedXml ?: "")?.groupValues?.get(1)
                 } else null
-            if (!displayedId.isNullOrBlank()) {
+            if (!displayedId.isNullOrBlank() && canApplyMarker) {
                 scope.launch(Dispatchers.IO) {
                     try {
                         if (acctKey.isNotBlank()) {
-                            database.messageDao().updateMessageStatusForAccount(acctKey, displayedId, DeliveryStatus.READ)
+                            database.messageDao().updateMineMessageStatusForRoomForAccount(acctKey, markerFromBare, displayedId, DeliveryStatus.READ)
                         } else {
-                            database.messageDao().updateMessageStatus(displayedId, DeliveryStatus.READ)
+                            database.messageDao().updateMineMessageStatusForRoom(markerFromBare, displayedId, DeliveryStatus.READ)
                         }
                     } catch (e: Exception) {
                         Log.e("XmppRepository", "[$acctKey] Failed to update chat marker status: ${e.message}")
@@ -3407,6 +3432,57 @@ class XmppRepository(
             } catch (_: Exception) { null }
             if (pepFeedEvent != null) {
                 val eventFromBare = message.from?.asBareJid()?.toString().orEmpty()
+                val ownBareForPep = normalizeBareJid(acctKey.ifBlank { session.accountModel.jid })
+                val isOwnPepEvent = eventFromBare.isBlank() ||
+                    (ownBareForPep.isNotBlank() && eventFromBare.equals(ownBareForPep, ignoreCase = true))
+                if (isOwnPepEvent) {
+                    val bookmarkUpdate = com.ndregil.inchat.data.network.Xep0402BookmarksManager.parsePepEvent(pepFeedEvent)
+                    if (bookmarkUpdate != null) {
+                        session.smackMucManager.applyPepBookmarkUpdate(bookmarkUpdate)
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                bookmarkUpdate.retractedJids.forEach { retractedJid ->
+                                    val cleanRetracted = normalizeBareJid(retractedJid)
+                                    if (cleanRetracted.isNotBlank()) {
+                                        if (acctKey.isNotBlank()) {
+                                            database.roomDao().updateBookmarkForAccount(acctKey, cleanRetracted, false)
+                                            database.roomDao().updateAutoJoinForAccount(acctKey, cleanRetracted, false)
+                                            database.roomConfigDao().updateBookmarkForAccount(acctKey, cleanRetracted, false)
+                                            database.roomConfigDao().updateAutoJoinForAccount(acctKey, cleanRetracted, false)
+                                        } else {
+                                            database.roomDao().updateBookmark(cleanRetracted, false)
+                                            database.roomDao().updateAutoJoin(cleanRetracted, false)
+                                            database.roomConfigDao().updateBookmark(cleanRetracted, false)
+                                            database.roomConfigDao().updateAutoJoin(cleanRetracted, false)
+                                        }
+                                    }
+                                }
+                                bookmarkUpdate.updated.forEach { bm ->
+                                    val roomJid = bm.jid.toString()
+                                    val serverName = bm.name?.trim()?.takeIf { it.isNotBlank() } ?: roomJid.substringBefore("@")
+                                    val serverNick = bm.nickname?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                                        ?: session.accountModel.nickname.ifBlank { session.accountModel.username }
+                                    saveRoomLocally(
+                                        session = session,
+                                        roomJid = roomJid,
+                                        roomName = serverName,
+                                        nickname = serverNick,
+                                        isBookmarked = true,
+                                        isAutoJoin = bm.isAutoJoin,
+                                        password = bm.password,
+                                        overwriteNameFromServer = true,
+                                        overwriteNickFromServer = true,
+                                        overwritePasswordFromServer = true
+                                    )
+                                }
+                                Log.i("XmppRepository", "[$acctKey] Applied real-time XEP-0402 PEP bookmark update (updated=${bookmarkUpdate.updated.size}, retracted=${bookmarkUpdate.retractedJids.size})")
+                            } catch (e: Exception) {
+                                Log.w("XmppRepository", "[$acctKey] Failed applying XEP-0402 PEP bookmark update: ${e.message}")
+                            }
+                        }
+                        return@addAsyncStanzaListener
+                    }
+                }
                 if (session.blockedContactsManager.isBlocked(eventFromBare)) {
                     Log.i("XmppRepository", "[$acctKey] Ignored PEP feed event from blocked contact: $eventFromBare")
                     return@addAsyncStanzaListener
@@ -3452,10 +3528,23 @@ class XmppRepository(
                 "encrypted",
                 "eu.siacs.conversations.axolotl"
             )
+            val omemo2Ext = message.getExtension<org.jivesoftware.smack.packet.ExtensionElement>(
+                "encrypted",
+                "urn:xmpp:omemo:2"
+            )
             val hasOmemoLegacy = omemoLegacyExt != null
-            val hasOmemo2 = message.hasExtension("encrypted", "urn:xmpp:omemo:2")
+            val hasOmemo2 = omemo2Ext != null
             val hasOmemo = hasOmemoLegacy || hasOmemo2
-            val isOmemoKeyTransport = (omemoLegacyExt as? org.jivesoftware.smackx.omemo.element.OmemoElement)?.isKeyTransportElement == true
+            val isOmemoLegacyKeyTransport = (omemoLegacyExt as? org.jivesoftware.smackx.omemo.element.OmemoElement)?.isKeyTransportElement == true
+            val isOmemo2KeyTransport = if (omemo2Ext != null) {
+                val omemo2Xml = try {
+                    omemo2Ext.toXML(null as org.jivesoftware.smack.packet.XmlEnvironment?).toString()
+                } catch (_: Throwable) {
+                    cachedXml.orEmpty()
+                }
+                !omemo2Xml.contains("<payload", ignoreCase = true)
+            } else false
+            val isOmemoKeyTransport = isOmemoLegacyKeyTransport || isOmemo2KeyTransport
             val hasOpenPgp = message.hasExtension("openpgp", "urn:xmpp:openpgp:0")
             val preParsedOobUrl = if (message.hasExtension("x", "jabber:x:oob")) {
                 val xml = cachedXml ?: ""
@@ -3870,6 +3959,8 @@ class XmppRepository(
                     val isOobImage = oobUrl != null && com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(oobUrl)
 
                     val isVoice = bodyText.contains("🎤 Pesan Suara", ignoreCase = true) ||
+                        bodyText.contains("🎤 Voice", ignoreCase = true) ||
+                        (bodyText.trimStart().startsWith("🎤") && urls.isNotEmpty()) ||
                         urls.any { com.ndregil.inchat.util.MediaUrlUtils.isVoiceOrAudioUrl(it) }
 
                     val isImage = isOobImage || bodyImageUrl != null
@@ -3888,7 +3979,7 @@ class XmppRepository(
                     }
 
                     val voiceDuration = if (isVoice) {
-                        val durationMatch = Regex("\\((\\d+)d\\)").find(bodyText)
+                        val durationMatch = Regex("\\((\\d+)[a-zA-Z]{0,5}\\)").find(bodyText)
                         durationMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
                     } else null
 
@@ -3989,6 +4080,41 @@ class XmppRepository(
                         null
                     }
 
+                    val parsedDirectReply = if (!isOmemoDecryptPlaceholder) {
+                        com.ndregil.inchat.data.network.Xep0461ReplyHelper.parseReplyFromMessage(message, bodyText)
+                    } else {
+                        com.ndregil.inchat.data.network.Xep0461ReplyHelper.ParsedReply(null, null, null, null, bodyText)
+                    }
+                    val directCleanBody = if (parsedDirectReply.replyToMessageId != null) {
+                        parsedDirectReply.cleanBody.ifBlank { oobUrl ?: bodyText }
+                    } else {
+                        bodyText
+                    }
+                    val directUrls = if (parsedDirectReply.replyToMessageId != null) {
+                        com.ndregil.inchat.util.MediaUrlUtils.extractUrls(directCleanBody)
+                    } else urls
+                    val directBodyImageUrl = directUrls.firstOrNull { com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(it) }
+                    val directIsVoice = directCleanBody.contains("🎤 Pesan Suara", ignoreCase = true) ||
+                        directCleanBody.contains("🎤 Voice", ignoreCase = true) ||
+                        (directCleanBody.trimStart().startsWith("🎤") && directUrls.isNotEmpty()) ||
+                        directUrls.any { com.ndregil.inchat.util.MediaUrlUtils.isVoiceOrAudioUrl(it) }
+                    val directIsImage = isOobImage || directBodyImageUrl != null
+                    val directIsFile = directIsImage || oobUrl != null
+                    val directFileUrl = oobUrl ?: directBodyImageUrl ?: if (directIsVoice) directUrls.firstOrNull() else null
+                    val directFileName = if (directIsFile && !directFileUrl.isNullOrBlank()) {
+                        directFileUrl.substringAfterLast('/').substringBefore('?').substringBefore('#')
+                            .takeIf { it.isNotBlank() } ?: "Lampiran"
+                    } else null
+                    val directFileMime = when {
+                        directIsImage -> directFileUrl?.let { com.ndregil.inchat.util.MediaUrlUtils.inferImageMimeType(it) } ?: "image/*"
+                        directIsVoice -> "audio/mp4"
+                        directIsFile -> directFileUrl?.let { com.ndregil.inchat.util.MediaUrlUtils.inferFileMimeType(it) } ?: "application/octet-stream"
+                        else -> null
+                    }
+                    val directVoiceDuration = if (directIsVoice) {
+                        Regex("\\((\\d+)[a-zA-Z]{0,5}\\)").find(directCleanBody)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
+                    } else null
+
                     val effectiveSenderJid = if (isSentByMe) myJid else fromStr
                     val xmppMsg = XmppMessage(
                         accountJid = acctKey,
@@ -4005,26 +4131,29 @@ class XmppRepository(
                                 ?: ClientRegistryManager.getCachedCaps(cleanTargetBareJid)
                                 ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", effectiveSenderJid)
                         },
-                        body = bodyText,
+                        body = directCleanBody,
                         timestamp = stanzaTimestamp,
                         isMine = isSentByMe,
                         messageType = when {
                             isOmemoDecryptPlaceholder -> MessageType.OMEMO_DECRYPT_FAILED
-                            isVoice -> MessageType.VOICE
-                            isFile -> MessageType.FILE
+                            directIsVoice -> MessageType.VOICE
+                            directIsFile -> MessageType.FILE
                             else -> MessageType.CHAT
                         },
-                        status = DeliveryStatus.DELIVERED,
-                        fileUrl = fileUrl,
-                        fileMimeType = inferredFileMime,
-                        fileName = inferredFileName,
-                        voiceDurationSeconds = voiceDuration,
-                        isHistory = isDelayedHistory,
+                        status = if (isSentByMe) DeliveryStatus.SENT else DeliveryStatus.DELIVERED,
+                        replyToMessageId = parsedDirectReply.replyToMessageId,
+                        replyToSender = parsedDirectReply.replyToSender,
+                        replyToText = parsedDirectReply.replyToText,
+                        fileUrl = directFileUrl,
+                        fileMimeType = directFileMime,
+                        fileName = directFileName,
+                        voiceDurationSeconds = directVoiceDuration,
+                        isHistory = false,
                         serverMsgId = serverMsgId,
                         stanzaId = rawStanzaId
                     )
 
-                    Log.i("XmppRepository", "[$acctKey] Received 1-on-1 direct message (isMine=$isSentByMe) for [$targetRoomJid]: $bodyText (isImage=$isImage)")
+                    Log.i("XmppRepository", "[$acctKey] Received 1-on-1 direct message (isMine=$isSentByMe) for [$targetRoomJid]: $directCleanBody (isImage=$directIsImage)")
                     processIncomingMessage(xmppMsg, acctKey)
                 } catch (e: CancellationException) {
                     throw e
@@ -4037,6 +4166,142 @@ class XmppRepository(
         Log.i("XmppRepository", "[$acctKey] StanzaListener attached to connection ${conn.user} for direct messages & whispers")
     }
 
+    private fun handleIncomingCarbonMessage(
+        session: XmppAccountSession,
+        direction: org.jivesoftware.smackx.carbons.packet.CarbonExtension.Direction,
+        carbonMessage: org.jivesoftware.smack.packet.Message
+    ) {
+        val acctKey = session.accountJid
+        if (carbonMessage.type == org.jivesoftware.smack.packet.Message.Type.groupchat) return
+        // OMEMO carbon copies are decrypted and routed by OmemoEncryptionManager.onOmemoCarbonCopyReceived
+        if (carbonMessage.hasExtension("encrypted", "eu.siacs.conversations.axolotl") ||
+            carbonMessage.hasExtension("encrypted", "urn:xmpp:omemo:2")
+        ) {
+            return
+        }
+        val isSentByMe = direction == org.jivesoftware.smackx.carbons.packet.CarbonExtension.Direction.sent
+        val myJid = session.accountModel.jid.ifBlank { acctKey }
+        val myBareJid = normalizeBareJid(myJid)
+        val targetRoomJid = if (isSentByMe) {
+            carbonMessage.to?.asBareJid()?.toString()
+        } else {
+            carbonMessage.from?.asBareJid()?.toString()
+        }?.trim()?.takeIf { it.isNotBlank() } ?: return
+        if (targetRoomJid.equals(myBareJid, ignoreCase = true)) return
+        if (!isSentByMe && session.blockedContactsManager.isBlocked(targetRoomJid)) return
+
+        val rawOobUrl = if (carbonMessage.hasExtension("x", "jabber:x:oob")) {
+            val xml = try { carbonMessage.toXML().toString() } catch (_: Throwable) { "" }
+            Regex("""<x[^>]*xmlns=['"]jabber:x:oob['"][^>]*>\s*<url>([^<]+)</url>""", RegexOption.IGNORE_CASE)
+                .find(xml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+        } else null
+        val rawBody = carbonMessage.body?.takeIf { it.isNotBlank() } ?: rawOobUrl ?: return
+        if (isInternalControlPayload(carbonMessage.subject, rawBody.trim())) return
+
+        val rawStanzaId = carbonMessage.stanzaId?.trim()?.ifBlank { null }
+        val serverMsgId = try {
+            org.jivesoftware.smackx.sid.element.StanzaIdElement.getStanzaId(carbonMessage)?.id?.trim()?.ifBlank { null }
+        } catch (_: Throwable) {
+            null
+        }
+        val dedupId = rawStanzaId ?: serverMsgId?.let { "mam_$it" }
+        if (!dedupId.isNullOrBlank()) {
+            val alreadySeen = synchronized(session.processedStanzaIdsLock) {
+                if (session.processedStanzaIds.containsKey(dedupId)) {
+                    true
+                } else {
+                    session.processedStanzaIds[dedupId] = true
+                    false
+                }
+            }
+            if (alreadySeen) return
+        }
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                val parsedReply = com.ndregil.inchat.data.network.Xep0461ReplyHelper.parseReplyFromMessage(carbonMessage, rawBody)
+                val cleanBody = if (parsedReply.replyToMessageId != null) {
+                    parsedReply.cleanBody.ifBlank { rawOobUrl ?: rawBody }
+                } else rawBody
+                val urls = com.ndregil.inchat.util.MediaUrlUtils.extractUrls(cleanBody)
+                val bodyImageUrl = urls.firstOrNull { com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(it) }
+                val isOobImage = rawOobUrl != null && com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(rawOobUrl)
+                val isVoice = cleanBody.contains("🎤 Pesan Suara", ignoreCase = true) ||
+                    cleanBody.contains("🎤 Voice", ignoreCase = true) ||
+                    (cleanBody.trimStart().startsWith("🎤") && urls.isNotEmpty()) ||
+                    urls.any { com.ndregil.inchat.util.MediaUrlUtils.isVoiceOrAudioUrl(it) }
+                val isImage = isOobImage || bodyImageUrl != null
+                val isFile = isImage || rawOobUrl != null
+                val fileUrl = rawOobUrl ?: bodyImageUrl ?: if (isVoice) urls.firstOrNull() else null
+                val inferredFileName = if (isFile && !fileUrl.isNullOrBlank()) {
+                    fileUrl.substringAfterLast('/').substringBefore('?').substringBefore('#')
+                        .takeIf { it.isNotBlank() } ?: "Lampiran"
+                } else null
+                val voiceDuration = if (isVoice) {
+                    Regex("\\((\\d+)[a-zA-Z]{0,5}\\)").find(cleanBody)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
+                } else null
+
+                val cleanTargetBare = targetRoomJid.substringBefore("/").trim()
+                val contactMatch = findContactByBareJid(cleanTargetBare, acctKey)
+                val msgNick = if (isSentByMe) null else extractMessageNickname(carbonMessage)
+                val senderNick = if (isSentByMe) {
+                    session.accountModel.nickname.ifBlank { session.accountModel.username }
+                } else {
+                    resolveDirectContactName(cleanTargetBare, msgNick, acctKey)
+                }
+                val effectiveSenderJid = if (isSentByMe) myJid else (carbonMessage.from?.toString() ?: targetRoomJid)
+                val timestamp = DelayInformationManager.getDelayInformation(carbonMessage)?.stamp?.time
+                    ?: System.currentTimeMillis()
+                val xmppMsg = XmppMessage(
+                    accountJid = acctKey,
+                    id = dedupId ?: "carbon_${timestamp}_${targetRoomJid.hashCode()}_${cleanBody.hashCode()}",
+                    roomJid = targetRoomJid,
+                    senderNickname = senderNick,
+                    senderJid = effectiveSenderJid,
+                    avatarKey = effectiveSenderJid,
+                    senderClientCaps = if (isSentByMe) {
+                        buildOwnClientCaps(acctKey)
+                    } else {
+                        contactMatch?.clientCaps?.takeIf { it.hasClientInfo() }
+                            ?: ClientRegistryManager.getCachedCaps(effectiveSenderJid)
+                            ?: ClientRegistryManager.getCachedCaps(cleanTargetBare)
+                            ?: com.ndregil.inchat.data.model.ClientCaps.resolveFor("", effectiveSenderJid)
+                    },
+                    body = cleanBody,
+                    timestamp = timestamp,
+                    isMine = isSentByMe,
+                    messageType = when {
+                        isVoice -> MessageType.VOICE
+                        isFile -> MessageType.FILE
+                        else -> MessageType.CHAT
+                    },
+                    status = if (isSentByMe) DeliveryStatus.SENT else DeliveryStatus.DELIVERED,
+                    replyToMessageId = parsedReply.replyToMessageId,
+                    replyToSender = parsedReply.replyToSender,
+                    replyToText = parsedReply.replyToText,
+                    fileUrl = fileUrl,
+                    fileMimeType = when {
+                        isImage -> fileUrl?.let { com.ndregil.inchat.util.MediaUrlUtils.inferImageMimeType(it) } ?: "image/*"
+                        isVoice -> "audio/mp4"
+                        isFile -> fileUrl?.let { com.ndregil.inchat.util.MediaUrlUtils.inferFileMimeType(it) } ?: "application/octet-stream"
+                        else -> null
+                    },
+                    fileName = inferredFileName,
+                    voiceDurationSeconds = voiceDuration,
+                    isHistory = false,
+                    serverMsgId = serverMsgId,
+                    stanzaId = rawStanzaId
+                )
+                Log.i("XmppRepository", "[$acctKey] Received XEP-0280 carbon ($direction) for [$targetRoomJid]")
+                processIncomingMessage(xmppMsg, acctKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "[$acctKey] Failed handling XEP-0280 carbon: ${e.message}", e)
+            }
+        }
+    }
+
     private fun setupReceiptListener(session: XmppAccountSession, connection: org.jivesoftware.smack.XMPPConnection) {
         val acctKey = session.accountJid
         synchronized(session.listenerAttachLock) {
@@ -4045,13 +4310,17 @@ class XmppRepository(
         }
         val receiptManager = org.jivesoftware.smackx.receipts.DeliveryReceiptManager.getInstanceFor(connection)
         receiptManager.addReceiptReceivedListener { fromJid, _, receiptId, _ ->
+            val receiptRoomBare = fromJid?.asBareJid()?.toString().orEmpty()
+            if (receiptRoomBare.isBlank() || session.blockedContactsManager.isBlocked(receiptRoomBare)) {
+                return@addReceiptReceivedListener
+            }
             Log.d("XmppRepository", "[$acctKey] Received delivery receipt for message $receiptId from $fromJid")
             scope.launch {
                 try {
                     if (acctKey.isNotBlank()) {
-                        database.messageDao().updateMessageStatusForAccount(acctKey, receiptId, DeliveryStatus.DELIVERED)
+                        database.messageDao().updateMineMessageStatusForRoomForAccount(acctKey, receiptRoomBare, receiptId, DeliveryStatus.DELIVERED)
                     } else {
-                        database.messageDao().updateMessageStatus(receiptId, DeliveryStatus.DELIVERED)
+                        database.messageDao().updateMineMessageStatusForRoom(receiptRoomBare, receiptId, DeliveryStatus.DELIVERED)
                     }
                 } catch (e: Exception) {
                     Log.e("XmppRepository", "[$acctKey] Failed to update message status on receipt: ${e.message}")
@@ -4147,9 +4416,12 @@ class XmppRepository(
 
                 val liveMucNick = session.smackMucManager.getMultiUserChat(canonicalRoomJid)?.nickname?.toString()
                 val storedRoomNick = roomLookup?.myNickname
-                val effectiveIsMine = msg.isMine ||
-                    (!liveMucNick.isNullOrBlank() && msg.senderNickname.equals(liveMucNick, ignoreCase = true)) ||
-                    (!storedRoomNick.isNullOrBlank() && msg.senderNickname.equals(storedRoomNick, ignoreCase = true))
+                val effectiveIsMine = msg.isMine || (
+                    isGroupRoom && (
+                        (!liveMucNick.isNullOrBlank() && msg.senderNickname.equals(liveMucNick, ignoreCase = true)) ||
+                        (!storedRoomNick.isNullOrBlank() && msg.senderNickname.equals(storedRoomNick, ignoreCase = true))
+                    )
+                )
 
                 val withCaps = when {
                     effectiveIsMine -> msg.copy(senderClientCaps = buildOwnClientCaps(acct))
@@ -4315,9 +4587,9 @@ class XmppRepository(
                 } else if (!existingRoom.isGroupChat && !finalMsg.isMine && finalMsg.senderNickname.isNotBlank()) {
                     val rawLocalpart = existingRoom.jid.substringBefore("@")
                     val resolvedName = finalMsg.senderNickname
-                    if (existingRoom.name != resolvedName &&
-                        (existingRoom.name.equals(rawLocalpart, ignoreCase = true) ||
-                            !resolvedName.equals(rawLocalpart, ignoreCase = true))
+                    if ((existingRoom.name.isBlank() || existingRoom.name.equals(rawLocalpart, ignoreCase = true)) &&
+                        existingRoom.name != resolvedName &&
+                        !resolvedName.equals(rawLocalpart, ignoreCase = true)
                     ) {
                         database.roomDao().updateRoomNameForAccount(acct, existingRoom.jid, resolvedName)
                     }
@@ -4426,7 +4698,8 @@ class XmppRepository(
                     finalMsg.messageType != MessageType.SYSTEM_TOPIC &&
                     (finalMsg.body.isNotBlank() || !finalMsg.fileName.isNullOrBlank())
                 ) {
-                    val isRecent = (System.currentTimeMillis() - finalMsg.timestamp) < 30_000L
+                    val msgAgeMs = System.currentTimeMillis() - finalMsg.timestamp
+                    val isRecent = msgAgeMs < 30_000L || (!isGroupRoom && msgAgeMs < 24 * 60 * 60 * 1000L)
                     if (isRecent) {
                         FcmPushManager.ensureInitialized(context)
                         val roomConfig = if (acct.isNotBlank()) {
@@ -5545,6 +5818,7 @@ class XmppRepository(
         val isVoice = !isOmemoDecryptFailed && (
             cleanBody.contains("🎤 Pesan Suara", ignoreCase = true) ||
                 cleanBody.contains("🎤 Voice", ignoreCase = true) ||
+                (cleanBody.trimStart().startsWith("🎤") && bodyFirstUrl != null) ||
                 urls.any { com.ndregil.inchat.util.MediaUrlUtils.isVoiceOrAudioUrl(it) }
             )
         val isImage = !isOmemoDecryptFailed && (isOobImage || bodyImageUrl != null)
@@ -5560,7 +5834,7 @@ class XmppRepository(
                 ?: AppRes.str(context, "omemo_default_attachment_name")
         } else null
         val voiceDuration = if (isVoice) {
-            Regex("\\((\\d+)d\\)").find(cleanBody)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
+            Regex("\\((\\d+)[a-zA-Z]{0,5}\\)").find(cleanBody)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
         } else null
 
         val cleanExplicitId = existingId?.trim()?.ifBlank { null }
@@ -5655,6 +5929,7 @@ class XmppRepository(
         var success = false
         try {
             val roomMutex = session.mamSyncMutexes.getOrPut(jobKey) { Mutex() }
+            val passSuccessRef = java.util.concurrent.atomic.AtomicBoolean(false)
             val job = scope.launch(Dispatchers.IO) {
                 var passSuccess = false
                 try {
@@ -5685,6 +5960,7 @@ class XmppRepository(
                     Log.w("XmppRepository", "[$acct] MAM Sync exception for $canonicalJid: ${e.message}")
                     passSuccess = false
                 } finally {
+                    passSuccessRef.set(passSuccess)
                     session.activeMamSyncRooms.remove(jobKey)
                     session.pendingPostOmemoMamSync.remove(jobKey)
                     session.mamSyncJobs.remove(jobKey)
@@ -5693,7 +5969,7 @@ class XmppRepository(
             session.mamSyncJobs[jobKey] = job
             jobStarted = true
             job.join()
-            success = job.isCompleted && !job.isCancelled
+            success = passSuccessRef.get() && !job.isCancelled
         } catch (e: Exception) {
             success = false
         } finally {
@@ -5744,7 +6020,18 @@ class XmppRepository(
         } else {
             database.messageDao().getNonSystemMessageCountSync(canonicalJid)
         }
-        val forceInitialLoad = isGroup && (localCount < 20 || nonSystemCount == 0)
+        val incomingNonSystemCount = if (!isGroup) {
+            if (acct.isNotBlank()) {
+                database.messageDao().getNonSystemIncomingMessageCountSyncForAccount(acct, canonicalJid)
+            } else {
+                database.messageDao().getNonSystemIncomingMessageCountSync(canonicalJid)
+            }
+        } else 0
+        val forceInitialLoad = if (isGroup) {
+            localCount < 20 || nonSystemCount == 0
+        } else {
+            localCount == 0 || (incomingNonSystemCount == 0 && nonSystemCount < 5)
+        }
         val effectiveSince = if (forceInitialLoad) {
             0L
         } else if (earliestFailedTs != null && earliestFailedTs > 0L) {
@@ -5791,6 +6078,18 @@ class XmppRepository(
                                     as? org.jivesoftware.smackx.omemo.element.OmemoElement
                                 if (omemoExt != null && omemoExt.isKeyTransportElement) {
                                     return@forEach
+                                }
+                                val omemo2MamExt = smackMsg.getExtension<org.jivesoftware.smack.packet.ExtensionElement>(
+                                    "encrypted",
+                                    "urn:xmpp:omemo:2"
+                                )
+                                if (omemo2MamExt != null && smackMsg.body.isNullOrBlank()) {
+                                    val xml = try {
+                                        omemo2MamExt.toXML(null as org.jivesoftware.smack.packet.XmlEnvironment?).toString()
+                                    } catch (_: Throwable) { "" }
+                                    if (!xml.contains("<payload", ignoreCase = true)) {
+                                        return@forEach
+                                    }
                                 }
 
                                 val existingId = smackMsg.stanzaId?.trim()?.ifBlank { null }
@@ -7185,7 +7484,7 @@ class XmppRepository(
         val bareTargetJid = if (!isGroup) omemoEncryptionManager.toBareJid(cleanJid) else cleanJid
         val urls = com.ndregil.inchat.util.MediaUrlUtils.extractUrls(text)
         val standaloneImageUrl = urls.firstOrNull { com.ndregil.inchat.util.MediaUrlUtils.isKnownImageUrl(it) }
-        val isStandaloneUrl = text.trim().startsWith("http", ignoreCase = true) && urls.size == 1 && !text.trim().contains(" ")
+        val isStandaloneUrl = text.trim().startsWith("http", ignoreCase = true) && urls.size == 1 && !text.trim().contains(Regex("\\s"))
         val stanzaId = java.util.UUID.randomUUID().toString()
         val timestamp = System.currentTimeMillis()
         val isImage = standaloneImageUrl != null
@@ -7311,7 +7610,14 @@ class XmppRepository(
             }
         }
 
-        val isUrlFinal = textToSend.trim().startsWith("http")
+        val isUrlFinal = textToSend.trim().startsWith("http", ignoreCase = true)
+        val replyWire = com.ndregil.inchat.data.network.Xep0461ReplyHelper.buildReplyWireBody(
+            cleanBody = textToSend,
+            replyToMessageId = replyToMessageId,
+            replyToSender = replyToSender,
+            replyToText = replyToText,
+            useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
+        )
 
         if (isOmemoActive && !isGroup) {
             val connection = if (session.smackConnectionManager.isConnected() && session.smackConnectionManager.isAuthenticated()) {
@@ -7322,29 +7628,45 @@ class XmppRepository(
                 val reason = "Koneksi XMPP terputus. Pesan OMEMO tidak dikirim dalam teks biasa."
                 if (acct.isNotBlank()) {
                     database.messageDao().updateMessageFailureForAccount(
-                        acct, stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                        acct, stanzaId, DeliveryStatus.FAILED, false, cleanBodyForStorage
                     )
-                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $cleanBodyForStorage", timestamp, 0)
                 } else {
                     database.messageDao().updateMessageFailure(
-                        stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                        stanzaId, DeliveryStatus.FAILED, false, cleanBodyForStorage
                     )
-                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $cleanBodyForStorage", timestamp, 0)
                 }
+                _autoJoinEvents.emit("Gagal OMEMO: $reason")
                 checkAndReconnectIfNeeded(targetAccountJid = acct)
                 return@withContext SendMessageOutcome.Failed(reason, stanzaId)
             }
 
             val encRes = omemoEncryptionManager.encryptDirectMessage(
                 targetBareJidStr = bareTargetJid,
-                plaintext = textToSend,
+                plaintext = replyWire.wireBody,
                 stanzaId = stanzaId,
                 accountJid = acct
             )
 
             if (encRes.isSuccess) {
                 return@withContext try {
-                    connection.sendStanza(encRes.getOrNull()!!)
+                    val encStanza = encRes.getOrNull()!!.apply {
+                        com.ndregil.inchat.data.network.Xep0461ReplyHelper.attachReplyExtensions(
+                            message = this,
+                            replyToMessageId = replyToMessageId,
+                            replyToTargetJid = replyToTargetJid ?: bareTargetJid,
+                            fallbackEndCodePoints = replyWire.fallbackEndCodePoints
+                        )
+                        if (!hasExtension("markable", "urn:xmpp:chat-markers:0")) {
+                            addExtension(
+                                org.jivesoftware.smack.packet.StandardExtensionElement
+                                    .builder("markable", "urn:xmpp:chat-markers:0")
+                                    .build()
+                            )
+                        }
+                    }
+                    connection.sendStanza(encStanza)
                     if (acct.isNotBlank()) {
                         database.messageDao().updateMessageStatusAndEncryptedForAccount(acct, stanzaId, DeliveryStatus.SENT, true)
                     } else {
@@ -7357,15 +7679,16 @@ class XmppRepository(
                     Log.e("XmppRepository", "[$acct] Failed sending OMEMO stanza to $bareTargetJid: $reason", e)
                     if (acct.isNotBlank()) {
                         database.messageDao().updateMessageFailureForAccount(
-                            acct, stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                            acct, stanzaId, DeliveryStatus.FAILED, false, cleanBodyForStorage
                         )
-                        database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                        database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $cleanBodyForStorage", timestamp, 0)
                     } else {
                         database.messageDao().updateMessageFailure(
-                            stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                            stanzaId, DeliveryStatus.FAILED, false, cleanBodyForStorage
                         )
-                        database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                        database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $cleanBodyForStorage", timestamp, 0)
                     }
+                    _autoJoinEvents.emit("Gagal OMEMO: $reason")
                     SendMessageOutcome.Failed(reason, stanzaId)
                 }
             } else {
@@ -7374,14 +7697,14 @@ class XmppRepository(
                 Log.w("XmppRepository", "[$acct] OMEMO encryption blocked/failed for $bareTargetJid (NO plaintext fallback): $reason")
                 if (acct.isNotBlank()) {
                     database.messageDao().updateMessageFailureForAccount(
-                        acct, stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                        acct, stanzaId, DeliveryStatus.FAILED, false, cleanBodyForStorage
                     )
-                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: $cleanBodyForStorage", timestamp, 0)
                 } else {
                     database.messageDao().updateMessageFailure(
-                        stanzaId, DeliveryStatus.FAILED, false, "$text\n⚠️ Gagal OMEMO: $reason"
+                        stanzaId, DeliveryStatus.FAILED, false, cleanBodyForStorage
                     )
-                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $text", timestamp, 0)
+                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: $cleanBodyForStorage", timestamp, 0)
                 }
                 return@withContext when (ex) {
                     is OmemoUnsupportedContactException -> SendMessageOutcome.OmemoUnsupported(reason, stanzaId)
@@ -7391,19 +7714,15 @@ class XmppRepository(
                         reason = reason,
                         failedMessageId = stanzaId
                     )
-                    else -> SendMessageOutcome.Failed(reason, stanzaId)
+                    else -> {
+                        _autoJoinEvents.emit("Gagal OMEMO: $reason")
+                        SendMessageOutcome.Failed(reason, stanzaId)
+                    }
                 }
             }
         }
 
         var isSentSuccessfully = false
-        val replyWire = com.ndregil.inchat.data.network.Xep0461ReplyHelper.buildReplyWireBody(
-            cleanBody = textToSend,
-            replyToMessageId = replyToMessageId,
-            replyToSender = replyToSender,
-            replyToText = replyToText,
-            useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
-        )
 
         if (!isSentSuccessfully && session.smackConnectionManager.isConnected() && session.smackMucManager.isRoomJoined(cleanJid)) {
             val sendRes = session.smackMucManager.sendMessage(
@@ -7429,7 +7748,7 @@ class XmppRepository(
                     val msgStanza = org.jivesoftware.smack.packet.Message(targetJid, org.jivesoftware.smack.packet.Message.Type.chat).apply {
                         body = replyWire.wireBody
                         setStanzaId(stanzaId)
-                        if (isUrlFinal) {
+                        if (isUrlFinal && isStandaloneUrl) {
                             val oob = org.jivesoftware.smack.packet.StandardExtensionElement
                                 .builder("x", "jabber:x:oob")
                                 .addElement("url", textToSend.trim())
@@ -7448,6 +7767,13 @@ class XmppRepository(
                             )
                         ) {
                             org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
+                        }
+                        if (!hasExtension("markable", "urn:xmpp:chat-markers:0")) {
+                            addExtension(
+                                org.jivesoftware.smack.packet.StandardExtensionElement
+                                    .builder("markable", "urn:xmpp:chat-markers:0")
+                                    .build()
+                            )
                         }
                     }
                     conn.sendStanza(msgStanza)
@@ -7986,7 +8312,7 @@ class XmppRepository(
                 senderNickname = displayNickFallback,
                 avatarKey = myJidFallback,
                 senderClientCaps = buildOwnClientCaps(acct),
-                body = "$label\n⚠️ Gagal OMEMO: $reason",
+                body = label,
                 timestamp = now,
                 isMine = true,
                 messageType = MessageType.FILE,
@@ -8147,16 +8473,38 @@ class XmppRepository(
                         }
                     }
 
+                    val fileReplyWire = com.ndregil.inchat.data.network.Xep0461ReplyHelper.buildReplyWireBody(
+                        cleanBody = bodyText,
+                        replyToMessageId = replyToMessageId,
+                        replyToSender = replyToSender,
+                        replyToText = replyToText,
+                        useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
+                    )
                     if (isOmemoActive && !isGroup) {
                         val encRes = omemoEncryptionManager.encryptDirectMessage(
                             targetBareJidStr = bareTargetJid,
-                            plaintext = bodyText,
+                            plaintext = fileReplyWire.wireBody,
                             stanzaId = stanzaId,
                             accountJid = acct
                         )
                         if (encRes.isSuccess) {
                             try {
-                                connection.sendStanza(encRes.getOrNull()!!)
+                                val encStanza = encRes.getOrNull()!!.apply {
+                                    com.ndregil.inchat.data.network.Xep0461ReplyHelper.attachReplyExtensions(
+                                        message = this,
+                                        replyToMessageId = replyToMessageId,
+                                        replyToTargetJid = replyToTargetJid ?: bareTargetJid,
+                                        fallbackEndCodePoints = fileReplyWire.fallbackEndCodePoints
+                                    )
+                                    if (!hasExtension("markable", "urn:xmpp:chat-markers:0")) {
+                                        addExtension(
+                                            org.jivesoftware.smack.packet.StandardExtensionElement
+                                                .builder("markable", "urn:xmpp:chat-markers:0")
+                                                .build()
+                                        )
+                                    }
+                                }
+                                connection.sendStanza(encStanza)
                                 if (acct.isNotBlank()) {
                                     database.messageDao().updateMessageStatusAndEncryptedForAccount(acct, stanzaId, DeliveryStatus.SENT, true)
                                 } else {
@@ -8171,16 +8519,19 @@ class XmppRepository(
                                         stanzaId,
                                         DeliveryStatus.FAILED,
                                         false,
-                                        "$bodyText\n⚠️ Gagal OMEMO: $reason"
+                                        bodyText
                                     )
+                                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Berkas] ${uploaded.fileName}", now, 0)
                                 } else {
                                     database.messageDao().updateMessageFailure(
                                         stanzaId,
                                         DeliveryStatus.FAILED,
                                         false,
-                                        "$bodyText\n⚠️ Gagal OMEMO: $reason"
+                                        bodyText
                                     )
+                                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Berkas] ${uploaded.fileName}", now, 0)
                                 }
+                                _autoJoinEvents.emit("Gagal OMEMO: $reason")
                                 return@fold SendMessageOutcome.Failed(reason, stanzaId)
                             }
                         } else {
@@ -8192,15 +8543,17 @@ class XmppRepository(
                                     stanzaId,
                                     DeliveryStatus.FAILED,
                                     false,
-                                    "$bodyText\n⚠️ Gagal OMEMO: $reason"
+                                    bodyText
                                 )
+                                database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Berkas] ${uploaded.fileName}", now, 0)
                             } else {
                                 database.messageDao().updateMessageFailure(
                                     stanzaId,
                                     DeliveryStatus.FAILED,
                                     false,
-                                    "$bodyText\n⚠️ Gagal OMEMO: $reason"
+                                    bodyText
                                 )
+                                database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Berkas] ${uploaded.fileName}", now, 0)
                             }
                             return@fold when (ex) {
                                 is OmemoUnsupportedContactException -> SendMessageOutcome.OmemoUnsupported(reason, stanzaId)
@@ -8220,13 +8573,6 @@ class XmppRepository(
 
                     var sentSuccessfully = false
                     var failureReason = "Gagal mengirim berkas."
-                    val fileReplyWire = com.ndregil.inchat.data.network.Xep0461ReplyHelper.buildReplyWireBody(
-                        cleanBody = bodyText,
-                        replyToMessageId = replyToMessageId,
-                        replyToSender = replyToSender,
-                        replyToText = replyToText,
-                        useMentionFallback = cleanJid.equals(JELAJAH_MUC_JID, ignoreCase = true)
-                    )
                     if (session.smackMucManager.isRoomJoined(cleanJid)) {
                         val sendRes = session.smackMucManager.sendMessage(
                             roomJid = cleanJid,
@@ -8265,6 +8611,13 @@ class XmppRepository(
                                     fallbackEndCodePoints = fileReplyWire.fallbackEndCodePoints
                                 )
                                 org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
+                                if (!hasExtension("markable", "urn:xmpp:chat-markers:0")) {
+                                    addExtension(
+                                        org.jivesoftware.smack.packet.StandardExtensionElement
+                                            .builder("markable", "urn:xmpp:chat-markers:0")
+                                            .build()
+                                    )
+                                }
                             }
                             connection.sendStanza(directMsg)
                             sentSuccessfully = true
@@ -8338,6 +8691,7 @@ class XmppRepository(
 
         suspend fun insertFailedVoice(reason: String, url: String = "file://${audioFile.absolutePath}") {
             val baseLabel = "🎤 Pesan Suara (${durationSeconds}d)"
+            val failedPreview = if (isOmemoActive) "⚠️ Gagal OMEMO: [Pesan Suara]" else "⚠️ Gagal: [Pesan Suara]"
             val failedMsg = XmppMessage(
                 id = msgId,
                 roomJid = cleanJid,
@@ -8345,7 +8699,7 @@ class XmppRepository(
                 senderNickname = myNickname,
                 avatarKey = myJidFallback,
                 senderClientCaps = buildOwnClientCaps(acct),
-                body = "$baseLabel\n⚠️ Gagal OMEMO: $reason",
+                body = baseLabel,
                 timestamp = now,
                 isMine = true,
                 messageType = MessageType.VOICE,
@@ -8361,9 +8715,9 @@ class XmppRepository(
             session.incomingMessageMutex.withLock {
                 database.messageDao().insertMessage(failedMsg.toEntity(acct))
                 if (acct.isNotBlank()) {
-                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, failedPreview, now, 0)
                 } else {
-                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
+                    database.roomDao().updateLastMessage(cleanJid, failedPreview, now, 0)
                 }
             }
         }
@@ -8408,14 +8762,19 @@ class XmppRepository(
                 finalUrl = uploadedUrl
             }.onFailure {
                 uploadFailedReason = it.message ?: "Gagal mengunggah pesan suara"
-                Log.w("XmppRepository", "[$acct] XEP-0363 voice upload fallback to local URI: ${it.message}")
+                Log.w("XmppRepository", "[$acct] XEP-0363 voice upload failed: ${it.message}")
             }
+        } else {
+            uploadFailedReason = "Koneksi XMPP terputus."
         }
 
-        if (isOmemoActive && !finalUrl.startsWith("http", ignoreCase = true)) {
+        if (!finalUrl.startsWith("http", ignoreCase = true)) {
             val reason = uploadFailedReason ?: "Gagal mengunggah pesan suara ke server XEP-0363."
             insertFailedVoice(reason)
-            _autoJoinEvents.emit("Pesan suara tidak dikirim (OMEMO): $reason")
+            _autoJoinEvents.emit(
+                if (isOmemoActive) "Pesan suara tidak dikirim (OMEMO): $reason"
+                else "Gagal mengunggah pesan suara: $reason"
+            )
             return@withContext SendMessageOutcome.Failed(reason, msgId)
         }
 
@@ -8457,10 +8816,13 @@ class XmppRepository(
             if (connection == null || !connection.isAuthenticated) {
                 val reason = "Koneksi XMPP terputus. Pesan suara OMEMO tidak dikirim."
                 if (acct.isNotBlank()) {
-                    database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                    database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, body)
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
                 } else {
-                    database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                    database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, body)
+                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
                 }
+                _autoJoinEvents.emit("Gagal OMEMO: $reason")
                 return@withContext SendMessageOutcome.Failed(reason, msgId)
             }
             val encRes = omemoEncryptionManager.encryptDirectMessage(
@@ -8471,7 +8833,16 @@ class XmppRepository(
             )
             return@withContext if (encRes.isSuccess) {
                 try {
-                    connection.sendStanza(encRes.getOrNull()!!)
+                    val encStanza = encRes.getOrNull()!!.apply {
+                        if (!hasExtension("markable", "urn:xmpp:chat-markers:0")) {
+                            addExtension(
+                                org.jivesoftware.smack.packet.StandardExtensionElement
+                                    .builder("markable", "urn:xmpp:chat-markers:0")
+                                    .build()
+                            )
+                        }
+                    }
+                    connection.sendStanza(encStanza)
                     if (acct.isNotBlank()) {
                         database.messageDao().updateMessageStatusAndEncryptedForAccount(acct, msgId, DeliveryStatus.SENT, true)
                     } else {
@@ -8481,19 +8852,24 @@ class XmppRepository(
                 } catch (e: Exception) {
                     val reason = "Gagal mengirim pesan suara OMEMO: ${e.message ?: "kesalahan jaringan"}"
                     if (acct.isNotBlank()) {
-                        database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                        database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, body)
+                        database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
                     } else {
-                        database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                        database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, body)
+                        database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
                     }
+                    _autoJoinEvents.emit("Gagal OMEMO: $reason")
                     SendMessageOutcome.Failed(reason, msgId)
                 }
             } else {
                 val ex = encRes.exceptionOrNull()
                 val reason = omemoEncryptionManager.resolveExceptionMessage(ex)
                 if (acct.isNotBlank()) {
-                    database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                    database.messageDao().updateMessageFailureForAccount(acct, msgId, DeliveryStatus.FAILED, false, body)
+                    database.roomDao().updateLastMessageForAccount(acct, cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
                 } else {
-                    database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, "$body\n⚠️ Gagal OMEMO: $reason")
+                    database.messageDao().updateMessageFailure(msgId, DeliveryStatus.FAILED, false, body)
+                    database.roomDao().updateLastMessage(cleanJid, "⚠️ Gagal OMEMO: [Pesan Suara]", now, 0)
                 }
                 when (ex) {
                     is OmemoUnsupportedContactException -> SendMessageOutcome.OmemoUnsupported(reason, msgId)
@@ -8536,6 +8912,13 @@ class XmppRepository(
                         )
                     }
                     org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
+                    if (!hasExtension("markable", "urn:xmpp:chat-markers:0")) {
+                        addExtension(
+                            org.jivesoftware.smack.packet.StandardExtensionElement
+                                .builder("markable", "urn:xmpp:chat-markers:0")
+                                .build()
+                        )
+                    }
                 }
                 connection.sendStanza(directMsg)
                 sentOk = true

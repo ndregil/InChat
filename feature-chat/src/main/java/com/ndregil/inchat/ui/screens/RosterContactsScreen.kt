@@ -1111,7 +1111,7 @@ fun RosterContactListItem(
                         if (contactBmp != null) {
                             Image(
                                 bitmap = contactBmp,
-                                contentDescription = "Avatar ${contact.displayName}",
+                                contentDescription = String.format(strings.avatarOfUserFormat, contact.displayName),
                                 modifier = Modifier.fillMaxSize().clip(CircleShape),
                                 contentScale = ContentScale.Crop
                             )
@@ -1166,7 +1166,7 @@ fun RosterContactListItem(
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                                 ) {
                                     Text(
-                                        text = "Nick",
+                                        text = strings.shortNickBadge,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,

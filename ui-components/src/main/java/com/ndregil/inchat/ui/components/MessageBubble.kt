@@ -664,7 +664,7 @@ fun MessageBubble(
                     if (message.isEncrypted && message.status != DeliveryStatus.FAILED) {
                         Icon(
                             imageVector = Icons.Default.Lock,
-                            contentDescription = "OMEMO Encrypted",
+                            contentDescription = strings.omemoEncryptedDesc,
                             tint = when {
                                 isWhisper && textColor.luminance() > 0.5f -> Color(0xFF6EE7B7)
                                 isWhisper -> Color(0xFF047857)
@@ -807,6 +807,18 @@ fun MessageBubble(
                                         showAvatarMenu = true
                                     }
                                 }
+                        )
+                    }
+
+                    if (message.senderClientCaps.hasClientInfo()) {
+                        ClientCapsIcon(
+                            platform = message.senderClientCaps.platform,
+                            clientCaps = message.senderClientCaps,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clickable { showCapsDialog = true }
+                                .testTag("msg_client_icon_${message.id}"),
+                            showFallbackForUnknown = false
                         )
                     }
 
@@ -1072,7 +1084,7 @@ fun MessageBubble(
                         if (avatarBitmap != null) {
                             Image(
                                 bitmap = avatarBitmap,
-                                contentDescription = "Avatar ${message.senderNickname}",
+                                contentDescription = String.format(strings.avatarOfUserFormat, message.senderNickname),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clip(CircleShape),
@@ -1535,6 +1547,7 @@ fun IncomingAvatar(
     onLongClick: () -> Unit,
     size: androidx.compose.ui.unit.Dp = 32.dp
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     Box(
         modifier = Modifier
             .size(size)
@@ -1551,7 +1564,7 @@ fun IncomingAvatar(
         if (avatarBitmap != null) {
             Image(
                 bitmap = avatarBitmap,
-                contentDescription = "Avatar ${message.senderNickname}",
+                contentDescription = String.format(strings.avatarOfUserFormat, message.senderNickname),
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape),
@@ -1576,6 +1589,7 @@ fun OutgoingAvatar(
     onClick: (XmppMessage) -> Unit,
     onLongClick: () -> Unit
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     Box(
         modifier = Modifier
             .size(32.dp)
@@ -1592,7 +1606,7 @@ fun OutgoingAvatar(
         if (avatarBitmap != null) {
             Image(
                 bitmap = avatarBitmap,
-                contentDescription = "Avatar ${message.senderNickname}",
+                contentDescription = String.format(strings.avatarOfUserFormat, message.senderNickname),
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape),

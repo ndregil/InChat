@@ -36,7 +36,7 @@
     <string name="feed_empty_title">Noch keine Beiträge.</string>
     <string name="feed_empty_home_desc">Noch keine Stories oder Beiträge von deinen Kontakten. Erstelle oben deine erste Story!</string>
     <string name="feed_empty_explore_desc">Noch keine öffentlichen Beiträge im XMPP-PubSub-Knoten dieses Servers.</string>
-    <string name="feed_stories_title">Stories</string>
+    <string name="feed_stories_title">Storys</string>
     <string name="feed_remove_attachment_cd">Anhang entfernen</string>
     <string name="feed_source_story">Story</string>
     <string name="feed_source_pubsub">PubSub</string>
@@ -78,7 +78,7 @@
     <string name="feed_discover_results_header">Suchergebnisse (%1$d) • %2$s</string>
     <string name="feed_discover_add_contact">Hinzufügen</string>
     <string name="feed_discover_is_contact">Kontakt</string>
-    <string name="feed_discover_chat_btn">Chat</string>
+    <string name="feed_discover_chat_btn">Chatten</string>
     <string name="feed_xep0055_connect_required">Verbinde zuerst dein XMPP-Konto, um die Suche zu nutzen.</string>
     <string name="feed_xep0055_not_connected">Noch nicht mit einem XMPP-Server verbunden.</string>
     <string name="feed_xep0055_search_failed">jabber:iq:search-Suche fehlgeschlagen.</string>
@@ -108,7 +108,7 @@
     <string name="inchat_account_xmpp_status">XMPP-Verbindungsstatus: %1$s</string>
 
     <!-- Bookmarks -->
-    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_title">Lesezeichen</string>
     <string name="bookmark_search_placeholder">Lesezeichen durchsuchen…</string>
     <string name="bookmark_no_match_search">Keine passenden Lesezeichen gefunden.</string>
     <string name="bookmark_menu_add">Lesezeichen hinzufügen</string>

@@ -1120,8 +1120,10 @@ class XmppConnectionManager(
     var onSessionStarted: ((XMPPTCPConnection) -> Unit)? = null
     var onSessionReset: (() -> Unit)? = null
     var onReconnectedAuthenticated: ((XMPPTCPConnection, Boolean) -> Unit)? = null
+    var onCarbonMessageReceived: ((org.jivesoftware.smackx.carbons.packet.CarbonExtension.Direction, org.jivesoftware.smack.packet.Message, org.jivesoftware.smack.packet.Message) -> Unit)? = null
     var onOwnAvatarHashUpdated: ((String?) -> Unit)? = null
     var onReconnectFallbackNeeded: ((String) -> Unit)? = null
+    private var activeCarbonListener: org.jivesoftware.smackx.carbons.CarbonCopyReceivedListener? = null
 
     @Volatile
     private var ownAvatarPhotoHash: String? = null
@@ -1776,6 +1778,7 @@ class XmppConnectionManager(
                     sdm.addFeature("urn:xmpp:jingle:apps:rtp:rtp-hdrext:0")
                     sdm.addFeature("urn:ietf:rfc:5761")
                     sdm.addFeature("urn:xmpp:jingle-message:0")
+                    sdm.addFeature(Xep0402BookmarksManager.FEATURE_BOOKMARKS_NOTIFY)
                     val capsManager = org.jivesoftware.smackx.caps.EntityCapsManager.getInstanceFor(attemptConn)
                     if (!capsManager.entityCapsEnabled()) {
                         capsManager.enableEntityCaps()
@@ -1886,6 +1889,15 @@ class XmppConnectionManager(
                 val carbonsStartNanos = System.nanoTime()
                 try {
                     val carbonManager = org.jivesoftware.smackx.carbons.CarbonManager.getInstanceFor(connection)
+                    activeCarbonListener?.let { oldListener ->
+                        runCatching { carbonManager.removeCarbonCopyReceivedListener(oldListener) }
+                    }
+                    val carbonListener = org.jivesoftware.smackx.carbons.CarbonCopyReceivedListener { direction, carbonMessage, wrappingMessage ->
+                        if (tcpConnection !== connection) return@CarbonCopyReceivedListener
+                        onCarbonMessageReceived?.invoke(direction, carbonMessage, wrappingMessage)
+                    }
+                    activeCarbonListener = carbonListener
+                    carbonManager.addCarbonCopyReceivedListener(carbonListener)
                     val carbonsSupported = carbonManager.isSupportedByServer
                     if (carbonsSupported && tcpConnection === connection && connection.isAuthenticated) {
                         carbonManager.enableCarbons()

@@ -98,97 +98,139 @@ class Xep0055UserSearchManager {
             ?.lowercase()
             ?.takeIf { it.isNotBlank() }
 
-        val targetServiceStr = cleanPreferred ?: discoverSearchServices(conn).firstOrNull()
-        if (targetServiceStr.isNullOrBlank()) {
+        val candidateServices = if (cleanPreferred != null) {
+            listOf(cleanPreferred)
+        } else {
+            discoverSearchServices(conn)
+        }
+        if (candidateServices.isEmpty()) {
             return@withContext Result.failure(IllegalStateException(UNSUPPORTED_SERVER_MESSAGE))
         }
 
-        val serviceJid: DomainBareJid = try {
-            JidCreate.domainBareFrom(targetServiceStr)
-        } catch (_: Exception) {
-            return@withContext Result.failure(
-                IllegalArgumentException("Domain layanan pencarian tidak valid: $targetServiceStr")
+        val userSearchManager = UserSearchManager(conn)
+        var lastServiceError: Throwable? = null
+
+        for (targetServiceStr in candidateServices) {
+            val serviceJid: DomainBareJid = try {
+                JidCreate.domainBareFrom(targetServiceStr)
+            } catch (e: Exception) {
+                lastServiceError = IllegalArgumentException("Domain layanan pencarian tidak valid: $targetServiceStr", e)
+                continue
+            }
+
+            val searchDomainHint = targetServiceStr
+                .removePrefix("search.")
+                .removePrefix("vjud.")
+                .removePrefix("users.")
+                .removePrefix("jud.")
+                .removePrefix("directory.")
+                .ifBlank { homeDomain }
+
+            // 1. Try standard Smack UserSearchManager.getSearchForm(serviceJid) (XEP-0004 jabber:x:data)
+            val dataForm: DataForm? = try {
+                withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                    userSearchManager.getSearchForm(serviceJid)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(TAG, "getSearchForm($targetServiceStr) note: ${e.message}")
+                null
+            }
+
+            if (dataForm != null) {
+                val res = executeDataFormSearch(
+                    userSearchManager = userSearchManager,
+                    serviceJid = serviceJid,
+                    targetServiceStr = targetServiceStr,
+                    serverDomainHint = searchDomainHint,
+                    rawSearchDataForm = dataForm,
+                    query = query
+                )
+                if (res.isSuccess) return@withContext res
+                lastServiceError = res.exceptionOrNull()
+                continue
+            }
+
+            // 2. Legacy XEP-0055: server returns flat XML tags (<first>, <last>, <nick>, <email>) without jabber:x:data
+            val getIq = object : IQ("query", FEATURE_JABBER_SEARCH) {
+                override fun getIQChildElementBuilder(xml: IQChildElementXmlStringBuilder): IQChildElementXmlStringBuilder {
+                    xml.setEmptyElement()
+                    return xml
+                }
+            }.apply {
+                type = IQ.Type.get
+                to = serviceJid
+            }
+
+            val getResponse: IQ? = try {
+                withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                    conn.sendIqRequestAndWaitForResponse<IQ>(getIq)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Legacy jabber:iq:search GET failed for $targetServiceStr: ${e.message}")
+                lastServiceError = IllegalStateException("Layanan $targetServiceStr tidak merespons XEP-0055: ${e.localizedMessage ?: e.message}", e)
+                continue
+            }
+
+            if (getResponse == null) {
+                lastServiceError = IllegalStateException("Permintaan formulir jabber:iq:search ke $targetServiceStr habis waktu.")
+                continue
+            }
+
+            // In case getResponse actually included a DataForm (top-level or nested inside <query>)
+            val fallbackDataForm = extractDataForm(getResponse)
+            if (fallbackDataForm != null) {
+                val res = executeDataFormSearch(
+                    userSearchManager = userSearchManager,
+                    serviceJid = serviceJid,
+                    targetServiceStr = targetServiceStr,
+                    serverDomainHint = searchDomainHint,
+                    rawSearchDataForm = fallbackDataForm,
+                    query = query
+                )
+                if (res.isSuccess) return@withContext res
+                lastServiceError = res.exceptionOrNull()
+                continue
+            }
+
+            val responseXml = try { getResponse.toXML().toString() } catch (_: Throwable) { "" }
+            val legacyFields = extractLegacySearchFields(responseXml)
+            val res = executeLegacyIqSearch(
+                conn = conn,
+                serviceJid = serviceJid,
+                targetServiceStr = targetServiceStr,
+                serverDomainHint = searchDomainHint,
+                supportedFields = legacyFields,
+                query = query
             )
+            if (res.isSuccess) return@withContext res
+            lastServiceError = res.exceptionOrNull()
         }
 
-        val searchDomainHint = targetServiceStr
-            .removePrefix("search.")
-            .removePrefix("vjud.")
-            .removePrefix("users.")
-            .removePrefix("jud.")
-            .removePrefix("directory.")
-            .ifBlank { homeDomain }
+        return@withContext Result.failure(
+            lastServiceError ?: IllegalStateException(UNSUPPORTED_SERVER_MESSAGE)
+        )
+    }
 
-        val userSearchManager = UserSearchManager(conn)
-
-        // 1. Try standard Smack UserSearchManager.getSearchForm(serviceJid) (XEP-0004 jabber:x:data)
-        val dataForm: DataForm? = try {
-            withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
-                userSearchManager.getSearchForm(serviceJid)
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "getSearchForm($targetServiceStr) note: ${e.message}")
+    private fun extractDataForm(iq: IQ): DataForm? {
+        DataForm.from(iq)?.let { return it }
+        return try {
+            val xml = iq.toXML().toString()
+            val start = xml.indexOf("<x ")
+            if (start < 0) return null
+            val formIdx = xml.indexOf("jabber:x:data", startIndex = start)
+            if (formIdx < 0) return null
+            val endTag = xml.indexOf("</x>", startIndex = start)
+            if (endTag < 0) return null
+            val dataFormXml = xml.substring(start, endTag + 4)
+            val parser = org.jivesoftware.smack.util.PacketParserUtils.getParserFor(dataFormXml)
+            org.jivesoftware.smackx.xdata.provider.DataFormProvider().parse(parser)
+        } catch (_: Throwable) {
             null
         }
-
-        if (dataForm != null) {
-            return@withContext executeDataFormSearch(
-                userSearchManager = userSearchManager,
-                serviceJid = serviceJid,
-                targetServiceStr = targetServiceStr,
-                serverDomainHint = searchDomainHint,
-                rawSearchDataForm = dataForm,
-                query = query
-            )
-        }
-
-        // 2. Legacy XEP-0055: server returns flat XML tags (<first>, <last>, <nick>, <email>) without jabber:x:data
-        val getIq = object : IQ("query", FEATURE_JABBER_SEARCH) {
-            override fun getIQChildElementBuilder(xml: IQChildElementXmlStringBuilder): IQChildElementXmlStringBuilder {
-                xml.setEmptyElement()
-                return xml
-            }
-        }.apply {
-            type = IQ.Type.get
-            to = serviceJid
-        }
-
-        val getResponse: IQ = try {
-            withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
-                conn.sendIqRequestAndWaitForResponse<IQ>(getIq)
-            } ?: return@withContext Result.failure(
-                IllegalStateException("Permintaan formulir jabber:iq:search ke $targetServiceStr habis waktu.")
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Legacy jabber:iq:search GET failed for $targetServiceStr: ${e.message}")
-            return@withContext Result.failure(
-                IllegalStateException("Layanan $targetServiceStr tidak merespons XEP-0055: ${e.localizedMessage ?: e.message}")
-            )
-        }
-
-        // In case getResponse actually included a DataForm even if getSearchForm timed out/errored
-        val fallbackDataForm = DataForm.from(getResponse)
-        if (fallbackDataForm != null) {
-            return@withContext executeDataFormSearch(
-                userSearchManager = userSearchManager,
-                serviceJid = serviceJid,
-                targetServiceStr = targetServiceStr,
-                serverDomainHint = searchDomainHint,
-                rawSearchDataForm = fallbackDataForm,
-                query = query
-            )
-        }
-
-        val responseXml = try { getResponse.toXML().toString() } catch (_: Throwable) { "" }
-        val legacyFields = extractLegacySearchFields(responseXml)
-        return@withContext executeLegacyIqSearch(
-            conn = conn,
-            serviceJid = serviceJid,
-            targetServiceStr = targetServiceStr,
-            serverDomainHint = searchDomainHint,
-            supportedFields = legacyFields,
-            query = query
-        )
     }
 
     private suspend fun executeDataFormSearch(
@@ -205,6 +247,7 @@ class Xep0055UserSearchManager {
         val fieldNames = fields.map { it.fieldName }
 
         val aggregated = linkedMapOf<String, Xep0055UserResult>()
+        var anySucceeded = false
         var lastError: Exception? = null
 
         val searchFieldName = fieldNames.firstOrNull { it.equals("search", ignoreCase = true) }
@@ -212,17 +255,18 @@ class Xep0055UserSearchManager {
             try {
                 val answerForm = searchForm.fillableForm
                 answerForm.setAnswer(searchFieldName, query)
-                fields.filter { it.type == FormField.Type.bool }.forEach { boolField ->
-                    runCatching { answerForm.setAnswer(boolField.fieldName, true) }
-                }
+                // Preserve server defaults for boolean fields instead of blindly forcing all booleans to true.
                 val data = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
                     userSearchManager.getSearchResults(answerForm.dataFormToSubmit, serviceJid)
                 }
                 if (data != null) {
+                    anySucceeded = true
                     parseReportedData(data, targetServiceStr, serverDomainHint).forEach {
                         aggregated[it.jid.lowercase()] = it
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
             }
@@ -262,10 +306,13 @@ class Xep0055UserSearchManager {
                         userSearchManager.getSearchResults(answerForm.dataFormToSubmit, serviceJid)
                     }
                     if (data != null) {
+                        anySucceeded = true
                         parseReportedData(data, targetServiceStr, serverDomainHint).forEach {
                             aggregated.putIfAbsent(it.jid.lowercase(), it)
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastError = e
                     Log.d(TAG, "XEP-0004 search on field '$fieldName' at $targetServiceStr: ${e.message}")
@@ -273,7 +320,7 @@ class Xep0055UserSearchManager {
             }
         }
 
-        if (aggregated.isEmpty() && lastError != null) {
+        if (!anySucceeded && aggregated.isEmpty() && lastError != null) {
             return Result.failure(
                 IllegalStateException("Pencarian di $targetServiceStr gagal: ${lastError.localizedMessage ?: lastError.message}")
             )
@@ -305,6 +352,7 @@ class Xep0055UserSearchManager {
         }.take(4)
 
         val aggregated = linkedMapOf<String, Xep0055UserResult>()
+        var anySucceeded = false
         var lastError: Exception? = null
 
         for (fieldName in fieldsToTry) {
@@ -329,8 +377,11 @@ class Xep0055UserSearchManager {
                     conn.sendIqRequestAndWaitForResponse<IQ>(setIq)
                 }
                 if (res != null) {
-                    val resDataForm = DataForm.from(res)
-                    val reported = if (resDataForm != null) ReportedData.getReportedDataFrom(res) else null
+                    anySucceeded = true
+                    val resDataForm = extractDataForm(res)
+                    val reported = if (resDataForm != null) {
+                        ReportedData.getReportedDataFrom(res)
+                    } else null
                     if (reported != null) {
                         parseReportedData(reported, targetServiceStr, serverDomainHint).forEach {
                             aggregated.putIfAbsent(it.jid.lowercase(), it)
@@ -342,13 +393,15 @@ class Xep0055UserSearchManager {
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 Log.d(TAG, "Legacy flat XML search on field '$fieldName' at $targetServiceStr: ${e.message}")
             }
         }
 
-        if (aggregated.isEmpty() && lastError != null) {
+        if (!anySucceeded && aggregated.isEmpty() && lastError != null) {
             return Result.failure(
                 IllegalStateException("Pencarian di $targetServiceStr gagal: ${lastError.localizedMessage ?: lastError.message}")
             )
@@ -401,11 +454,11 @@ class Xep0055UserSearchManager {
             parser.setInput(StringReader(xml))
             var inItem = false
             var itemJidAttr = ""
-            var first = ""
-            var last = ""
-            var nick = ""
-            var email = ""
-            var username = ""
+            val firstBuf = StringBuilder()
+            val lastBuf = StringBuilder()
+            val nickBuf = StringBuilder()
+            val emailBuf = StringBuilder()
+            val usernameBuf = StringBuilder()
             var currentTag = ""
 
             var event = parser.eventType
@@ -416,25 +469,26 @@ class Xep0055UserSearchManager {
                         if (tag == "item") {
                             inItem = true
                             itemJidAttr = parser.getAttributeValue(null, "jid").orEmpty().trim()
-                            first = ""
-                            last = ""
-                            nick = ""
-                            email = ""
-                            username = ""
+                            firstBuf.clear()
+                            lastBuf.clear()
+                            nickBuf.clear()
+                            emailBuf.clear()
+                            usernameBuf.clear()
+                            currentTag = ""
                         } else if (inItem) {
                             currentTag = tag
                         }
                     }
                     XmlPullParser.TEXT -> {
                         if (inItem && currentTag.isNotBlank()) {
-                            val txt = parser.text?.trim().orEmpty()
-                            if (txt.isNotBlank()) {
+                            val txt = parser.text.orEmpty()
+                            if (txt.isNotEmpty()) {
                                 when (currentTag) {
-                                    "first" -> first = txt
-                                    "last" -> last = txt
-                                    "nick", "name", "fn", "nickname" -> nick = txt
-                                    "email" -> email = txt
-                                    "user", "username" -> username = txt
+                                    "first" -> firstBuf.append(txt)
+                                    "last" -> lastBuf.append(txt)
+                                    "nick", "name", "fn", "nickname" -> nickBuf.append(txt)
+                                    "email" -> emailBuf.append(txt)
+                                    "user", "username" -> usernameBuf.append(txt)
                                 }
                             }
                         }
@@ -442,6 +496,11 @@ class Xep0055UserSearchManager {
                     XmlPullParser.END_TAG -> {
                         val tag = parser.name?.lowercase().orEmpty()
                         if (tag == "item" && inItem) {
+                            val first = firstBuf.toString().trim()
+                            val last = lastBuf.toString().trim()
+                            val nick = nickBuf.toString().trim()
+                            val email = emailBuf.toString().trim()
+                            val username = usernameBuf.toString().trim()
                             val resolvedJid = when {
                                 itemJidAttr.contains("@") -> itemJidAttr.substringBefore("/").lowercase()
                                 username.contains("@") -> username.substringBefore("/").lowercase()
@@ -464,6 +523,7 @@ class Xep0055UserSearchManager {
                                 )
                             }
                             inItem = false
+                            currentTag = ""
                         } else if (inItem) {
                             currentTag = ""
                         }

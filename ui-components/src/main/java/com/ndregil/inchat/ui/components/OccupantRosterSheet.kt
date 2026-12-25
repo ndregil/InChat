@@ -555,7 +555,7 @@ fun OccupantItemRow(
                 if (avatarRequest != null) {
                     coil.compose.AsyncImage(
                         model = avatarRequest,
-                        contentDescription = "Avatar ${occupant.nickname}",
+                        contentDescription = String.format(strings.avatarOfUserFormat, occupant.nickname),
                         modifier = Modifier.fillMaxSize().clip(CircleShape),
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop
                     )
@@ -890,7 +890,7 @@ fun OccupantActionDialog(
                     if (avatarRequest != null) {
                         coil.compose.AsyncImage(
                             model = avatarRequest,
-                            contentDescription = "Avatar ${occupant.nickname}",
+                            contentDescription = String.format(strings.avatarOfUserFormat, occupant.nickname),
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop
                         )

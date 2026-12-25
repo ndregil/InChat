@@ -55,15 +55,28 @@ enum class XmppServiceType(
 
     companion object {
         fun resolve(item: DiscoveredItem): XmppServiceType {
-            val jid = item.jid.lowercase()
-            val name = item.name.lowercase()
+            val jid = item.jid.trim().lowercase()
+            val name = item.name.trim().lowercase()
+            val node = item.node?.trim()?.lowercase().orEmpty()
+            val host = jid.substringAfter("@", jid)
+            val firstLabel = host.substringBefore(".")
             return when {
-                jid.contains("upload") -> UPLOAD
-                jid.contains("proxy") -> PROXY
-                jid.contains("pubsub") -> PUBSUB
-                jid.contains("search") -> SEARCH
-                jid.contains("conference") || jid.contains("muc") || jid.contains("chat") ||
-                    name.contains("muc") || name.contains("chat") -> MUC
+                firstLabel == "conference" || firstLabel == "muc" || firstLabel == "rooms" ||
+                    firstLabel == "channels" || firstLabel == "salas" || firstLabel == "groups" ||
+                    firstLabel == "chat" -> MUC
+                firstLabel == "vjud" || firstLabel == "jud" || firstLabel == "search" ||
+                    firstLabel == "users" || firstLabel == "directory" -> SEARCH
+                firstLabel == "upload" || firstLabel == "httpupload" || node == "upload" -> UPLOAD
+                firstLabel == "proxy" || firstLabel == "bytestreams" || node == "bytestreams" -> PROXY
+                firstLabel == "pubsub" || firstLabel == "pep" || node == "pubsub" -> PUBSUB
+                host.contains("conference.") || host.contains(".muc.") || name.contains("multi-user") ||
+                    name.contains("muc") -> MUC
+                host.contains("vjud") || host.contains("search") || name.contains("directory") ||
+                    name.contains("user search") -> SEARCH
+                host.contains("upload") || name.contains("http file upload") -> UPLOAD
+                host.contains("proxy") || name.contains("bytestream") -> PROXY
+                host.contains("pubsub") || name.contains("publish-subscribe") -> PUBSUB
+                host.contains("chat.") || name.contains("chat room") -> MUC
                 else -> OTHER
             }
         }

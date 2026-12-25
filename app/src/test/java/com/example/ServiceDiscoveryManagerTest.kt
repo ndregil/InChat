@@ -28,29 +28,25 @@ class ServiceDiscoveryManagerTest {
     }
 
     @Test
-    fun testFindMucServicesFallback() = runBlocking {
+    fun testFindMucServicesWhenNotConnectedFailsSafely() = runBlocking {
         val connectionManager = XmppConnectionManager()
         val discoManager = ServiceDiscoveryManager(connectionManager)
 
         val result = discoManager.findMucServices()
-        assertTrue(result.isSuccess)
-        val services = result.getOrNull()
-        assertNotNull(services)
-        assertTrue(services!!.isNotEmpty())
-        assertTrue(services.any { it.contains("conference") })
-        assertEquals(services, discoManager.mucServiceDomains.value)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IllegalStateException)
+        assertTrue(discoManager.mucServiceDomains.value.isEmpty())
     }
 
     @Test
-    fun testDiscoverRoomsReturnsRoomsAndUpdatesFlow() = runBlocking {
+    fun testDiscoverRoomsWhenNotConnectedFailsSafely() = runBlocking {
         val connectionManager = XmppConnectionManager()
         val discoManager = ServiceDiscoveryManager(connectionManager)
 
         val result = discoManager.discoverRooms()
-        assertTrue(result.isSuccess)
-        val rooms = result.getOrNull()
-        assertNotNull(rooms)
-        assertEquals(rooms!!.size, discoManager.discoveredRooms.value.size)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IllegalStateException)
+        assertTrue(discoManager.discoveredRooms.value.isEmpty())
     }
 
     @Test

@@ -464,8 +464,10 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
         _omemoEnabledCompositeKeys.update { current ->
             if (enabled) current + compKey else current - compKey
         }
-        _omemoEnabledJids.update { current ->
-            if (enabled) current + cleanBare else current - cleanBare
+        if (acct == currentAccountJid) {
+            _omemoEnabledJids.update { current ->
+                if (enabled) current + cleanBare else current - cleanBare
+            }
         }
     }
 
@@ -1081,15 +1083,31 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
                 roomBareJid.substringBefore("@")
             }
 
-            val urls = MediaUrlUtils.extractUrls(body)
+            val parsedReply = if (stanza is Message) {
+                Xep0461ReplyHelper.parseReplyFromMessage(stanza, body)
+            } else {
+                Xep0461ReplyHelper.ParsedReply(null, null, null, null, body)
+            }
+            val cleanBody = if (parsedReply.replyToMessageId != null) {
+                parsedReply.cleanBody.ifBlank { body }
+            } else {
+                body
+            }
+
+            val urls = MediaUrlUtils.extractUrls(cleanBody)
             val bodyImageUrl = urls.firstOrNull { MediaUrlUtils.isKnownImageUrl(it) }
             val bodyFirstUrl = urls.firstOrNull()
+            val trimmedBody = cleanBody.trim()
+            val isStandaloneUrl = trimmedBody.startsWith("http", ignoreCase = true) &&
+                urls.size == 1 &&
+                !trimmedBody.contains(Regex("\\s"))
 
-            val isVoice = body.contains("🎤 Pesan Suara", ignoreCase = true) ||
-                body.contains("🎤 Voice", ignoreCase = true) ||
+            val isVoice = cleanBody.contains("🎤 Pesan Suara", ignoreCase = true) ||
+                cleanBody.contains("🎤 Voice", ignoreCase = true) ||
+                (trimmedBody.startsWith("🎤") && bodyFirstUrl != null) ||
                 urls.any { MediaUrlUtils.isVoiceOrAudioUrl(it) }
             val isImage = bodyImageUrl != null
-            val isFile = isImage || (!isVoice && bodyFirstUrl != null && !body.contains("maps.google.com"))
+            val isFile = isImage || (!isVoice && isStandaloneUrl && bodyFirstUrl != null && !cleanBody.contains("maps.google.com"))
 
             val fileUrl = bodyImageUrl ?: if (isVoice || isFile) bodyFirstUrl else null
             val inferredFileName = if (isFile && !fileUrl.isNullOrBlank()) {
@@ -1099,7 +1117,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
             } else null
 
             val voiceDuration = if (isVoice) {
-                Regex("\\((\\d+)d\\)").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
+                Regex("\\((\\d+)[a-zA-Z]{0,5}\\)").find(cleanBody)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 5
             } else null
 
             val messageType = when {
@@ -1110,26 +1128,32 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
 
             val timestamp = DelayInformationManager.getDelayInformation(stanza)?.stamp?.time
                 ?: System.currentTimeMillis()
-            val stanzaId = stanza.stanzaId?.ifBlank { null }
-                ?: "omemo_${timestamp}_${roomBareJid.hashCode()}"
+            val rawStanzaId = stanza.stanzaId?.trim()?.ifBlank { null }
             val serverMsgId = try {
                 (stanza as? Message)?.let {
-                    StanzaIdElement.getStanzaId(it)?.id?.ifBlank { null }
+                    StanzaIdElement.getStanzaId(it)?.id?.trim()?.ifBlank { null }
                 }
             } catch (_: Throwable) {
                 null
             }
+            val stanzaId = rawStanzaId
+                ?: serverMsgId?.let { "mam_$it" }
+                ?: "omemo_${timestamp}_${roomBareJid.hashCode()}_${cleanBody.hashCode()}"
 
             val xmppMsg = XmppMessage(
                 id = stanzaId,
                 roomJid = roomBareJid,
                 senderJid = fromJid.toString(),
                 senderNickname = senderNick,
-                body = body,
+                body = cleanBody,
                 timestamp = timestamp,
                 isMine = isCarbon && isOutgoingCarbon,
                 messageType = messageType,
                 status = if (isCarbon && isOutgoingCarbon) DeliveryStatus.SENT else DeliveryStatus.DELIVERED,
+                replyToMessageId = parsedReply.replyToMessageId,
+                replyToSender = parsedReply.replyToSender,
+                replyToText = parsedReply.replyToText,
+                isHistory = false,
                 fileUrl = fileUrl,
                 fileMimeType = when {
                     isImage -> fileUrl?.let { MediaUrlUtils.inferImageMimeType(it) } ?: "image/*"
@@ -1141,6 +1165,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
                 voiceDurationSeconds = voiceDuration,
                 isEncrypted = true,
                 serverMsgId = serverMsgId,
+                stanzaId = rawStanzaId,
                 accountJid = accountJid
             )
 

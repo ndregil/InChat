@@ -151,13 +151,13 @@ fun AccountRegistrationForm(
             },
             title = {
                 Text(
-                    text = "Daftar Tanpa Enkripsi (TLS)?",
+                    text = strings.noTlsConfirmTitle,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
-                    text = "Peringatan keamanan: Pendaftaran tanpa TLS akan mengirim username, password, dan data akun Anda dalam bentuk teks biasa tanpa enkripsi sehingga berisiko disadap di jaringan. Lanjutkan hanya jika Anda benar-benar mempercayai server dan jaringan ini."
+                    text = strings.noTlsConfirmMessage
                 )
             },
             confirmButton = {
@@ -166,7 +166,7 @@ fun AccountRegistrationForm(
                         showNoTlsConfirmDialog = false
                         val parsedPort = regPort.trim().toIntOrNull()
                         if (parsedPort == null || parsedPort !in 1..65535) {
-                            regValidationError = "Port harus berupa angka antara 1 sampai 65535"
+                            regValidationError = strings.invalidPortRangeError
                             return@Button
                         }
                         regValidationError = null
@@ -722,7 +722,7 @@ fun AccountRegistrationForm(
                     }
                     val parsedRegPort = regPort.trim().toIntOrNull()
                     if (parsedRegPort == null || parsedRegPort !in 1..65535) {
-                        regValidationError = "Port harus berupa angka antara 1 sampai 65535"
+                        regValidationError = strings.invalidPortRangeError
                         return@Button
                     }
 

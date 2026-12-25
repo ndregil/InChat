@@ -205,11 +205,21 @@ object ClientRegistryManager {
     private val discoFallbackSemaphore = Semaphore(3)
 
     private val STANDALONE_BOT_REGEX = Regex("(?i)(?:^|[^a-z0-9])bot(?:$|[^a-z0-9])")
+    private val ISIDA_BOT_REGEX = Regex("(?i)(?:^|[^a-z0-9])isida(?:-bot)?(?:$|[^a-z0-9])")
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val tokenBoundaryRegexCache = ConcurrentHashMap<String, Regex>()
     private val C_TAG_REGEX = Regex("""<c\b[^>]*xmlns=["']http://jabber\.org/protocol/caps["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val NODE_ATTR_REGEX = Regex("""\bnode=["']([^"']+)["']""")
     private val VER_ATTR_REGEX = Regex("""\bver=["']([^"']+)["']""")
     private val HASH_ATTR_REGEX = Regex("""\bhash=["']([^"']+)["']""")
+
+    private fun hasWordToken(text: String, token: String): Boolean {
+        if (text.isEmpty() || token.isEmpty()) return false
+        val regex = tokenBoundaryRegexCache.getOrPut(token) {
+            Regex("(?<![a-z0-9])${Regex.escape(token)}(?![a-z0-9])")
+        }
+        return regex.containsMatchIn(text)
+    }
 
     private val _capsRevision = MutableStateFlow(0)
     val capsRevision: StateFlow<Int> = _capsRevision.asStateFlow()
@@ -423,11 +433,8 @@ object ClientRegistryManager {
                     val resolvedIcon = resolvedDef?.iconResId
                         ?: resolveExactIconRes(sanitizedName)
                         ?: if (sanitizedSoftware.isNotBlank()) resolveExactIconRes(sanitizedSoftware) else null
-                    val resolvedPlatform = if (entity.platform != ClientPlatform.UNKNOWN) {
-                        entity.platform
-                    } else {
-                        resolvedDef?.platform ?: ClientPlatform.UNKNOWN
-                    }
+                    val resolvedPlatform = resolvedDef?.platform?.takeIf { it != ClientPlatform.UNKNOWN }
+                        ?: entity.platform
 
                     val caps = ClientCaps(
                         clientName = sanitizedName,
@@ -1188,53 +1195,61 @@ object ClientRegistryManager {
         if (clean.isEmpty()) return null
         EXACT_ICON_MAP[clean]?.let { return it }
 
-        // Token and substring fallback across known client icons
+        // Token boundary fallback across known client icons (never infer Jabber Bot from client name)
         val tokenFallback = when {
-            clean.contains("inchat") -> R.drawable.ic_client_inchat
-            clean.contains("another im") || clean.contains("anotherim") || clean.contains("conversations-classic") -> R.drawable.ic_client_anotherim
-            clean.contains("smartng") || clean.contains("smart-ng") -> R.drawable.ic_client_smartng
-            clean.contains("isida") -> R.drawable.ic_client_isida_bot
-            clean.contains("conversations") -> R.drawable.ic_client_conversations
-            clean.contains("cheogram") -> R.drawable.ic_client_cheogram
-            clean.contains("blabber") || clean.contains("pixart.messenger") -> R.drawable.ic_client_blabber
-            clean.contains("monocles") -> R.drawable.ic_client_monocles
-            clean.contains("gajim") -> R.drawable.ic_client_gajim
-            clean.contains("dino") -> R.drawable.ic_client_dino
-            clean.contains("psi+") || clean.contains("psi-plus") || clean.contains("psi plus") -> R.drawable.ic_client_psi_plus
-            clean.contains("psi") -> R.drawable.ic_client_psi
-            clean.contains("monal") -> R.drawable.ic_client_monal
-            clean.contains("yaxim") -> R.drawable.ic_client_yaxim
-            clean.contains("movim") -> R.drawable.ic_client_movim
-            clean.contains("poezio") || clean.contains("poez.io") -> R.drawable.ic_client_poezio
-            clean.contains("pidgin") || clean.contains("gaim") -> R.drawable.ic_client_pidgin
-            clean.contains("profanity") -> R.drawable.ic_client_profanity
-            clean.contains("tkabber") -> R.drawable.ic_client_tkabber
-            clean.contains("beagle") -> R.drawable.ic_client_beagleim
-            clean.contains("mcabber") -> R.drawable.ic_client_mcabber
-            clean.contains("slixmpp") -> R.drawable.ic_client_slixmpp
-            clean.contains("c0nnect") -> R.drawable.ic_client_c0nnect
-            clean.contains("bombusmod-qd") || clean.contains("bombus-qd") -> R.drawable.ic_client_bombus_qd
-            clean.contains("bombusmod") -> R.drawable.ic_client_bombusmod
-            clean.contains("bombus") -> R.drawable.ic_client_bombus
-            clean.contains("miranda ng") || clean.contains("miranda-ng") -> R.drawable.ic_client_miranda_ng
-            clean.contains("miranda") -> R.drawable.ic_client_miranda
-            clean.contains("qip") -> R.drawable.ic_client_qip
-            clean.contains("kopete") -> R.drawable.ic_client_kopete
-            clean.contains("jtalk") -> R.drawable.ic_client_jtalk
-            clean.contains("jimm") -> R.drawable.ic_client_jimm
-            clean.contains("pyicq") -> R.drawable.ic_client_pyicq
-            clean.contains("ya.online") || clean.contains("yandex") -> R.drawable.ic_client_ya_online
-            clean.contains("twitter") -> R.drawable.ic_client_twitter
-            clean.contains("rss bot") || clean.contains("jabrss") -> R.drawable.ic_client_rss_bot
-            clean.contains("google talk") || clean.contains("google") -> R.drawable.ic_client_google
-            clean.contains("archon") -> R.drawable.ic_client_archon
-            hasStandaloneBotToken(clean) -> R.drawable.ic_client_jabber_bot
+            hasWordToken(clean, "inchat") -> R.drawable.ic_client_inchat
+            hasWordToken(clean, "another im") || hasWordToken(clean, "anotherim") || hasWordToken(clean, "conversations-classic") -> R.drawable.ic_client_anotherim
+            hasWordToken(clean, "smartng") || hasWordToken(clean, "smart-ng") -> R.drawable.ic_client_smartng
+            isIsidaBot(clean) -> R.drawable.ic_client_isida_bot
+            hasWordToken(clean, "conversations") -> R.drawable.ic_client_conversations
+            hasWordToken(clean, "cheogram") -> R.drawable.ic_client_cheogram
+            hasWordToken(clean, "blabber") || hasWordToken(clean, "pixart.messenger") -> R.drawable.ic_client_blabber
+            hasWordToken(clean, "monocles") -> R.drawable.ic_client_monocles
+            hasWordToken(clean, "gajim") -> R.drawable.ic_client_gajim
+            hasWordToken(clean, "dino") -> R.drawable.ic_client_dino
+            hasWordToken(clean, "psi+") || hasWordToken(clean, "psi-plus") || hasWordToken(clean, "psi plus") -> R.drawable.ic_client_psi_plus
+            hasWordToken(clean, "psi") -> R.drawable.ic_client_psi
+            hasWordToken(clean, "monal") -> R.drawable.ic_client_monal
+            hasWordToken(clean, "yaxim") -> R.drawable.ic_client_yaxim
+            hasWordToken(clean, "movim") -> R.drawable.ic_client_movim
+            hasWordToken(clean, "poezio") || hasWordToken(clean, "poez.io") -> R.drawable.ic_client_poezio
+            hasWordToken(clean, "pidgin") || hasWordToken(clean, "gaim") -> R.drawable.ic_client_pidgin
+            hasWordToken(clean, "profanity") -> R.drawable.ic_client_profanity
+            hasWordToken(clean, "tkabber") -> R.drawable.ic_client_tkabber
+            hasWordToken(clean, "beagleim") || hasWordToken(clean, "beagle") -> R.drawable.ic_client_beagleim
+            hasWordToken(clean, "mcabber") -> R.drawable.ic_client_mcabber
+            hasWordToken(clean, "slixmpp") -> R.drawable.ic_client_slixmpp
+            hasWordToken(clean, "c0nnect") || hasWordToken(clean, "c0nnectpro") -> R.drawable.ic_client_c0nnect
+            hasWordToken(clean, "bombusmod-qd") || hasWordToken(clean, "bombus-qd") -> R.drawable.ic_client_bombus_qd
+            hasWordToken(clean, "bombusmod") -> R.drawable.ic_client_bombusmod
+            hasWordToken(clean, "bombus") -> R.drawable.ic_client_bombus
+            hasWordToken(clean, "miranda ng") || hasWordToken(clean, "miranda-ng") -> R.drawable.ic_client_miranda_ng
+            hasWordToken(clean, "miranda") -> R.drawable.ic_client_miranda
+            hasWordToken(clean, "qip") -> R.drawable.ic_client_qip
+            hasWordToken(clean, "kopete") -> R.drawable.ic_client_kopete
+            hasWordToken(clean, "jtalk") -> R.drawable.ic_client_jtalk
+            hasWordToken(clean, "jimm") -> R.drawable.ic_client_jimm
+            hasWordToken(clean, "pyicq") || hasWordToken(clean, "pyicqt") || hasWordToken(clean, "pyicq-t") -> R.drawable.ic_client_pyicq
+            hasWordToken(clean, "ya.online") || hasWordToken(clean, "yandex") -> R.drawable.ic_client_ya_online
+            hasWordToken(clean, "twitter") -> R.drawable.ic_client_twitter
+            hasWordToken(clean, "rss bot") || hasWordToken(clean, "jabrss") -> R.drawable.ic_client_rss_bot
+            hasWordToken(clean, "google talk") || clean == "google" -> R.drawable.ic_client_google
+            hasWordToken(clean, "archon") -> R.drawable.ic_client_archon
             else -> null
         }
         if (tokenFallback != null) return tokenFallback
 
         if (context != null) {
-            val iconName = "ic_client_" + clean.replace(" ", "_").replace("+", "_plus").replace("-", "_").replace(".", "_")
+            val normalizedStem = when (clean) {
+                "c0nnectpro" -> "c0nnect"
+                "jimm aspro" -> "jimm"
+                "monal im" -> "monal"
+                "isida-bot", "isida bot" -> "isida_bot"
+                "rss bot" -> "rss_bot"
+                "jabber bot" -> "jabber_bot"
+                else -> clean.replace(" ", "_").replace("+", "_plus").replace("-", "_").replace(".", "_")
+            }
+            val iconName = "ic_client_$normalizedStem"
             val cachedId = dynamicIconCache[iconName]
             if (cachedId != null) return if (cachedId == 0) null else cachedId
             val resId = context.resources.getIdentifier(iconName, "drawable", context.packageName)
@@ -1273,10 +1288,7 @@ object ClientRegistryManager {
                 }
             }
             t == "pc" || t == "console" || t == "desktop" -> ClientPlatform.DESKTOP
-            combinedSignal.isNotBlank() -> {
-                if (hasStandaloneBotToken(name)) ClientPlatform.BOT
-                else determinePlatformOrUnknown(combinedSignal)
-            }
+            combinedSignal.isNotBlank() -> determinePlatformOrUnknown(combinedSignal)
             else -> ClientPlatform.UNKNOWN
         }
     }
@@ -1488,8 +1500,7 @@ object ClientRegistryManager {
     fun isIsidaBot(value: String): Boolean {
         val clean = value.trim().lowercase()
         if (clean.isEmpty()) return false
-        return clean.contains("isida-bot") ||
-            clean.contains("isida")
+        return clean.contains("isida-bot") || ISIDA_BOT_REGEX.containsMatchIn(clean)
     }
 
     fun hasStandaloneBotToken(value: String): Boolean {
@@ -1611,7 +1622,13 @@ object ClientRegistryManager {
 
         // Ensure remaining node strings look like a valid node URI or domain (has dots or protocol)
         val isLikelyNode = rawClean.contains(".") || rawClean.contains("://") || rawClean.startsWith("http")
-        if (!isLikelyNode) return null
+        if (!isLikelyNode) {
+            // Still classify bare caps node containing "bot" (except isida-bot/smartng/inchat/anotherim) as Jabber Bot
+            if (hasBotKeywordInNode(rawClean)) {
+                return findDefByName("Jabber Bot") ?: staticRegistry.find { it.clientName.equals("Jabber Bot", ignoreCase = true) }
+            }
+            return null
+        }
 
         val cleanNode = rawClean.substringBefore("#").trim().lowercase()
             .removePrefix("http://").removePrefix("https://").removeSuffix("/")
@@ -1694,25 +1711,18 @@ object ClientRegistryManager {
             }
         }
 
-        // Pass 2: Substring / keyword containment matching for names/patterns with version/platform suffixes
+        // Pass 2: Word-boundary token matching for names/patterns with version/platform suffixes
+        // (never infer Jabber Bot from client/software name, resource, nickname, or JID)
         for (entry in idx.sortedDefsForNameMatch) {
             val cName = entry.nameLower
-            if (cleanName.startsWith("$cName/") || cleanName.startsWith("$cName ") ||
-                cleanName.contains(" $cName ") || cleanName.contains("/$cName") || cleanName.contains(cName)
-            ) {
+            if (hasWordToken(cleanName, cName)) {
                 return entry.def
             }
             for (kw in entry.subNameKeywords) {
-                if (cleanName.startsWith("$kw/") || cleanName.startsWith("$kw ") ||
-                    cleanName.contains(" $kw ") || cleanName.contains("/$kw") || cleanName.contains(kw)
-                ) {
+                if (hasWordToken(cleanName, kw)) {
                     return entry.def
                 }
             }
-        }
-
-        if (hasStandaloneBotToken(cleanName)) {
-            return findDefByName("Jabber Bot") ?: staticRegistry.find { it.clientName.equals("Jabber Bot", ignoreCase = true) }
         }
 
         return null
@@ -1775,7 +1785,7 @@ object ClientRegistryManager {
             resolveByName(resource)?.let { return it }
             val lowerRes = resource.lowercase()
             if (lowerRes.contains("cheogram")) {
-                findDefByName("Cheogram") ?: staticRegistry.find { it.clientName.equals("Cheogram", ignoreCase = true) }?.let { return it }
+                (findDefByName("Cheogram") ?: staticRegistry.find { it.clientName.equals("Cheogram", ignoreCase = true) })?.let { return it }
             }
         }
 
@@ -1849,7 +1859,7 @@ object ClientRegistryManager {
                 .takeIf { it != ClientPlatform.UNKNOWN }
             ?: inferPlatformFromResource(jid)
         val effectiveIcon = definition?.iconResId
-            ?: if (definition == null && effectiveName.isNotBlank()) resolveExactIconRes(effectiveName) else null
+            ?: if (effectiveName.isNotBlank()) resolveExactIconRes(effectiveName) else null
 
         val cleanNode = effectiveRawNode.substringBefore("#").trim()
         val isLikelyNode = cleanNode.contains(".") || cleanNode.contains("://") || cleanNode.startsWith("http") || resolveByName(cleanNode) != null

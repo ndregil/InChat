@@ -789,14 +789,16 @@ class MultiUserChatManager(
             }
         }
         roomOccupantCapsCache[normRoomJid]?.let { capsCache ->
-            val oldKey = if (capsCache.containsKey(oldNick)) {
-                oldNick
+            val oldLower = oldNick.lowercase()
+            val newLower = newNick.lowercase()
+            val oldKey = if (capsCache.containsKey(oldLower)) {
+                oldLower
             } else {
                 capsCache.keys.firstOrNull { it.equals(oldNick, ignoreCase = true) }
             }
-            if (oldKey != null && oldKey != newNick) {
+            if (oldKey != null && oldKey != newLower) {
                 capsCache.remove(oldKey)?.let { cachedCaps ->
-                    capsCache[newNick] = cachedCaps
+                    capsCache[newLower] = cachedCaps
                 }
             }
         }
@@ -1359,7 +1361,25 @@ class MultiUserChatManager(
     }
 
     /**
-     * Fetches MUC bookmarks from the server (XEP-0048).
+     * Applies real-time XEP-0402 PEP bookmark notifications to the in-memory state flow.
+     */
+    fun applyPepBookmarkUpdate(update: Xep0402BookmarksManager.BookmarkPepUpdate) {
+        val currentMap = LinkedHashMap<String, BookmarkedConference>()
+        _serverBookmarks.value.forEach { bm ->
+            currentMap[bm.jid.toString().lowercase()] = bm
+        }
+        update.retractedJids.forEach { jid ->
+            currentMap.remove(jid.trim().substringBefore("/").lowercase())
+        }
+        update.updated.forEach { bm ->
+            currentMap[bm.jid.toString().lowercase()] = bm
+        }
+        _serverBookmarks.value = currentMap.values.toList()
+    }
+
+    /**
+     * Fetches MUC bookmarks from the server, preferring XEP-0402 (PEP Native Bookmarks)
+     * with transparent fallback to XEP-0048.
      */
     suspend fun fetchBookmarks(): Result<List<BookmarkedConference>> = withContext(Dispatchers.IO) {
         val conn = connectionManager.getRawConnection()
@@ -1370,10 +1390,22 @@ class MultiUserChatManager(
 
         bookmarkMutex.withLock {
             try {
+                val xep0402Support = Xep0402BookmarksManager.checkSupport(conn)
+                if (xep0402Support.supported) {
+                    val nativeRes = Xep0402BookmarksManager.fetchBookmarks(conn)
+                    val nativeList = nativeRes.getOrNull()
+                    if (!nativeList.isNullOrEmpty()) {
+                        _serverBookmarks.value = nativeList
+                        Log.i(TAG, "Successfully fetched ${nativeList.size} XEP-0402 native bookmarks from server.")
+                        return@withContext Result.success(nativeList)
+                    }
+                    // Fall through to XEP-0048 if native PEP node is empty or unsupported on server
+                }
+
                 val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
                 val bookmarks = bookmarkManager.bookmarkedConferences
                 _serverBookmarks.value = bookmarks
-                Log.i(TAG, "Successfully fetched ${bookmarks.size} bookmarks from server.")
+                Log.i(TAG, "Successfully fetched ${bookmarks.size} XEP-0048 bookmarks from server.")
                 Result.success(bookmarks)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1385,7 +1417,8 @@ class MultiUserChatManager(
     }
 
     /**
-     * Saves a MUC room bookmark to the server (XEP-0048).
+     * Saves a MUC room bookmark to the server, preferring XEP-0402 (PEP Native Bookmarks)
+     * with XEP-0048 compatibility/fallback.
      */
     suspend fun saveBookmark(
         roomJid: String,
@@ -1402,16 +1435,47 @@ class MultiUserChatManager(
 
         bookmarkMutex.withLock {
             try {
-                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
                 val cleanJidStr = roomJid.substringBefore("/").trim()
                 val bareJid = JidCreate.entityBareFrom(cleanJidStr)
                 val nick = nickname?.trim()?.takeIf { it.isNotEmpty() }?.let { Resourcepart.from(it) }
                 val pass = password?.trim()?.takeIf { it.isNotEmpty() }
                 val bookmarkName = name.trim().ifEmpty { bareJid.localpartOrNull?.toString() ?: "Room" }
 
+                val xep0402Support = Xep0402BookmarksManager.checkSupport(conn)
+                var savedViaNative = false
+                if (xep0402Support.supported) {
+                    val nativeRes = Xep0402BookmarksManager.saveBookmark(
+                        conn = conn,
+                        roomJid = bareJid,
+                        name = bookmarkName,
+                        autoJoin = autoJoin,
+                        nick = nick,
+                        password = pass
+                    )
+                    savedViaNative = nativeRes.isSuccess
+                    if (savedViaNative) {
+                        val updatedBm = Xep0402BookmarksManager.createBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
+                        applyPepBookmarkUpdate(
+                            Xep0402BookmarksManager.BookmarkPepUpdate(
+                                updated = listOf(updatedBm),
+                                retractedJids = emptyList()
+                            )
+                        )
+                        if (!xep0402Support.hasCompat) {
+                            runCatching {
+                                BookmarkManager.getBookmarkManager(conn)
+                                    .addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
+                            }
+                        }
+                        Log.i(TAG, "Successfully saved XEP-0402 bookmark for $cleanJidStr (autojoin=$autoJoin).")
+                        return@withContext Result.success(Unit)
+                    }
+                }
+
+                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
                 bookmarkManager.addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
                 runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
-                Log.i(TAG, "Successfully saved bookmark for $cleanJidStr to server (autojoin=$autoJoin).")
+                Log.i(TAG, "Successfully saved XEP-0048 bookmark for $cleanJidStr to server (autojoin=$autoJoin, nativeFallback=$savedViaNative).")
                 Result.success(Unit)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1423,7 +1487,8 @@ class MultiUserChatManager(
     }
 
     /**
-     * Removes a MUC room bookmark from the server (XEP-0048).
+     * Removes a MUC room bookmark from the server, preferring XEP-0402 (PEP Native Bookmarks)
+     * with XEP-0048 compatibility/fallback.
      */
     suspend fun removeBookmark(roomJid: String): Result<Unit> = withContext(Dispatchers.IO) {
         val conn = connectionManager.getRawConnection()
@@ -1434,12 +1499,32 @@ class MultiUserChatManager(
 
         bookmarkMutex.withLock {
             try {
-                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
                 val cleanJidStr = roomJid.substringBefore("/").trim()
                 val bareJid = JidCreate.entityBareFrom(cleanJidStr)
+                val xep0402Support = Xep0402BookmarksManager.checkSupport(conn)
+                if (xep0402Support.supported) {
+                    val nativeRes = Xep0402BookmarksManager.removeBookmark(conn, bareJid)
+                    if (nativeRes.isSuccess) {
+                        applyPepBookmarkUpdate(
+                            Xep0402BookmarksManager.BookmarkPepUpdate(
+                                updated = emptyList(),
+                                retractedJids = listOf(cleanJidStr)
+                            )
+                        )
+                        if (!xep0402Support.hasCompat) {
+                            runCatching {
+                                BookmarkManager.getBookmarkManager(conn).removeBookmarkedConference(bareJid)
+                            }
+                        }
+                        Log.i(TAG, "Successfully removed XEP-0402 bookmark for $cleanJidStr from server.")
+                        return@withContext Result.success(Unit)
+                    }
+                }
+
+                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
                 bookmarkManager.removeBookmarkedConference(bareJid)
                 runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
-                Log.i(TAG, "Successfully removed bookmark for $cleanJidStr from server.")
+                Log.i(TAG, "Successfully removed XEP-0048 bookmark for $cleanJidStr from server.")
                 Result.success(Unit)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -2512,18 +2597,19 @@ class MultiUserChatManager(
                 }
 
                 if (presence.type != Presence.Type.unavailable && !isMyPresence) {
+                    val nickCapsKey = nick.lowercase()
                     val roomCapsMap = roomOccupantCapsCache.computeIfAbsent(norm) { java.util.concurrent.ConcurrentHashMap() }
                     var caps = resolvePresenceCaps(fromJid, realJid, node, ver, hash)
                     if (!caps.hasClientInfo() && extracted == null) {
-                        caps = roomCapsMap[nick]?.takeIf { it.hasClientInfo() }
+                        caps = roomCapsMap[nickCapsKey]?.takeIf { it.hasClientInfo() }
                             ?: ClientRegistryManager.getCachedCaps(realJid)?.takeIf { it.hasClientInfo() }
                             ?: ClientRegistryManager.getCachedCaps(fromJid.toString())?.takeIf { it.hasClientInfo() }
                             ?: caps
                     }
                     if (caps.hasClientInfo()) {
-                        val prevCaps = roomCapsMap[nick]
+                        val prevCaps = roomCapsMap[nickCapsKey]
                         if (prevCaps != caps) {
-                            roomCapsMap[nick] = caps
+                            roomCapsMap[nickCapsKey] = caps
                             capsChanged = true
                         }
                         ClientRegistryManager.putCachedCaps(realJid, caps)
@@ -2531,7 +2617,7 @@ class MultiUserChatManager(
                             ClientRegistryManager.putCachedCaps(fromJid.toString(), caps)
                         }
                     } else if (extracted != null) {
-                        if (roomCapsMap.remove(nick) != null) {
+                        if (roomCapsMap.remove(nickCapsKey) != null) {
                             capsChanged = true
                         }
                     }
@@ -2552,14 +2638,24 @@ class MultiUserChatManager(
                                 existingCaps = existingHint
                             )
                             if (resolved != null && resolved.hasClientInfo()) {
-                                roomCapsMap[nick] = resolved
+                                val activeMuc = getMultiUserChat(roomJid)
+                                val currentPresence = try {
+                                    fromJid.asEntityFullJidIfPossible()?.let { activeMuc?.getOccupantPresence(it) }
+                                } catch (_: Exception) { null }
+                                if (currentPresence == null || currentPresence.type == Presence.Type.unavailable) {
+                                    return@launch
+                                }
+                                val currentExtracted = ClientRegistryManager.extractCapsTripleFromPresence(currentPresence)
+                                val nodeStillMatches = currentExtracted == null ||
+                                    (currentExtracted.first.equals(node, ignoreCase = true) && currentExtracted.second == ver)
+                                if (!nodeStillMatches) return@launch
+
+                                roomCapsMap[nickCapsKey] = resolved
                                 ClientRegistryManager.putCachedCaps(realJid, resolved)
                                 if (!realJid.equals(fromJid.toString(), ignoreCase = true)) {
                                     ClientRegistryManager.putCachedCaps(fromJid.toString(), resolved)
                                 }
-                                getMultiUserChat(roomJid)?.let { activeMuc ->
-                                    updateOccupantsForRoom(roomJid, activeMuc)
-                                }
+                                activeMuc?.let { updateOccupantsForRoom(roomJid, it) }
                             }
                         }
                     }
@@ -2669,7 +2765,9 @@ class MultiUserChatManager(
     fun getOccupantCaps(roomJid: String, nickname: String): com.ndregil.inchat.data.model.ClientCaps? {
         val norm = roomJid.trim().lowercase()
         val roomMap = roomOccupantCapsCache[norm] ?: roomOccupantCapsCache[roomJid]
-        val roomCached = roomMap?.get(nickname)
+        val nickLower = nickname.lowercase()
+        val roomCached = roomMap?.get(nickLower)
+            ?: roomMap?.get(nickname)
             ?: roomMap?.entries?.firstOrNull { it.key.equals(nickname, ignoreCase = true) }?.value
         if (roomCached != null) return roomCached
         val occupants = getOccupants(roomJid)
@@ -2765,7 +2863,7 @@ class MultiUserChatManager(
                     anyOccupantUpdated = true
                     roomOccupantCapsCache.computeIfAbsent(normJid) {
                         java.util.concurrent.ConcurrentHashMap()
-                    }[occ.nickname] = cached!!
+                    }[occ.nickname.lowercase()] = cached!!
                     occ.copy(clientCaps = cached)
                 } else {
                     occ
@@ -2869,8 +2967,9 @@ class MultiUserChatManager(
                     }
 
                     // Check cached caps as fallback when presence doesn't carry <c>
-                    val roomCached = roomOccupantCapsCache[normJid]?.get(nickname)
-                        ?: roomOccupantCapsCache[roomJid]?.get(nickname)
+                    val nickCapsKey = nickname.lowercase()
+                    val roomCached = roomOccupantCapsCache[normJid]?.get(nickCapsKey)
+                        ?: roomOccupantCapsCache[roomJid]?.get(nickCapsKey)
                     val globalCached = ClientRegistryManager.getCachedCaps(realJid, verHash, nodeStr, hashAlgo)
                         ?: ClientRegistryManager.getCachedCaps(occupantJid.toString(), verHash, nodeStr, hashAlgo)
 
@@ -2900,7 +2999,7 @@ class MultiUserChatManager(
                         extractedCaps != null -> {
                             val caps = resolvePresenceCaps(occupantJid, realJid, nodeStr, extractedCaps.second, hashAlgo)
                             if (caps.hasClientInfo()) {
-                                roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = caps
+                                roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickCapsKey] = caps
                                 if (realJid.isNotBlank()) {
                                     ClientRegistryManager.putCachedCaps(realJid, caps)
                                 }
@@ -2916,7 +3015,7 @@ class MultiUserChatManager(
                             val localResolved = resolvePresenceCaps(occupantJid, realJid, "", "", hashAlgo)
                             when {
                                 localResolved.hasClientInfo() -> {
-                                    roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = localResolved
+                                    roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickCapsKey] = localResolved
                                     if (realJid.isNotBlank()) {
                                         ClientRegistryManager.putCachedCaps(realJid, localResolved)
                                     }
@@ -2953,7 +3052,18 @@ class MultiUserChatManager(
                                 existingCaps = existingHint
                             )
                             if (resolved != null && resolved.hasClientInfo()) {
-                                roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickname] = resolved
+                                val currentPresence = try {
+                                    muc.getOccupantPresence(occupantJid)
+                                } catch (_: Exception) { null }
+                                if (currentPresence == null || currentPresence.type == Presence.Type.unavailable) {
+                                    return@launch
+                                }
+                                val currentExtracted = ClientRegistryManager.extractCapsTripleFromPresence(currentPresence)
+                                val nodeStillMatches = currentExtracted == null ||
+                                    (currentExtracted.first.equals(nodeStr, ignoreCase = true) && currentExtracted.second == (verHash ?: ""))
+                                if (!nodeStillMatches) return@launch
+
+                                roomOccupantCapsCache.computeIfAbsent(normJid) { java.util.concurrent.ConcurrentHashMap() }[nickCapsKey] = resolved
                                 if (realJid.isNotBlank()) {
                                     ClientRegistryManager.putCachedCaps(realJid, resolved)
                                 }

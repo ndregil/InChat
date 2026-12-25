@@ -672,7 +672,7 @@ fun SimpleColorPickerDialog(
                     selectedHex = initialColorHex,
                     onClick = { showHsvPicker = true },
                     modifier = Modifier.semantics {
-                        contentDescription = "Color Picker"
+                        contentDescription = strings.colorPickerLabel
                     }
                 )
             }

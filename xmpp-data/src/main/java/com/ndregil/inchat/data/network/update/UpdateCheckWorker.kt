@@ -21,6 +21,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.ndregil.inchat.core.AppBuildInfo
 import com.ndregil.inchat.core.AppRes
+import com.ndregil.inchat.data.local.ThemePreferencesManager
+import com.ndregil.inchat.ui.i18n.AppStrings
+import com.ndregil.inchat.ui.i18n.getAppStrings
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 /**
@@ -73,12 +77,15 @@ class UpdateCheckWorker(
         val result = manager.checkForUpdates(isManual = false)
         val release = result.getOrNull()
         if (release != null) {
-            showUpdateAvailableNotification(release)
+            val langCode = runCatching {
+                ThemePreferencesManager(applicationContext).themePreferences.first().appLanguage
+            }.getOrDefault("system")
+            showUpdateAvailableNotification(release, getAppStrings(langCode))
         }
         return if (result.isSuccess) Result.success() else Result.retry()
     }
 
-    private fun showUpdateAvailableNotification(release: GitHubReleaseDto) {
+    private fun showUpdateAvailableNotification(release: GitHubReleaseDto, strings: AppStrings) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 applicationContext,
@@ -87,7 +94,7 @@ class UpdateCheckWorker(
             if (!granted) return
         }
 
-        createNotificationChannel()
+        createNotificationChannel(strings)
 
         val launchClass = AppBuildInfo.launchActivityClass
         val intent = if (launchClass != null) {
@@ -111,8 +118,8 @@ class UpdateCheckWorker(
             .takeIf { it != 0 } ?: android.R.drawable.stat_sys_download_done
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(smallIconId)
-            .setContentTitle("InChat $versionLabel")
-            .setContentText("Update available. Tap to review release notes and install.")
+            .setContentTitle("${strings.appName} $versionLabel")
+            .setContentText(strings.updateNotifText)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -125,15 +132,15 @@ class UpdateCheckWorker(
         }
     }
 
-    private fun createNotificationChannel() {
+    private fun createNotificationChannel(strings: AppStrings) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "App Updates",
+                    strings.updateChannelName,
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Notifications when a new version of InChat is available"
+                    description = strings.updateChannelDesc
                 }
                 val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.createNotificationChannel(channel)

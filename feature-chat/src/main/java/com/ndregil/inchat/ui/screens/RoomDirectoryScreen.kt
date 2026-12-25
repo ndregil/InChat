@@ -195,7 +195,10 @@ fun RoomDirectoryScreen(
     currentPage: Int = 1,
     hasNextPage: Boolean = false,
     onLoadPage: ((String, Int) -> Unit)? = null,
-    onRefreshPage: ((String, Int) -> Unit)? = null
+    onRefreshPage: ((String, Int) -> Unit)? = null,
+    directoryError: String? = null,
+    localServicesError: String? = null,
+    onOpenCreateRoomForService: ((String, String?) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
@@ -248,18 +251,38 @@ fun RoomDirectoryScreen(
             )
         )
     }
-    var discoInput by rememberSaveable(serverDiscoResult.targetJid) {
+    var discoInput by rememberSaveable {
+        mutableStateOf(serverDiscoResult.targetJid)
+    }
+    var lastRequestedDiscoTarget by rememberSaveable {
         mutableStateOf(serverDiscoResult.targetJid)
     }
     var discoFilterQuery by rememberSaveable { mutableStateOf("") }
     var isDiscoFilterOpen by rememberSaveable { mutableStateOf(false) }
     var localServiceFilterQuery by rememberSaveable { mutableStateOf("") }
-    var activeDiscoNode by rememberSaveable { mutableStateOf<String?>(null) }
-    val discoHistory = remember { mutableStateListOf<Pair<String, String?>>() }
-    var showComplianceDialog by remember { mutableStateOf(false) }
+    var isLocalServiceFilterOpen by rememberSaveable { mutableStateOf(false) }
+    var activeDiscoNode by rememberSaveable { mutableStateOf<String?>(serverDiscoResult.node) }
+    var discoHistoryRaw by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var discoveryMode by rememberSaveable { mutableIntStateOf(0) } // 0: Global Search, 1: Disco Server, 2: Local Services
     var selectedService by remember { mutableStateOf<com.ndregil.inchat.data.model.DiscoveredItem?>(null) }
     var pendingAccountAction by remember { mutableStateOf<PendingDiscoverAccountAction?>(null) }
+
+    fun encodeHistoryEntry(target: String, node: String?): String =
+        "$target\u0000${node.orEmpty()}"
+
+    fun decodeHistoryEntry(raw: String): Pair<String, String?> {
+        val parts = raw.split('\u0000', limit = 2)
+        return parts[0] to parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+
+    LaunchedEffect(serverDiscoResult.targetJid, serverDiscoResult.node) {
+        if (serverDiscoResult.targetJid.isNotBlank() && discoInput.isBlank()) {
+            discoInput = serverDiscoResult.targetJid
+        }
+        if (serverDiscoResult.targetJid.isNotBlank() && lastRequestedDiscoTarget.isBlank()) {
+            lastRequestedDiscoTarget = serverDiscoResult.targetJid
+        }
+    }
 
     var hasRequestedInitialDirectory by rememberSaveable { mutableStateOf(false) }
     var lastDispatchedSearchQuery by rememberSaveable { mutableStateOf(activeSearchQuery) }
@@ -318,6 +341,7 @@ fun RoomDirectoryScreen(
 
     fun dispatchDiscoServer(target: String, node: String?, acctOverride: String = effectiveSelectedAcct) {
         val acctArg = acctOverride.ifBlank { null }
+        lastRequestedDiscoTarget = target.trim()
         if (onDiscoServerForAccount != null) {
             onDiscoServerForAccount(target, node, acctArg)
         } else {
@@ -381,13 +405,13 @@ fun RoomDirectoryScreen(
         val clean = target.trim()
         if (clean.isBlank()) return
         val currentTarget = serverDiscoResult.targetJid.trim()
-        val currentNode = activeDiscoNode
+        val currentNode = serverDiscoResult.node ?: activeDiscoNode
         if (pushHistory && currentTarget.isNotBlank() &&
             (!currentTarget.equals(clean, ignoreCase = true) || currentNode != node)
         ) {
-            discoHistory.add(currentTarget to currentNode)
+            discoHistoryRaw = ArrayList(discoHistoryRaw + encodeHistoryEntry(currentTarget, currentNode))
         } else if (!pushHistory) {
-            discoHistory.clear()
+            discoHistoryRaw = arrayListOf()
         }
         discoInput = clean
         discoFilterQuery = ""
@@ -479,14 +503,16 @@ fun RoomDirectoryScreen(
                         Text(strings.discoThisService, fontSize = 13.sp)
                     }
 
-                    if (serviceType.isMuc && (onOpenCreateRoomForAccount != null || onOpenCreateRoom != null)) {
+                    if (serviceType.isMuc && (onOpenCreateRoomForService != null || onOpenCreateRoomForAccount != null || onOpenCreateRoom != null)) {
                         OutlinedButton(
                             onClick = {
+                                val serviceJid = service.jid
+                                val acctArg = effectiveSelectedAcct.ifBlank { null }
                                 selectedService = null
-                                if (onOpenCreateRoomForAccount != null) {
-                                    onOpenCreateRoomForAccount(effectiveSelectedAcct.ifBlank { null })
-                                } else {
-                                    onOpenCreateRoom?.invoke()
+                                when {
+                                    onOpenCreateRoomForService != null -> onOpenCreateRoomForService(serviceJid, acctArg)
+                                    onOpenCreateRoomForAccount != null -> onOpenCreateRoomForAccount(acctArg)
+                                    else -> onOpenCreateRoom?.invoke()
                                 }
                             },
                             modifier = Modifier
@@ -548,13 +574,6 @@ fun RoomDirectoryScreen(
         )
     }
 
-    if (showComplianceDialog) {
-        com.ndregil.inchat.ui.components.ComplianceSuiteDialog(
-            serviceName = if (discoveryMode == 0) "search.jabber.network" else effectiveServerDomain,
-            onDismiss = { showComplianceDialog = false }
-        )
-    }
-
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -586,7 +605,7 @@ fun RoomDirectoryScreen(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(38.dp)
+                                .heightIn(min = 44.dp)
                                 .clickable {
                                     runCatching { searchFocusRequester.requestFocus() }
                                     runCatching { keyboardController?.show() }
@@ -598,7 +617,6 @@ fun RoomDirectoryScreen(
                                     searchFieldValue = newVal
                                     searchQuery = newVal.text
                                     if (discoveryMode != 0) {
-                                        discoHistory.clear()
                                         discoveryMode = 0
                                     }
                                 },
@@ -760,11 +778,11 @@ fun RoomDirectoryScreen(
                     actions = {
                         IconButton(
                             onClick = {
-                                if (discoveryMode != 0) {
-                                    discoHistory.clear()
-                                    discoveryMode = 0
+                                when (discoveryMode) {
+                                    0 -> isSearchOpen = true
+                                    1 -> isDiscoFilterOpen = !isDiscoFilterOpen
+                                    else -> isLocalServiceFilterOpen = !isLocalServiceFilterOpen
                                 }
-                                isSearchOpen = true
                             },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -773,7 +791,11 @@ fun RoomDirectoryScreen(
                             Icon(
                                 imageVector = Icons.Default.Search,
                                 contentDescription = strings.searchBtnLabel,
-                                tint = if (hasActiveQuery) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                tint = if (hasActiveQuery || (discoveryMode == 1 && isDiscoFilterOpen) || (discoveryMode == 2 && isLocalServiceFilterOpen)) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -788,14 +810,16 @@ fun RoomDirectoryScreen(
                                         }
                                     }
                                     1 -> {
-                                        val hasResult = serverDiscoResult.targetJid.isNotBlank()
-                                        val target = if (hasResult) {
-                                            serverDiscoResult.targetJid
-                                        } else {
-                                            discoInput.trim()
-                                        }
-                                        val node = if (hasResult) activeDiscoNode else null
+                                        val inputTarget = discoInput.trim()
+                                        val target = inputTarget.ifBlank { serverDiscoResult.targetJid }
+                                        val matchesCurrentResult = serverDiscoResult.targetJid.isNotBlank() &&
+                                            target.equals(serverDiscoResult.targetJid, ignoreCase = true)
+                                        val node = if (matchesCurrentResult) (serverDiscoResult.node ?: activeDiscoNode) else null
                                         if (target.isNotBlank()) {
+                                            if (!matchesCurrentResult) {
+                                                discoHistoryRaw = arrayListOf()
+                                                activeDiscoNode = null
+                                            }
                                             dispatchDiscoServer(target, node)
                                         }
                                     }
@@ -841,10 +865,9 @@ fun RoomDirectoryScreen(
                 Tab(
                     selected = discoveryMode == 0,
                     onClick = {
-                        if (discoveryMode != 0) discoHistory.clear()
                         discoveryMode = 0
                     },
-                    modifier = Modifier.height(34.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                     text = {
                         Text(
                             strings.globalSearchTab,
@@ -858,11 +881,10 @@ fun RoomDirectoryScreen(
                 Tab(
                     selected = discoveryMode == 1,
                     onClick = {
-                        if (discoveryMode != 1) discoHistory.clear()
                         discoveryMode = 1
                     },
                     modifier = Modifier
-                        .height(34.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("tab_discover_server"),
                     text = {
                         Text(
@@ -877,11 +899,12 @@ fun RoomDirectoryScreen(
                 Tab(
                     selected = discoveryMode == 2,
                     onClick = {
-                        if (discoveryMode != 2) discoHistory.clear()
                         discoveryMode = 2
-                        dispatchDiscoverLocal()
+                        if (discoveredServices.isEmpty() && localServicesError == null) {
+                            dispatchDiscoverLocal()
+                        }
                     },
-                    modifier = Modifier.height(34.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                     text = {
                         Text(
                             strings.localServicesTab,
@@ -951,6 +974,22 @@ fun RoomDirectoryScreen(
                         }
                     }
                 }
+                if (!directoryError.isNullOrBlank() && uniqueDirectoryRooms.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = directoryError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
             } else if (discoveryMode == 1) {
                 // Dedicated Disco Server domain input bar
                 Row(
@@ -966,7 +1005,7 @@ fun RoomDirectoryScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -1048,8 +1087,8 @@ fun RoomDirectoryScreen(
                         Text(strings.discoBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                if (discoHistory.isNotEmpty()) {
-                    val parentTarget = discoHistory.last()
+                if (discoHistoryRaw.isNotEmpty()) {
+                    val parentTarget = decodeHistoryEntry(discoHistoryRaw.last())
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1061,7 +1100,10 @@ fun RoomDirectoryScreen(
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    val backTarget = discoHistory.removeAt(discoHistory.lastIndex)
+                                    val mutable = ArrayList(discoHistoryRaw)
+                                    val backRaw = mutable.removeAt(mutable.lastIndex)
+                                    discoHistoryRaw = mutable
+                                    val backTarget = decodeHistoryEntry(backRaw)
                                     discoInput = backTarget.first
                                     discoFilterQuery = ""
                                     isDiscoFilterOpen = false
@@ -1141,7 +1183,7 @@ fun RoomDirectoryScreen(
                         Text(
                             text = when (discoveryMode) {
                                 0 -> strings.loadingGlobalRooms
-                                1 -> "${strings.discoveringServer} ${discoInput.trim().ifBlank { strings.serverFallback }}..."
+                                1 -> "${strings.discoveringServer} ${lastRequestedDiscoTarget.ifBlank { discoInput.trim() }.ifBlank { strings.serverFallback }}..."
                                 else -> "${strings.scanningLocalServer} $effectiveServerDomain..."
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -1169,9 +1211,14 @@ fun RoomDirectoryScreen(
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = if (searchQuery.isBlank()) strings.noRoomsFound else "${strings.noRoomsFoundFor} '$searchQuery'",
+                                text = when {
+                                    !directoryError.isNullOrBlank() -> directoryError
+                                    searchQuery.isBlank() -> strings.noRoomsFound
+                                    else -> "${strings.noRoomsFoundFor} '$searchQuery'"
+                                },
                                 fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleMedium
+                                style = MaterialTheme.typography.titleMedium,
+                                textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
@@ -1183,12 +1230,17 @@ fun RoomDirectoryScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = {
-                                    setQueryValue("")
-                                    dispatchDirectorySearch("", page = 1)
+                                    if (!directoryError.isNullOrBlank()) {
+                                        if (onRefreshPage != null) onRefreshPage(searchQuery, currentPage)
+                                        else dispatchDirectorySearch(searchQuery, page = currentPage)
+                                    } else {
+                                        setQueryValue("")
+                                        dispatchDirectorySearch("", page = 1)
+                                    }
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text(strings.showPopularRooms)
+                                Text(if (!directoryError.isNullOrBlank()) strings.retry else strings.showPopularRooms)
                             }
                         }
                     }
@@ -1276,7 +1328,6 @@ fun RoomDirectoryScreen(
                                             onClick = {
                                                 val prevPage = (currentPage - 1).coerceAtLeast(1)
                                                 dispatchDirectorySearch(searchQuery, page = prevPage)
-                                                coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1308,7 +1359,6 @@ fun RoomDirectoryScreen(
                                         Button(
                                             onClick = {
                                                 dispatchDirectorySearch(searchQuery, page = currentPage + 1)
-                                                coroutineScope.launch { runCatching { directoryListState.scrollToItem(0) } }
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -1392,10 +1442,18 @@ fun RoomDirectoryScreen(
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Button(
                                     onClick = {
-                                        val hasResult = serverDiscoResult.targetJid.isNotBlank()
-                                        val target = if (hasResult) serverDiscoResult.targetJid else discoInput.trim()
-                                        val node = if (hasResult) activeDiscoNode else null
-                                        if (target.isNotBlank()) dispatchDiscoServer(target, node)
+                                        val inputTarget = discoInput.trim()
+                                        val target = inputTarget.ifBlank { serverDiscoResult.targetJid }
+                                        val matchesCurrentResult = serverDiscoResult.targetJid.isNotBlank() &&
+                                            target.equals(serverDiscoResult.targetJid, ignoreCase = true)
+                                        val node = if (matchesCurrentResult) (serverDiscoResult.node ?: activeDiscoNode) else null
+                                        if (target.isNotBlank()) {
+                                            if (!matchesCurrentResult) {
+                                                discoHistoryRaw = arrayListOf()
+                                                activeDiscoNode = null
+                                            }
+                                            dispatchDiscoServer(target, node)
+                                        }
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
@@ -1749,6 +1807,70 @@ fun RoomDirectoryScreen(
                             it.node.orEmpty().contains(q, ignoreCase = true)
                     }
                 }
+                if (isLocalServiceFilterOpen || localServiceFilterQuery.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (localServiceFilterQuery.isEmpty()) {
+                                    Text(
+                                        text = "${strings.filterResultsPlaceholder}...",
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = localServiceFilterQuery,
+                                    onValueChange = { localServiceFilterQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (localServiceFilterQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { localServiceFilterQuery = "" },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = strings.resetFilter,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (uniqueDiscoveredServices.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -1764,17 +1886,29 @@ fun RoomDirectoryScreen(
                                 imageVector = Icons.Default.Router,
                                 contentDescription = null,
                                 modifier = Modifier.size(44.dp),
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                tint = if (!localServicesError.isNullOrBlank()) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                }
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = if (localServiceFilterQuery.isNotBlank()) "${strings.noRoomsFoundFor} '$localServiceFilterQuery'" else strings.noLocalServicesTitle,
+                                text = when {
+                                    localServiceFilterQuery.isNotBlank() -> "${strings.noRoomsFoundFor} '$localServiceFilterQuery'"
+                                    !localServicesError.isNullOrBlank() -> strings.discoServerFailed
+                                    else -> strings.noLocalServicesTitle
+                                },
                                 fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleMedium
+                                style = MaterialTheme.typography.titleMedium,
+                                textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "${strings.noLocalServicesDesc} $effectiveServerDomain",
+                                text = when {
+                                    !localServicesError.isNullOrBlank() && localServiceFilterQuery.isBlank() -> localServicesError
+                                    else -> "${strings.noLocalServicesDesc} $effectiveServerDomain"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -1792,7 +1926,13 @@ fun RoomDirectoryScreen(
                             ) {
                                 Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (localServiceFilterQuery.isNotBlank()) strings.resetFilter else strings.scanServerServicesBtn)
+                                Text(
+                                    when {
+                                        localServiceFilterQuery.isNotBlank() -> strings.resetFilter
+                                        !localServicesError.isNullOrBlank() -> strings.retry
+                                        else -> strings.scanServerServicesBtn
+                                    }
+                                )
                             }
                         }
                     }

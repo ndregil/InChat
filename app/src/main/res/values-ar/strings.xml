@@ -108,7 +108,7 @@
     <string name="inchat_account_xmpp_status">حالة اتصال XMPP: %1$s</string>
 
     <!-- Bookmarks -->
-    <string name="bookmark_title">Bookmark</string>
+    <string name="bookmark_title">إشارة مرجعية</string>
     <string name="bookmark_search_placeholder">ابحث في الإشارات المرجعية…</string>
     <string name="bookmark_no_match_search">لا توجد إشارات مرجعية مطابقة.</string>
     <string name="bookmark_menu_add">إضافة إشارة مرجعية</string>

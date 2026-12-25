@@ -649,7 +649,7 @@ fun FeedScreen(
                         }
 
                         Text(
-                            text = "InChat Feed",
+                            text = "${strings.appName} ${strings.feedMenuTitle}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -677,7 +677,7 @@ fun FeedScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.AdminPanelSettings,
-                                        contentDescription = "Moderasi Jelajah",
+                                        contentDescription = strings.jelajahModerationTitle,
                                         tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
@@ -1018,13 +1018,15 @@ fun FeedScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Akun Anda Diblokir di Jelajah",
+                                        text = strings.jelajahAccountBannedTitle,
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
+                                    val banReason = currentUserJelajahBan?.reason?.takeIf { it.isNotBlank() }
+                                        ?: strings.jelajahDefaultBanReason
                                     Text(
-                                        text = "Alasan: ${currentUserJelajahBan?.reason?.ifBlank { "Melanggar aturan komunitas" }}",
+                                        text = String.format(strings.jelajahReasonFormat, banReason),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
@@ -1762,8 +1764,8 @@ fun FeedScreen(
 
     adminDeleteConfirmPostId?.let { targetPostId ->
         JelajahAdminDeleteConfirmDialog(
-            title = "Hapus Postingan Jelajah?",
-            message = "Postingan ini akan dihapus permanen dari Jelajah untuk semua pengguna.",
+            title = strings.jelajahDeletePostConfirmTitle,
+            message = strings.jelajahDeletePostConfirmMsg,
             onConfirm = {
                 viewModel.deleteJelajahPost(targetPostId)
                 adminDeleteConfirmPostId = null
@@ -1774,8 +1776,8 @@ fun FeedScreen(
 
     adminDeleteConfirmComment?.let { (targetPostId, targetCommentId) ->
         JelajahAdminDeleteConfirmDialog(
-            title = "Hapus Komentar?",
-            message = "Komentar ini akan dihapus permanen dari postingan Jelajah.",
+            title = strings.jelajahDeleteCommentConfirmTitle,
+            message = strings.jelajahDeleteCommentConfirmMsg,
             onConfirm = {
                 viewModel.deleteJelajahComment(targetPostId, targetCommentId)
                 adminDeleteConfirmComment = null
@@ -1967,7 +1969,7 @@ private fun FeedStoriesTray(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Stories",
+                text = strings.storiesTab,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -2315,7 +2317,7 @@ fun FeedPostCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.AdminPanelSettings,
-                                    contentDescription = "Moderasi Postingan",
+                                    contentDescription = strings.jelajahModeratePostDesc,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -2326,7 +2328,7 @@ fun FeedPostCard(
                             ) {
                                 if (onAdminDeletePostClick != null) {
                                     DropdownMenuItem(
-                                        text = { Text("Hapus Postingan (Admin)") },
+                                        text = { Text(strings.jelajahAdminDeletePostMenu) },
                                         leadingIcon = {
                                             Icon(
                                                 Icons.Default.Delete,
@@ -2343,7 +2345,7 @@ fun FeedPostCard(
                                 }
                                 if (isAuthorBanned && onAdminUnbanAuthorClick != null) {
                                     DropdownMenuItem(
-                                        text = { Text("Buka Blokir Penulis") },
+                                        text = { Text(strings.jelajahUnbanAuthorMenu) },
                                         leadingIcon = {
                                             Icon(Icons.Default.LockOpen, contentDescription = null)
                                         },
@@ -2355,7 +2357,7 @@ fun FeedPostCard(
                                     )
                                 } else if (onAdminBanAuthorClick != null) {
                                     DropdownMenuItem(
-                                        text = { Text("Blokir Penulis") },
+                                        text = { Text(strings.jelajahBanAuthorMenu) },
                                         leadingIcon = {
                                             Icon(
                                                 Icons.Default.Block,
@@ -2381,7 +2383,7 @@ fun FeedPostCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Flag,
-                                contentDescription = "Laporkan Postingan",
+                                contentDescription = strings.jelajahReportPostTitle,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -3115,7 +3117,7 @@ private fun FeedCommentsFullScreenView(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Akun Anda sedang diblokir dari mengirim komentar di Jelajah.",
+                                text = strings.jelajahBannedCommentNotice,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(12.dp)
@@ -3607,7 +3609,7 @@ fun CommentItem(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Hapus",
+                            text = strings.delete,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.error
@@ -3624,7 +3626,7 @@ fun CommentItem(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Blokir",
+                                text = strings.banAction,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
@@ -3642,7 +3644,7 @@ fun CommentItem(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Laporkan",
+                            text = strings.jelajahReportAction,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3761,7 +3763,7 @@ private fun TemukanSearchCard(
                     onValueChange = onQueryChange,
                     placeholder = {
                         Text(
-                            text = "Nama, username, email, atau JID...",
+                            text = strings.feedSearchQueryPlaceholder,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -3775,7 +3777,7 @@ private fun TemukanSearchCard(
                                 onClick = { onQueryChange("") },
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Hapus")
+                                Icon(Icons.Default.Close, contentDescription = strings.clearSearchBtn)
                             }
                         }
                     },
@@ -3812,7 +3814,7 @@ private fun TemukanSearchCard(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        Icon(Icons.Default.Search, contentDescription = "Cari")
+                        Icon(Icons.Default.Search, contentDescription = strings.searchBtnLabel)
                     }
                 }
             }
@@ -3863,6 +3865,7 @@ private fun Xep0055UserResultCard(
     onAddContactClick: () -> Unit,
     onChatClick: () -> Unit
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
@@ -3944,7 +3947,7 @@ private fun Xep0055UserResultCard(
                         .testTag("btn_xep0055_follow_${user.jid}")
                 ) {
                     Text(
-                        text = if (isFollowing) "Mengikuti" else "Ikuti",
+                        text = if (isFollowing) strings.unfollowAction else strings.followAction,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -3968,7 +3971,7 @@ private fun Xep0055UserResultCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (isAlreadyContact) "Kontak" else "Tambah",
+                        text = if (isAlreadyContact) strings.feedContactBadge else strings.feedAddContactBtn,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -3991,7 +3994,7 @@ private fun Xep0055UserResultCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Chat",
+                        text = strings.feedChatBtn,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1

@@ -78,6 +78,7 @@ fun ColorPickerOptionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -146,7 +147,7 @@ fun ColorPickerOptionCard(
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Color Picker",
+                text = strings.colorPickerLabel,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (isCustomSelected) FontWeight.Bold else FontWeight.Medium,
                 modifier = Modifier.weight(1f)

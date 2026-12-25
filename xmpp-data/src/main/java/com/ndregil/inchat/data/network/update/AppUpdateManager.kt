@@ -8,6 +8,9 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.ndregil.inchat.core.AppBuildInfo
+import com.ndregil.inchat.data.local.ThemePreferencesManager
+import com.ndregil.inchat.ui.i18n.AppStrings
+import com.ndregil.inchat.ui.i18n.getAppStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,6 +108,21 @@ class AppUpdateManager private constructor(
     @Volatile
     private var startupCheckStarted = false
 
+    @Volatile
+    private var currentLanguageCode: String = "system"
+
+    init {
+        scope.launch {
+            runCatching {
+                ThemePreferencesManager(appContext).themePreferences.collect { prefs ->
+                    currentLanguageCode = prefs.appLanguage
+                }
+            }
+        }
+    }
+
+    private fun activeStrings(): AppStrings = getAppStrings(currentLanguageCode)
+
     fun checkOnAppStart(installedVersionName: String = AppBuildInfo.resolveVersionName(appContext)) {
         if (startupCheckStarted) return
         startupCheckStarted = true
@@ -162,6 +181,11 @@ class AppUpdateManager private constructor(
             )
         }
 
+        currentLanguageCode = runCatching {
+            ThemePreferencesManager(appContext).themePreferences.first().appLanguage
+        }.getOrDefault(currentLanguageCode)
+        val strings = activeStrings()
+
         try {
             val release = releaseService.getLatestRelease()
             prefs.edit().remove(KEY_RATE_LIMIT_UNTIL_TS).apply()
@@ -184,7 +208,7 @@ class AppUpdateManager private constructor(
                             availableRelease = null,
                             showDialog = false,
                             isUpToDate = false,
-                            errorMessage = if (isManual) "APK tidak ditemukan pada rilis ${release.tagName}" else null,
+                            errorMessage = if (isManual) String.format(strings.updateApkNotFoundFormat, release.tagName) else null,
                             lastCheckedTimestampMs = now
                         )
                     }
@@ -248,7 +272,7 @@ class AppUpdateManager private constructor(
                         isChecking = false,
                         hasCheckedOnce = true,
                         errorMessage = if (isManual) {
-                            "Batas permintaan GitHub tercapai (HTTP $code). Coba lagi beberapa saat lagi."
+                            String.format(strings.updateRateLimitFormat, code)
                         } else {
                             null
                         }
@@ -260,7 +284,7 @@ class AppUpdateManager private constructor(
                     it.copy(
                         isChecking = false,
                         hasCheckedOnce = true,
-                        errorMessage = if (isManual) "Gagal memeriksa pembaruan (HTTP $code)" else null
+                        errorMessage = if (isManual) String.format(strings.updateCheckHttpFailedFormat, code) else null
                     )
                 }
             }
@@ -271,7 +295,7 @@ class AppUpdateManager private constructor(
                 it.copy(
                     isChecking = false,
                     hasCheckedOnce = true,
-                    errorMessage = if (isManual) (e.localizedMessage ?: "Failed to check for updates") else null
+                    errorMessage = if (isManual) (e.localizedMessage ?: strings.updateCheckFailedDefault) else null
                 )
             }
             Result.failure(e)
@@ -351,18 +375,19 @@ class AppUpdateManager private constructor(
         val release = _uiState.value.availableRelease ?: return
         if (_uiState.value.isDownloading) return
 
+        val strings = activeStrings()
         val selectedAsset = selectApkAsset(release.assets)
         val downloadUrl = selectedAsset?.browserDownloadUrl
         if (downloadUrl.isNullOrBlank()) {
             _uiState.update {
-                it.copy(errorMessage = "APK download URL not found in latest release assets.")
+                it.copy(errorMessage = strings.updateDownloadUrlMissing)
             }
             return
         }
 
         if (!isAllowedDownloadUrl(downloadUrl)) {
             _uiState.update {
-                it.copy(errorMessage = "Update URL rejected: only HTTPS downloads from official release hosts are allowed.")
+                it.copy(errorMessage = strings.updateUrlRejectedError)
             }
             return
         }
@@ -373,7 +398,7 @@ class AppUpdateManager private constructor(
         val targetFile = File(updatesDir, "inchat-$cleanVersion.apk")
         if (!isInsideDirectory(targetFile, updatesDir)) {
             _uiState.update {
-                it.copy(errorMessage = "Invalid update version identifier.")
+                it.copy(errorMessage = strings.updateVersionInvalidError)
             }
             return
         }
@@ -417,7 +442,7 @@ class AppUpdateManager private constructor(
                         throw IllegalStateException("HTTP ${response.code} ${response.message}")
                     }
                     if (!response.request.url.isHttps) {
-                        throw SecurityException("Insecure update redirect blocked.")
+                        throw SecurityException(strings.updateInsecureRedirectError)
                     }
                     val body = response.body ?: throw IllegalStateException("Empty APK response body")
                     val totalBytes = body.contentLength()
@@ -449,11 +474,11 @@ class AppUpdateManager private constructor(
 
                 val computedHex = sha256Digest.digest().joinToString("") { "%02x".format(it) }
                 if (expectedSha256 != null && !computedHex.equals(expectedSha256, ignoreCase = true)) {
-                    throw SecurityException("APK checksum verification failed.")
+                    throw SecurityException(strings.updateChecksumFailedError)
                 }
 
                 if (enforceStrictVerification && !verifyApkSignatureMatchesInstalled(targetFile)) {
-                    throw SecurityException("APK signature verification failed.")
+                    throw SecurityException(strings.updateSignatureFailedError)
                 }
 
                 _uiState.update {
@@ -474,7 +499,7 @@ class AppUpdateManager private constructor(
                     it.copy(
                         isDownloading = false,
                         downloadProgress = 0f,
-                        errorMessage = e.localizedMessage ?: "Failed to download update APK"
+                        errorMessage = e.localizedMessage ?: strings.updateDownloadFailedDefault
                     )
                 }
             }
@@ -526,7 +551,7 @@ class AppUpdateManager private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to launch APK installer: ${e.message}", e)
             _uiState.update {
-                it.copy(errorMessage = e.localizedMessage ?: "Failed to open APK installer")
+                it.copy(errorMessage = e.localizedMessage ?: activeStrings().updateInstallerOpenFailedDefault)
             }
         }
     }

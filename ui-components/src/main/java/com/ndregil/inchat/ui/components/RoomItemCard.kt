@@ -156,7 +156,7 @@ fun RoomItemCard(
                 if (bitmap != null) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "Avatar ${room.name}",
+                        contentDescription = String.format(strings.avatarOfRoomFormat, room.name),
                         modifier = Modifier.fillMaxSize().clip(CircleShape),
                         contentScale = ContentScale.Crop
                     )
@@ -170,7 +170,7 @@ fun RoomItemCard(
                     }
                     AsyncImage(
                         model = bytesRequest,
-                        contentDescription = "Avatar ${room.name}",
+                        contentDescription = String.format(strings.avatarOfRoomFormat, room.name),
                         modifier = Modifier.fillMaxSize().clip(CircleShape),
                         contentScale = ContentScale.Crop
                     )

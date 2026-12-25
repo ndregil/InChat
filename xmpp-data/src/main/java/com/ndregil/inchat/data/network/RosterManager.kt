@@ -103,6 +103,7 @@ class RosterManager(
     )
 
     private val pendingPresences = ConcurrentHashMap<String, PendingPresence>()
+    private val activeFullJidByBare = ConcurrentHashMap<String, String>()
     private val presenceFlushLock = Any()
     @Volatile
     private var presenceFlushJob: Job? = null
@@ -257,7 +258,10 @@ class RosterManager(
         override fun entriesDeleted(addresses: Collection<Jid>) {
             Log.d(TAG, "Roster entries deleted: ${addresses.map { it.toString() }}")
             val deletedBareJids = addresses.map { normalizeBareJidKey(it.asBareJid().toString()) }.toSet()
-            deletedBareJids.forEach { pendingPresences.remove(it) }
+            deletedBareJids.forEach {
+                pendingPresences.remove(it)
+                activeFullJidByBare.remove(it)
+            }
             _contacts.update { list -> list.filterNot { normalizeBareJidKey(it.jid) in deletedBareJids } }
             _presenceMap.update { map -> map.filterKeys { normalizeBareJidKey(it) !in deletedBareJids } }
         }
@@ -304,9 +308,24 @@ class RosterManager(
 
             val existing = _contacts.value.find { it.jid.equals(fromJid, ignoreCase = true) }
 
-            val effectiveNode = nodeStr.ifBlank { existing?.clientCaps?.rawNode ?: "" }
-            val effectiveVer = verStr.ifBlank { existing?.clientCaps?.ver ?: "" }
-            val effectiveHash = if (extractedCaps != null) hashStr else (existing?.clientCaps?.hash ?: "sha-1")
+            val prevActiveFullJid = if (userPresence == UserPresence.OFFLINE) {
+                activeFullJidByBare.remove(bareKey)
+            } else {
+                activeFullJidByBare.put(bareKey, capsFullJid)
+            }
+            val sameActiveFullJid = prevActiveFullJid != null && prevActiveFullJid.equals(capsFullJid, ignoreCase = true)
+
+            val effectiveNode = nodeStr.ifBlank {
+                if (sameActiveFullJid && userPresence != UserPresence.OFFLINE) existing?.clientCaps?.rawNode ?: "" else ""
+            }
+            val effectiveVer = verStr.ifBlank {
+                if (sameActiveFullJid && userPresence != UserPresence.OFFLINE) existing?.clientCaps?.ver ?: "" else ""
+            }
+            val effectiveHash = when {
+                extractedCaps != null -> hashStr
+                sameActiveFullJid && userPresence != UserPresence.OFFLINE -> existing?.clientCaps?.hash ?: "sha-1"
+                else -> "sha-1"
+            }
 
             var contactCaps = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
                 name = "",
@@ -372,15 +391,19 @@ class RosterManager(
                     )
                     if (resolved != null && resolved.hasClientInfo()) {
                         ClientRegistryManager.putCachedCaps(primaryTarget, resolved)
-                        ClientRegistryManager.putCachedCaps(fromJid, resolved)
-                        pendingPresences[bareKey]?.let { curPending ->
-                            pendingPresences[bareKey] = curPending.copy(clientCaps = resolved)
+                        if (!primaryTarget.contains("/")) {
+                            ClientRegistryManager.putCachedCaps(fromJid, resolved)
                         }
-                        _contacts.update { list ->
-                            list.map { contact ->
-                                if (contact.jid.equals(fromJid, ignoreCase = true)) {
-                                    contact.copy(clientCaps = resolved)
-                                } else contact
+                        if (!isReleased && activeFullJidByBare[bareKey].equals(primaryTarget, ignoreCase = true)) {
+                            pendingPresences[bareKey]?.let { curPending ->
+                                pendingPresences[bareKey] = curPending.copy(clientCaps = resolved)
+                            }
+                            _contacts.update { list ->
+                                list.map { contact ->
+                                    if (contact.jid.equals(fromJid, ignoreCase = true)) {
+                                        contact.copy(clientCaps = resolved)
+                                    } else contact
+                                }
                             }
                         }
                     }
@@ -388,7 +411,7 @@ class RosterManager(
             }
             if (contactCaps.hasClientInfo()) {
                 ClientRegistryManager.putCachedCaps(capsFullJid, contactCaps)
-                if (capsPresence.isAvailable || !aggregatedPresence.isAvailable) {
+                if (!capsFullJid.contains("/") && (capsPresence.isAvailable || !aggregatedPresence.isAvailable)) {
                     ClientRegistryManager.putCachedCaps(fromJid, contactCaps)
                 }
             }
@@ -1129,9 +1152,25 @@ class RosterManager(
             // XEP-0172 User Nickname
             val nickFromPresence = extractNickname(presence) ?: existing?.nickname
 
-            val effectiveNode = nodeStr.ifBlank { existing?.clientCaps?.rawNode ?: "" }
-            val effectiveVer = verStr.ifBlank { existing?.clientCaps?.ver ?: "" }
-            val effectiveHash = if (extractedCaps != null) hashStr else (existing?.clientCaps?.hash ?: "sha-1")
+            val bareKey = normalizeBareJidKey(jidString)
+            val prevActiveFullJid = if (userPresence == UserPresence.OFFLINE) {
+                activeFullJidByBare.remove(bareKey)
+            } else {
+                activeFullJidByBare.put(bareKey, fullFrom)
+            }
+            val sameActiveFullJid = prevActiveFullJid != null && prevActiveFullJid.equals(fullFrom, ignoreCase = true)
+
+            val effectiveNode = nodeStr.ifBlank {
+                if (sameActiveFullJid && userPresence != UserPresence.OFFLINE) existing?.clientCaps?.rawNode ?: "" else ""
+            }
+            val effectiveVer = verStr.ifBlank {
+                if (sameActiveFullJid && userPresence != UserPresence.OFFLINE) existing?.clientCaps?.ver ?: "" else ""
+            }
+            val effectiveHash = when {
+                extractedCaps != null -> hashStr
+                sameActiveFullJid && userPresence != UserPresence.OFFLINE -> existing?.clientCaps?.hash ?: "sha-1"
+                else -> "sha-1"
+            }
 
             var contactCaps = com.ndregil.inchat.data.model.ClientCaps.resolveFor(
                 name = "",
@@ -1193,20 +1232,29 @@ class RosterManager(
                     )
                     if (resolved != null && resolved.hasClientInfo()) {
                         ClientRegistryManager.putCachedCaps(fullFrom, resolved)
-                        ClientRegistryManager.putCachedCaps(jidString, resolved)
-                        _contacts.update { list ->
-                            list.map { contact ->
-                                if (contact.jid.equals(jidString, ignoreCase = true)) {
-                                    contact.copy(clientCaps = resolved)
-                                } else contact
+                        if (!fullFrom.contains("/")) {
+                            ClientRegistryManager.putCachedCaps(jidString, resolved)
+                        }
+                        if (!isReleased && activeFullJidByBare[bareKey].equals(fullFrom, ignoreCase = true)) {
+                            _contacts.update { list ->
+                                list.map { contact ->
+                                    if (contact.jid.equals(jidString, ignoreCase = true)) {
+                                        contact.copy(clientCaps = resolved)
+                                    } else contact
+                                }
                             }
                         }
                     }
                 }
             }
             if (contactCaps.hasClientInfo()) {
-                presence.from?.toString()?.let { ClientRegistryManager.putCachedCaps(it, contactCaps) }
-                ClientRegistryManager.putCachedCaps(jidString, contactCaps)
+                val fromKey = presence.from?.toString()
+                if (!fromKey.isNullOrBlank()) {
+                    ClientRegistryManager.putCachedCaps(fromKey, contactCaps)
+                }
+                if (fromKey.isNullOrBlank() || !fromKey.contains("/")) {
+                    ClientRegistryManager.putCachedCaps(jidString, contactCaps)
+                }
             }
 
             val resolvedName = entry.name?.takeIf { it.isNotBlank() }
@@ -1307,6 +1355,7 @@ class RosterManager(
 
     fun clearPresenceMap() {
         pendingPresences.clear()
+        activeFullJidByBare.clear()
         _presenceMap.update { emptyMap() }
         _contacts.update { list ->
             if (list.any { it.presence != UserPresence.OFFLINE }) {
@@ -1328,6 +1377,7 @@ class RosterManager(
             presenceFlushJob?.cancel()
             presenceFlushJob = null
             pendingPresences.clear()
+            activeFullJidByBare.clear()
         }
         try {
             activeRoster?.removeRosterListener(rosterListener)

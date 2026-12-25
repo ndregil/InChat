@@ -1051,7 +1051,7 @@ fun InteractiveMapPickerDialog(
                                         enabled = zoomLevel < 19,
                                         modifier = Modifier.size(48.dp)
                                     ) {
-                                        Icon(Icons.Default.Add, contentDescription = "Zoom in", modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Default.Add, contentDescription = strings.mapZoomInDesc, modifier = Modifier.size(20.dp))
                                     }
                                     HorizontalDivider(
                                         modifier = Modifier.width(28.dp),
@@ -1062,7 +1062,7 @@ fun InteractiveMapPickerDialog(
                                         enabled = zoomLevel > 3,
                                         modifier = Modifier.size(48.dp)
                                     ) {
-                                        Icon(Icons.Default.Remove, contentDescription = "Zoom out", modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Default.Remove, contentDescription = strings.mapZoomOutDesc, modifier = Modifier.size(20.dp))
                                     }
                                 }
                             }

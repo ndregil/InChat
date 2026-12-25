@@ -45,6 +45,7 @@ fun RoomAvatarBadge(
     size: Dp = 48.dp,
     modifier: Modifier = Modifier
 ) {
+    val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
     val accentColor = remember(roomJid) {
         val idx = abs(roomJid.lowercase(Locale.ROOT).hashCode()) % ROOM_AVATAR_PALETTE.size
@@ -83,7 +84,7 @@ fun RoomAvatarBadge(
         if (bitmap != null) {
             Image(
                 bitmap = bitmap,
-                contentDescription = "Avatar Room $roomName",
+                contentDescription = String.format(strings.avatarOfRoomFormat, roomName),
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape),
@@ -99,7 +100,7 @@ fun RoomAvatarBadge(
             }
             AsyncImage(
                 model = urlRequest,
-                contentDescription = "Avatar Room $roomName",
+                contentDescription = String.format(strings.avatarOfRoomFormat, roomName),
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape),
