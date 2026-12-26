@@ -3632,6 +3632,7 @@ class XmppRepository(
                 if (isOwnPepEvent) {
                     val bookmarkUpdate = com.ndregil.inchat.data.network.Xep0402BookmarksManager.parsePepEvent(pepFeedEvent)
                     if (bookmarkUpdate != null) {
+                        com.ndregil.inchat.data.network.Xep0402BookmarksManager.markSupported(conn, explicitXep0402 = true)
                         scope.launch(Dispatchers.IO) {
                             session.bookmarkSyncMutex.withLock {
                                 try {
@@ -7102,6 +7103,31 @@ class XmppRepository(
         return false
     }
 
+    private fun isTransientBookmarkSyncError(error: Throwable?): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            if (cur is org.jivesoftware.smack.SmackException.NoResponseException ||
+                cur is org.jivesoftware.smack.SmackException.NotConnectedException ||
+                cur is org.jivesoftware.smack.SmackException.NotLoggedInException ||
+                cur is java.io.IOException ||
+                cur is java.util.concurrent.TimeoutException ||
+                cur is InterruptedException
+            ) {
+                return true
+            }
+            if (cur is IllegalStateException) {
+                val msg = cur.message.orEmpty()
+                if (msg.contains("No active XMPP connection", ignoreCase = true) ||
+                    msg.contains("User not authenticated", ignoreCase = true)
+                ) {
+                    return true
+                }
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
     suspend fun updateRoomAutoJoin(roomJid: String, isAutoJoin: Boolean, accountJid: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanRoom = normalizeBareJid(roomJid)
         if (cleanRoom.isBlank()) return@withContext Result.failure(IllegalArgumentException("JID room tidak valid."))
@@ -7154,12 +7180,19 @@ class XmppRepository(
                     )
                     if (res.isFailure) {
                         val err = res.exceptionOrNull()
-                        if (isBookmarkStorageUnsupportedError(err)) {
-                            removePendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
-                        } else {
-                            if (prevRecent != null) session.recentLocalBookmarkAutoJoin[cleanRoom] = prevRecent
-                            else session.recentLocalBookmarkAutoJoin.remove(cleanRoom)
-                            return@withLock Result.failure(err ?: IllegalStateException("Gagal memperbarui auto-join di server."))
+                        when {
+                            isBookmarkStorageUnsupportedError(err) -> {
+                                removePendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
+                            }
+                            isTransientBookmarkSyncError(err) -> {
+                                // Network/timeout failure while toggling: persist local Auto-Join state now and retry on reconnect.
+                                addPendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
+                            }
+                            else -> {
+                                if (prevRecent != null) session.recentLocalBookmarkAutoJoin[cleanRoom] = prevRecent
+                                else session.recentLocalBookmarkAutoJoin.remove(cleanRoom)
+                                return@withLock Result.failure(err ?: IllegalStateException("Gagal memperbarui auto-join di server."))
+                            }
                         }
                     } else {
                         removePendingBookmarkOp("pending_bm_upsert", targetAcct, cleanRoom)
@@ -7170,7 +7203,10 @@ class XmppRepository(
             }
 
             if (existingConfig != null) {
-                database.roomConfigDao().updateAutoJoinForAccount(existingConfig.accountJid, cleanRoom, isAutoJoin)
+                database.roomConfigDao().updateAutoJoinForAccount(existingConfig.accountJid, existingConfig.roomJid, isAutoJoin)
+                if (!existingConfig.roomJid.equals(cleanRoom, ignoreCase = true)) {
+                    database.roomConfigDao().updateAutoJoinForAccount(existingConfig.accountJid, cleanRoom, isAutoJoin)
+                }
                 if (targetAcct.isNotBlank() && !existingConfig.accountJid.equals(targetAcct, ignoreCase = true)) {
                     database.roomConfigDao().updateAutoJoinForAccount(targetAcct, cleanRoom, isAutoJoin)
                 }
@@ -7190,12 +7226,21 @@ class XmppRepository(
                     )
                 )
             }
+            if (targetAcct.isNotBlank()) {
+                database.roomConfigDao().updateAutoJoinForAccount("", cleanRoom, isAutoJoin)
+            }
 
             if (existingRoom != null) {
-                database.roomDao().updateAutoJoinForAccount(existingRoom.accountJid, cleanRoom, isAutoJoin)
+                database.roomDao().updateAutoJoinForAccount(existingRoom.accountJid, existingRoom.jid, isAutoJoin)
+                if (!existingRoom.jid.equals(cleanRoom, ignoreCase = true)) {
+                    database.roomDao().updateAutoJoinForAccount(existingRoom.accountJid, cleanRoom, isAutoJoin)
+                }
                 if (targetAcct.isNotBlank() && !existingRoom.accountJid.equals(targetAcct, ignoreCase = true)) {
                     database.roomDao().updateAutoJoinForAccount(targetAcct, cleanRoom, isAutoJoin)
                 }
+            }
+            if (targetAcct.isNotBlank()) {
+                database.roomDao().updateAutoJoinForAccount("", cleanRoom, isAutoJoin)
             }
 
             Result.success(Unit)

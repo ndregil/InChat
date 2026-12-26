@@ -207,4 +207,71 @@ class XepComplianceFeaturesTest {
         assertNotNull(parsedMissing)
         assertFalse(parsedMissing!!.isAutoJoin)
     }
+
+    @Test
+    fun xep0402_directPubSubIqBuildersAndXmlParserWorkWithoutLeafNodeDisco() {
+        val roomJid = JidCreate.entityBareFrom("ops@conference.example.com")
+        val nick = org.jxmpp.jid.parts.Resourcepart.from("admin")
+        val confXmlOff = Xep0402BookmarksManager.buildConferenceXml(
+            name = "Ops & Alert",
+            autoJoin = false,
+            nick = nick,
+            password = "p&w"
+        )
+
+        val withOpts = Xep0402BookmarksManager.buildPublishBookmarkIq(roomJid, confXmlOff)
+        val withOptsXml = withOpts.toXML(XmlEnvironment.EMPTY).toString()
+        assertTrue(withOptsXml.contains("<publish node='urn:xmpp:bookmarks:1'>"))
+        assertTrue(withOptsXml.contains("<item id='ops@conference.example.com'>"))
+        assertTrue(withOptsXml.contains("autojoin='false'"))
+        assertTrue(withOptsXml.contains("<publish-options>"))
+        assertTrue(withOptsXml.contains("<value>whitelist</value>"))
+
+        val plainPublish = Xep0402BookmarksManager.buildPlainPublishBookmarkIq(roomJid, confXmlOff)
+        val plainXml = plainPublish.toXML(XmlEnvironment.EMPTY).toString()
+        assertTrue(plainXml.contains("<publish node='urn:xmpp:bookmarks:1'>"))
+        assertTrue(plainXml.contains("autojoin='false'"))
+        assertFalse(plainXml.contains("publish-options"))
+
+        val retract = Xep0402BookmarksManager.buildRetractBookmarkIq(roomJid)
+        val retractXml = retract.toXML(XmlEnvironment.EMPTY).toString()
+        assertTrue(retractXml.contains("<retract node='urn:xmpp:bookmarks:1' notify='true'>"))
+        assertTrue(retractXml.contains("<item id='ops@conference.example.com'/>"))
+
+        val pubSubResponseXml = """
+            <pubsub xmlns='http://jabber.org/protocol/pubsub'>
+              <items node='urn:xmpp:bookmarks:1'>
+                <item id='ops@conference.example.com'>
+                  <conference xmlns='urn:xmpp:bookmarks:1' name='Ops &amp; Alert' autojoin='false'>
+                    <nick>admin</nick>
+                    <password>p&amp;w</password>
+                  </conference>
+                </item>
+                <item id='lobby@conference.example.com'>
+                  <b:conference xmlns:b='urn:xmpp:bookmarks:1' name='Lobby' autojoin='1'/>
+                </item>
+              </items>
+            </pubsub>
+        """.trimIndent()
+        val parsed = Xep0402BookmarksManager.parseBookmarksFromPubSubXml(pubSubResponseXml)
+        assertEquals(2, parsed.size)
+        assertEquals("ops@conference.example.com", parsed[0].jid.toString())
+        assertFalse(parsed[0].isAutoJoin)
+        assertEquals("Ops & Alert", parsed[0].name)
+        assertEquals("admin", parsed[0].nickname?.toString())
+        assertEquals("p&w", parsed[0].password)
+        assertEquals("lobby@conference.example.com", parsed[1].jid.toString())
+        assertTrue(parsed[1].isAutoJoin)
+    }
+
+    @Test
+    fun xep0402_unsupportedConditionsExcludeNodeNotFoundAndTransientErrors() {
+        assertTrue(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.service_unavailable))
+        assertTrue(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.feature_not_implemented))
+        assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.item_not_found))
+        assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.not_acceptable))
+        assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.conflict))
+        assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.bad_request))
+        assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(null))
+    }
 }
