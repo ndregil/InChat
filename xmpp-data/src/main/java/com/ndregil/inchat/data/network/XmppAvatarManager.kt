@@ -115,6 +115,7 @@ class XmppAvatarManager(
     private val fetchSemaphore = kotlinx.coroutines.sync.Semaphore(3)
     private var currentConnection: XMPPTCPConnection? = null
     private var lastListenerConnection: XMPPTCPConnection? = null
+    private val pepVCardConversionCache = ConcurrentHashMap<Int, Boolean>()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -179,12 +180,29 @@ class XmppAvatarManager(
         }
     }
 
+    fun supportsPepVCardConversion(connection: XMPPTCPConnection? = currentConnection): Boolean {
+        val conn = connection ?: return false
+        if (!conn.isAuthenticated) return false
+        val cacheKey = System.identityHashCode(conn)
+        pepVCardConversionCache[cacheKey]?.let { return it }
+        val supported = runCatching {
+            val bareJid = conn.user?.asBareJid() ?: return false
+            val info = org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(conn)
+                .discoverInfo(bareJid)
+            info.containsFeature(NS_PEP_VCARD_CONVERSION)
+        }.getOrDefault(false)
+        pepVCardConversionCache[cacheKey] = supported
+        return supported
+    }
+
     fun onConnectionReady(connection: XMPPTCPConnection) {
         currentConnection = connection
+        pepVCardConversionCache.remove(System.identityHashCode(connection))
         noAvatarSet.clear()
         inFlightSet.clear()
         setupPepAndVCardUpdateListeners(connection)
         scope.launch(Dispatchers.IO) {
+            supportsPepVCardConversion(connection)
             prepareOwnAvatarBeforePresence(connection)
             val ownBareJid = connection.user?.asBareJid()?.toString()
             if (!ownBareJid.isNullOrBlank()) {
@@ -656,6 +674,18 @@ class XmppAvatarManager(
                     "</metadata>"
             )
             metadataNode.publish(PayloadItem(hash, metadataPayload))
+            runCatching {
+                Xep0223PubSubHelper.configureLeafNode(
+                    dataNode,
+                    accessModel = org.jivesoftware.smackx.pubsub.AccessModel.open,
+                    persistItems = true
+                )
+                Xep0223PubSubHelper.configureLeafNode(
+                    metadataNode,
+                    accessModel = org.jivesoftware.smackx.pubsub.AccessModel.open,
+                    persistItems = true
+                )
+            }
             pepPublished = true
             Log.i(TAG, "Berhasil mempublikasikan PEP avatar dengan hash: $hash")
         } catch (e: Exception) {
@@ -663,22 +693,29 @@ class XmppAvatarManager(
             Log.w(TAG, "Publikasi PEP avatar gagal (mencoba fallback vCard): ${e.message}")
         }
 
-        // 2. Save to VCard (XEP-0054 / XEP-0153) independently
-        try {
-            val vCardManager = VCardManager.getInstanceFor(connection)
-            val vCard = try {
-                vCardManager.loadVCard() ?: VCard()
-            } catch (_: Exception) {
-                VCard()
+        // XEP-0398: When server advertises urn:xmpp:pep-vcard-conversion:0 and PEP publish succeeded,
+        // the server converts PEP avatar -> vCard automatically; skip redundant vCard write.
+        val hasPepVCardConversion = supportsPepVCardConversion(connection)
+        if (!pepPublished || !hasPepVCardConversion) {
+            // 2. Save to VCard (XEP-0054 / XEP-0153) when XEP-0398 is unavailable or PEP failed
+            try {
+                val vCardManager = VCardManager.getInstanceFor(connection)
+                val vCard = try {
+                    vCardManager.loadVCard() ?: VCard()
+                } catch (_: Exception) {
+                    VCard()
+                }
+                val mimeType = detectImageMimeType(bytes)
+                vCard.setAvatar(bytes, mimeType)
+                vCardManager.saveVCard(vCard)
+                vCardPublished = true
+                Log.i(TAG, "Avatar berhasil disimpan ke vCard")
+            } catch (e: Exception) {
+                if (lastError == null) lastError = e
+                Log.w(TAG, "Gagal menyimpan avatar ke vCard: ${e.message}")
             }
-            val mimeType = detectImageMimeType(bytes)
-            vCard.setAvatar(bytes, mimeType)
-            vCardManager.saveVCard(vCard)
-            vCardPublished = true
-            Log.i(TAG, "Avatar berhasil disimpan ke vCard")
-        } catch (e: Exception) {
-            if (lastError == null) lastError = e
-            Log.w(TAG, "Gagal menyimpan avatar ke vCard: ${e.message}")
+        } else {
+            Log.i(TAG, "Server mendukung XEP-0398 (pep-vcard-conversion); sinkronisasi vCard ditangani otomatis oleh server.")
         }
 
         if (!(pepPublished || vCardPublished)) {
@@ -722,17 +759,20 @@ class XmppAvatarManager(
         val myJid = connection.user?.asBareJid()?.toString()
             ?: connectionManager.currentCredentials.jid
 
+        var pepCleared = false
         try {
             val pubSubManager = PubSubManager.getInstanceFor(connection)
             val metadataNode = pubSubManager.getLeafNode("urn:xmpp:avatar:metadata")
             val emptyMeta = SimplePayload("<metadata xmlns='urn:xmpp:avatar:metadata'/>")
             metadataNode.publish(PayloadItem("current", emptyMeta))
+            pepCleared = true
             Log.i(TAG, "PEP avatar metadata dikosongkan")
         } catch (e: Exception) {
             Log.d(TAG, "Tidak bisa mengosongkan PEP avatar metadata (diabaikan): ${e.message}")
         }
 
-        if (!skipVCardSave) {
+        val shouldSkipVCardForXep0398 = pepCleared && supportsPepVCardConversion(connection)
+        if (!skipVCardSave && !shouldSkipVCardForXep0398) {
             try {
                 val vCardManager = VCardManager.getInstanceFor(connection)
                 val vCard = vCardManager.loadVCard()
@@ -1352,6 +1392,7 @@ class XmppAvatarManager(
     )
 
     companion object {
+        const val NS_PEP_VCARD_CONVERSION = "urn:xmpp:pep-vcard-conversion:0"
         private val INFO_TAG_REGEX = "<info\\b([^>]*)/?>".toRegex(RegexOption.IGNORE_CASE)
         private val ID_ATTR_REGEX = "\\bid\\s*=\\s*['\"]([^'\"]+)['\"]".toRegex(RegexOption.IGNORE_CASE)
         private val URL_ATTR_REGEX = "\\burl\\s*=\\s*['\"]([^'\"]+)['\"]".toRegex(RegexOption.IGNORE_CASE)

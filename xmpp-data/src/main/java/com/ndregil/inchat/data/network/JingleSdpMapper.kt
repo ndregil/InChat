@@ -39,6 +39,17 @@ private data class JingleHeaderExt(
     val senders: String? = null
 )
 
+private data class JingleSsrcSource(
+    val ssrc: String,
+    var cname: String? = null,
+    var msid: String? = null
+)
+
+private data class JingleSsrcGroup(
+    val semantics: String,
+    val ssrcs: List<String>
+)
+
 private data class JingleContentModel(
     val name: String,
     val creator: String,
@@ -46,6 +57,9 @@ private data class JingleContentModel(
     val media: String,
     val ssrc: String?,
     val ssrcCname: String?,
+    val sources: List<JingleSsrcSource> = emptyList(),
+    val ssrcGroups: List<JingleSsrcGroup> = emptyList(),
+    val msid: String? = null,
     val payloadTypes: List<JinglePayloadType>,
     val hasRtcpMux: Boolean,
     val headerExts: List<JingleHeaderExt>,
@@ -141,6 +155,9 @@ object JingleSdpMapper {
             var setup: String = "",
             var ssrc: String? = null,
             var ssrcCname: String? = null,
+            var msid: String? = null,
+            val sources: LinkedHashMap<String, JingleSsrcSource> = linkedMapOf(),
+            val ssrcGroups: MutableList<JingleSsrcGroup> = mutableListOf(),
             val candidates: MutableList<String> = mutableListOf(),
             var rejected: Boolean = false
         )
@@ -262,16 +279,46 @@ object JingleSdpMapper {
                             current.headerExts.add(JingleHeaderExt(id = idPart, uri = uri))
                         }
                     }
+                    line.startsWith("a=msid:") -> {
+                        val valStr = line.removePrefix("a=msid:").trim()
+                        if (valStr.isNotBlank()) current.msid = valStr
+                    }
+                    line.startsWith("a=ssrc-group:") -> {
+                        val rest = line.removePrefix("a=ssrc-group:").trim()
+                        val parts = rest.split(Regex("\\s+")).filter { it.isNotBlank() }
+                        if (parts.size >= 2) {
+                            current.ssrcGroups.add(
+                                JingleSsrcGroup(
+                                    semantics = parts[0],
+                                    ssrcs = parts.subList(1, parts.size)
+                                )
+                            )
+                        }
+                    }
                     line.startsWith("a=ssrc:") -> {
                         val rest = line.removePrefix("a=ssrc:").trim()
                         val parts = rest.split(Regex("\\s+"), limit = 2)
                         val ssrcVal = parts.getOrNull(0).orEmpty()
-                        if (current.ssrc == null && ssrcVal.isNotBlank()) {
-                            current.ssrc = ssrcVal
-                        }
-                        val attrPart = parts.getOrNull(1).orEmpty()
-                        if (attrPart.startsWith("cname:") && current.ssrcCname == null) {
-                            current.ssrcCname = attrPart.removePrefix("cname:").trim()
+                        if (ssrcVal.isNotBlank()) {
+                            if (current.ssrc == null) current.ssrc = ssrcVal
+                            val src = current.sources.getOrPut(ssrcVal) { JingleSsrcSource(ssrc = ssrcVal) }
+                            val attrPart = parts.getOrNull(1).orEmpty()
+                            when {
+                                attrPart.startsWith("cname:") -> {
+                                    val cname = attrPart.removePrefix("cname:").trim()
+                                    if (cname.isNotBlank()) {
+                                        src.cname = cname
+                                        if (current.ssrcCname == null) current.ssrcCname = cname
+                                    }
+                                }
+                                attrPart.startsWith("msid:") -> {
+                                    val srcMsid = attrPart.removePrefix("msid:").trim()
+                                    if (srcMsid.isNotBlank()) {
+                                        src.msid = srcMsid
+                                        if (current.msid == null) current.msid = srcMsid
+                                    }
+                                }
+                            }
                         }
                     }
                     line.startsWith("a=candidate:") -> {
@@ -347,12 +394,38 @@ object JingleSdpMapper {
                     sb.append("<rtp-hdrext xmlns='$NS_JINGLE_RTP_HDREXT' id='${escapeXml(ext.id)}' uri='${escapeXml(ext.uri)}'/>")
                 }
 
-                if (ssrcVal != null) {
+                if (sec.sources.isNotEmpty()) {
+                    sec.sources.values.forEach { src ->
+                        sb.append("<source xmlns='$NS_JINGLE_SSMA' ssrc='${escapeXml(src.ssrc)}'>")
+                        val effectiveCname = src.cname?.takeIf { it.isNotBlank() } ?: cnameVal
+                        if (effectiveCname != null) {
+                            sb.append("<parameter name='cname' value='${escapeXml(effectiveCname)}'/>")
+                        }
+                        val effectiveMsid = src.msid?.takeIf { it.isNotBlank() } ?: sec.msid?.takeIf { it.isNotBlank() }
+                        if (effectiveMsid != null) {
+                            sb.append("<parameter name='msid' value='${escapeXml(effectiveMsid)}'/>")
+                        }
+                        sb.append("</source>")
+                    }
+                } else if (ssrcVal != null) {
                     sb.append("<source xmlns='$NS_JINGLE_SSMA' ssrc='${escapeXml(ssrcVal)}'>")
                     if (cnameVal != null) {
                         sb.append("<parameter name='cname' value='${escapeXml(cnameVal)}'/>")
                     }
+                    sec.msid?.takeIf { it.isNotBlank() }?.let { msidVal ->
+                        sb.append("<parameter name='msid' value='${escapeXml(msidVal)}'/>")
+                    }
                     sb.append("</source>")
+                }
+
+                sec.ssrcGroups.forEach { grp ->
+                    if (grp.semantics.isNotBlank() && grp.ssrcs.isNotEmpty()) {
+                        sb.append("<ssrc-group xmlns='$NS_JINGLE_SSMA' semantics='${escapeXml(grp.semantics)}'>")
+                        grp.ssrcs.forEach { s ->
+                            sb.append("<source ssrc='${escapeXml(s)}'/>")
+                        }
+                        sb.append("</ssrc-group>")
+                    }
                 }
 
                 sb.append("</description>")
@@ -513,6 +586,13 @@ object JingleSdpMapper {
 
             var inGroup = false
             var inSource = false
+            var currentSourceObj: JingleSsrcSource? = null
+            var inSsrcGroup = false
+            var currentSsrcGroupSemantics = ""
+            val currentSsrcGroupMembers = mutableListOf<String>()
+            val sourcesList = mutableListOf<JingleSsrcSource>()
+            val ssrcGroupsList = mutableListOf<JingleSsrcGroup>()
+            var contentMsid: String? = null
 
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
@@ -538,6 +618,14 @@ object JingleSdpMapper {
                                 media = ""
                                 ssrc = null
                                 ssrcCname = null
+                                contentMsid = null
+                                sourcesList.clear()
+                                ssrcGroupsList.clear()
+                                inSource = false
+                                currentSourceObj = null
+                                inSsrcGroup = false
+                                currentSsrcGroupSemantics = ""
+                                currentSsrcGroupMembers.clear()
                                 hasRtcpMux = false
                                 payloadTypes.clear()
                                 currentPt = null
@@ -594,16 +682,36 @@ object JingleSdpMapper {
                                     headerExts.add(JingleHeaderExt(id = id, uri = uri))
                                 }
                             }
-                            inContent && tag == "source" -> {
+                            inContent && tag == "ssrc-group" -> {
+                                inSsrcGroup = true
+                                currentSsrcGroupSemantics = parser.getAttributeValue(null, "semantics").orEmpty().trim()
+                                currentSsrcGroupMembers.clear()
+                            }
+                            inContent && inSsrcGroup && tag == "source" -> {
+                                val s = parser.getAttributeValue(null, "ssrc")?.trim()?.takeIf { it.isNotBlank() }
+                                if (s != null) currentSsrcGroupMembers.add(s)
+                            }
+                            inContent && !inSsrcGroup && tag == "source" -> {
                                 inSource = true
-                                val s = parser.getAttributeValue(null, "ssrc")?.takeIf { it.isNotBlank() }
-                                if (ssrc == null && s != null) ssrc = s
+                                val s = parser.getAttributeValue(null, "ssrc")?.trim()?.takeIf { it.isNotBlank() }
+                                if (s != null) {
+                                    if (ssrc == null) ssrc = s
+                                    val src = sourcesList.firstOrNull { it.ssrc == s }
+                                        ?: JingleSsrcSource(ssrc = s).also { sourcesList.add(it) }
+                                    currentSourceObj = src
+                                }
                             }
                             inContent && inSource && tag == "parameter" -> {
                                 val pName = parser.getAttributeValue(null, "name").orEmpty()
                                 val pVal = parser.getAttributeValue(null, "value").orEmpty()
-                                if (pName.equals("cname", ignoreCase = true) && pVal.isNotBlank()) {
-                                    ssrcCname = pVal
+                                if (pVal.isNotBlank()) {
+                                    if (pName.equals("cname", ignoreCase = true)) {
+                                        currentSourceObj?.cname = pVal
+                                        if (ssrcCname == null) ssrcCname = pVal
+                                    } else if (pName.equals("msid", ignoreCase = true)) {
+                                        currentSourceObj?.msid = pVal
+                                        if (contentMsid == null) contentMsid = pVal
+                                    }
                                 }
                             }
                             inContent && tag == "transport" -> {
@@ -632,7 +740,23 @@ object JingleSdpMapper {
                         when {
                             tag == "group" -> inGroup = false
                             tag == "payload-type" -> currentPt = null
-                            tag == "source" -> inSource = false
+                            tag == "ssrc-group" -> {
+                                if (inSsrcGroup && currentSsrcGroupSemantics.isNotBlank() && currentSsrcGroupMembers.isNotEmpty()) {
+                                    ssrcGroupsList.add(
+                                        JingleSsrcGroup(
+                                            semantics = currentSsrcGroupSemantics,
+                                            ssrcs = currentSsrcGroupMembers.toList()
+                                        )
+                                    )
+                                }
+                                inSsrcGroup = false
+                                currentSsrcGroupSemantics = ""
+                                currentSsrcGroupMembers.clear()
+                            }
+                            tag == "source" && !inSsrcGroup -> {
+                                inSource = false
+                                currentSourceObj = null
+                            }
                             tag == "fingerprint" && readingFingerprint -> {
                                 readingFingerprint = false
                                 fpVal = fpBuf.toString().trim()
@@ -652,6 +776,9 @@ object JingleSdpMapper {
                                         media = effectiveMedia,
                                         ssrc = ssrc,
                                         ssrcCname = ssrcCname,
+                                        sources = sourcesList.toList(),
+                                        ssrcGroups = ssrcGroupsList.toList(),
+                                        msid = contentMsid,
                                         payloadTypes = payloadTypes.toList(),
                                         hasRtcpMux = hasRtcpMux,
                                         headerExts = headerExts.toList(),
@@ -684,13 +811,14 @@ object JingleSdpMapper {
             }
         }
 
-        val hasWebRtcTransport = contents.any {
+        val primaryTransportContent = contents.firstOrNull {
             it.ufrag.isNotBlank() && it.pwd.isNotBlank() &&
                 it.fingerprintHash.isNotBlank() && it.fingerprintValue.isNotBlank()
         }
+        val hasWebRtcTransport = primaryTransportContent != null
 
         val sdpBuilder = StringBuilder()
-        if (contents.isNotEmpty() && hasWebRtcTransport) {
+        if (contents.isNotEmpty() && primaryTransportContent != null) {
             sdpBuilder.append("v=0\r\n")
             sdpBuilder.append("o=- 4611731400430051336 2 IN IP4 127.0.0.1\r\n")
             sdpBuilder.append("s=-\r\n")
@@ -707,6 +835,15 @@ object JingleSdpMapper {
             sdpBuilder.append("a=msid-semantic: WMS *\r\n")
 
             contents.forEach { c ->
+                val isBundledMember = c.name in bundleList
+                val effectiveUfrag = c.ufrag.ifBlank { if (isBundledMember) primaryTransportContent.ufrag else "" }
+                val effectivePwd = c.pwd.ifBlank { if (isBundledMember) primaryTransportContent.pwd else "" }
+                val effectiveFpHash = c.fingerprintHash.ifBlank { if (isBundledMember) primaryTransportContent.fingerprintHash else "" }
+                val effectiveFpVal = c.fingerprintValue.ifBlank { if (isBundledMember) primaryTransportContent.fingerprintValue else "" }
+                val effectiveFpSetup = c.fingerprintSetup
+                    .ifBlank { if (isBundledMember) primaryTransportContent.fingerprintSetup else "" }
+                    .ifBlank { if (isRemoteOffer) "actpass" else "active" }
+
                 val pts = c.payloadTypes.ifEmpty {
                     if (c.media == "video") {
                         listOf(JinglePayloadType("96", "VP8", "90000"))
@@ -718,16 +855,24 @@ object JingleSdpMapper {
                 sdpBuilder.append("m=${c.media} 9 UDP/TLS/RTP/SAVPF $ptIds\r\n")
                 sdpBuilder.append("c=IN IP4 0.0.0.0\r\n")
                 sdpBuilder.append("a=rtcp:9 IN IP4 0.0.0.0\r\n")
-                sdpBuilder.append("a=ice-ufrag:${c.ufrag}\r\n")
-                sdpBuilder.append("a=ice-pwd:${c.pwd}\r\n")
+                if (effectiveUfrag.isNotBlank()) {
+                    sdpBuilder.append("a=ice-ufrag:$effectiveUfrag\r\n")
+                }
+                if (effectivePwd.isNotBlank()) {
+                    sdpBuilder.append("a=ice-pwd:$effectivePwd\r\n")
+                }
                 sdpBuilder.append("a=ice-options:trickle\r\n")
-                sdpBuilder.append("a=fingerprint:${c.fingerprintHash} ${c.fingerprintValue}\r\n")
-                val setup = c.fingerprintSetup.ifBlank { if (isRemoteOffer) "actpass" else "active" }
-                sdpBuilder.append("a=setup:$setup\r\n")
+                if (effectiveFpHash.isNotBlank() && effectiveFpVal.isNotBlank()) {
+                    sdpBuilder.append("a=fingerprint:$effectiveFpHash $effectiveFpVal\r\n")
+                }
+                sdpBuilder.append("a=setup:$effectiveFpSetup\r\n")
                 sdpBuilder.append("a=mid:${c.name}\r\n")
                 sdpBuilder.append("a=${mapSendersToSdpDirection(c.senders, isRemoteOffer)}\r\n")
                 if (c.hasRtcpMux || hasWebRtcTransport) {
                     sdpBuilder.append("a=rtcp-mux\r\n")
+                }
+                if (!c.msid.isNullOrBlank()) {
+                    sdpBuilder.append("a=msid:${c.msid}\r\n")
                 }
 
                 c.headerExts.forEach { ext ->
@@ -760,9 +905,29 @@ object JingleSdpMapper {
                     }
                 }
 
-                if (!c.ssrc.isNullOrBlank()) {
+                c.ssrcGroups.forEach { grp ->
+                    if (grp.semantics.isNotBlank() && grp.ssrcs.isNotEmpty()) {
+                        sdpBuilder.append("a=ssrc-group:${grp.semantics} ${grp.ssrcs.joinToString(" ")}\r\n")
+                    }
+                }
+
+                if (c.sources.isNotEmpty()) {
+                    c.sources.forEach { src ->
+                        val cname = src.cname?.takeIf { it.isNotBlank() }
+                            ?: c.ssrcCname?.takeIf { it.isNotBlank() }
+                            ?: "inchat-${c.media}"
+                        sdpBuilder.append("a=ssrc:${src.ssrc} cname:$cname\r\n")
+                        val msidVal = src.msid?.takeIf { it.isNotBlank() } ?: c.msid?.takeIf { it.isNotBlank() }
+                        if (msidVal != null) {
+                            sdpBuilder.append("a=ssrc:${src.ssrc} msid:$msidVal\r\n")
+                        }
+                    }
+                } else if (!c.ssrc.isNullOrBlank()) {
                     val cname = c.ssrcCname?.takeIf { it.isNotBlank() } ?: "inchat-${c.media}"
                     sdpBuilder.append("a=ssrc:${c.ssrc} cname:$cname\r\n")
+                    if (!c.msid.isNullOrBlank()) {
+                        sdpBuilder.append("a=ssrc:${c.ssrc} msid:${c.msid}\r\n")
+                    }
                 }
             }
         }

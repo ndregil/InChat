@@ -6,9 +6,13 @@ import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.data.network.BlockedContactsManager
 import com.ndregil.inchat.data.network.JingleCallManager
+import com.ndregil.inchat.data.network.JingleFileTransferManager
 import com.ndregil.inchat.data.network.MultiUserChatManager
 import com.ndregil.inchat.data.network.RosterManager
 import com.ndregil.inchat.data.network.ServiceDiscoveryManager
+import com.ndregil.inchat.data.network.Xep0049PrivateStorageManager
+import com.ndregil.inchat.data.network.Xep0085ChatStateManager
+import com.ndregil.inchat.data.network.Xep0249DirectInviteManager
 import com.ndregil.inchat.data.network.XmppAvatarManager
 import com.ndregil.inchat.data.network.XmppConnectionManager
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +46,10 @@ class XmppAccountSession(
     val smackCallManager = JingleCallManager(context, smackConnectionManager, scope).apply {
         accountJid = this@XmppAccountSession.accountJid
     }
+    val jingleFileTransferManager = JingleFileTransferManager(context, smackConnectionManager, scope, accountJid)
+    val privateStorageManager = Xep0049PrivateStorageManager(smackConnectionManager)
+    val chatStateManager = Xep0085ChatStateManager(smackConnectionManager, smackMucManager, scope)
+    val directInviteManager = Xep0249DirectInviteManager(smackConnectionManager, accountJid)
     val blockedContactsManager = BlockedContactsManager(context, smackConnectionManager).apply {
         setActiveAccount(this@XmppAccountSession.accountJid)
     }
@@ -143,6 +151,18 @@ class XmppAccountSession(
         smackCallManager.isBlockedChecker = { jid ->
             blockedContactsManager.isBlocked(jid)
         }
+        smackCallManager.onNonCallJingleIq = { iq, action, sid, rawXml ->
+            jingleFileTransferManager.handleIncomingJingleIq(iq, action, sid, rawXml)
+        }
+        jingleFileTransferManager.isBlockedChecker = { jid ->
+            blockedContactsManager.isBlocked(jid)
+        }
+        chatStateManager.isBlockedChecker = { jid ->
+            blockedContactsManager.isBlocked(jid)
+        }
+        directInviteManager.isBlockedChecker = { jid ->
+            blockedContactsManager.isBlocked(jid)
+        }
     }
 
     fun resetSessionTracking() {
@@ -200,6 +220,9 @@ class XmppAccountSession(
             runCatching { smackMucManager.resetMucSession() }
         }
         runCatching { smackRosterManager.release() }
+        runCatching { chatStateManager.release() }
+        runCatching { directInviteManager.release() }
+        runCatching { jingleFileTransferManager.release() }
         runCatching { smackCallManager.release() }
         runCatching { smackConnectionManager.disconnect() }
     }

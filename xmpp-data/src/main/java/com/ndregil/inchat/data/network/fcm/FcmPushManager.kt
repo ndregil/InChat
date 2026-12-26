@@ -25,6 +25,7 @@ import com.ndregil.inchat.data.model.CallInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Locale
@@ -112,7 +113,7 @@ object FcmPushManager {
     private const val NOTIFICATION_GROUP_KEY = "com.ndregil.inchat.MESSAGE_GROUP"
     private const val SUMMARY_NOTIFICATION_ID = 10_000
     private const val SUMMARY_REQUEST_CODE = 1
-    private const val CALL_NOTIFICATION_ID = 9_999
+    const val CALL_NOTIFICATION_ID = 9_995
     private const val CALL_CONTENT_REQUEST_CODE = 2
     private const val CALL_ACCEPT_REQUEST_CODE = 3
     private const val CALL_REJECT_REQUEST_CODE = 4
@@ -736,7 +737,13 @@ object FcmPushManager {
         val appContext = context.applicationContext
         ensureInitialized(appContext)
         val notificationManager = NotificationManagerCompat.from(appContext)
-        if (!canPostNotifications(appContext, notificationManager)) return false
+        if (!canPostNotifications(appContext, notificationManager)) {
+            android.util.Log.w(
+                "FcmPushManager",
+                "[${call.accountJid}] Cannot post incoming call notification (callId=${call.callId}): notifications disabled or permission missing"
+            )
+            return false
+        }
 
         val isVideo = call.callType.equals("Video", ignoreCase = true)
         val callerDisplay = call.remoteNickname.ifBlank {
@@ -793,10 +800,38 @@ object FcmPushManager {
 
         val smallIconId = AppRes.drawableId(appContext, "ic_notification_small")
             .takeIf { it != 0 } ?: android.R.drawable.sym_call_incoming
-        val largeIconBitmap = getLargeIconBitmap(appContext)
+        val bareRemoteJid = call.remoteJid.substringBefore("/").trim()
+        val avatarBytes = if (bareRemoteJid.isNotBlank()) {
+            runCatching {
+                com.ndregil.inchat.core.AvatarCacheRegistry.provider?.getCachedAvatarOnly(appContext, bareRemoteJid)
+                    ?: com.ndregil.inchat.core.AvatarCacheRegistry.provider?.getRoomAvatar(appContext, bareRemoteJid)
+            }.getOrNull()
+        } else null
+        val callerAvatarBitmap = avatarBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+            runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        }
+        val largeIconBitmap = callerAvatarBitmap ?: getLargeIconBitmap(appContext)
         val callerPerson = Person.Builder()
             .setName(callerDisplay)
+            .apply {
+                if (callerAvatarBitmap != null) {
+                    setIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(callerAvatarBitmap))
+                }
+            }
             .build()
+
+        val localizedSubtitle = runCatching {
+            val prefLang = kotlinx.coroutines.runBlocking {
+                com.ndregil.inchat.data.local.ThemePreferencesManager(appContext).themePreferences.first().appLanguage
+            }
+            val effectiveLang = if (prefLang.isBlank() || prefLang.equals("system", ignoreCase = true)) {
+                Locale.getDefault().language
+            } else {
+                prefLang
+            }
+            val s = com.ndregil.inchat.ui.i18n.getAppStrings(effectiveLang)
+            if (isVideo) s.incomingVideoCallNotif else s.incomingVoiceCallNotif
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: subtitleText
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_CALL)
             .setSmallIcon(smallIconId)
@@ -806,7 +841,7 @@ object FcmPushManager {
             }
             .setColor(NOTIFICATION_COLOR)
             .setContentTitle(callerDisplay)
-            .setContentText(subtitleText)
+            .setContentText(localizedSubtitle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -829,10 +864,16 @@ object FcmPushManager {
         return try {
             activeIncomingCallId = call.callId
             notificationManager.notify(CALL_NOTIFICATION_ID, notification)
+            android.util.Log.i(
+                "FcmPushManager",
+                "[${call.accountJid}] Posted incoming call notification (id=$CALL_NOTIFICATION_ID, callId=${call.callId}, multiAcct=$hasMultipleAccounts)"
+            )
             true
-        } catch (_: SecurityException) {
+        } catch (se: SecurityException) {
+            android.util.Log.w("FcmPushManager", "[${call.accountJid}] Failed posting incoming call notification (SecurityException): ${se.message}")
             false
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("FcmPushManager", "[${call.accountJid}] Failed posting incoming call notification: ${e.message}", e)
             false
         }
     }

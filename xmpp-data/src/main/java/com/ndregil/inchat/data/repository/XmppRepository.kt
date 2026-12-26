@@ -366,7 +366,7 @@ class XmppRepository(
     }
 
     private fun activeCallSession(): XmppAccountSession? {
-        val focused = focusedSessionOrNull()
+        val focused = focusedSessionOrNull()?.takeIf { !it.isReleased }
         if (focused?.smackCallManager?.currentCall?.value?.let {
                 it.state != com.ndregil.inchat.data.model.CallState.ENDED
             } == true
@@ -374,14 +374,15 @@ class XmppRepository(
             return focused
         }
         sessions.values.firstOrNull {
-            it.smackCallManager.currentCall.value?.let { c ->
-                c.state != com.ndregil.inchat.data.model.CallState.ENDED
-            } == true
+            !it.isReleased &&
+                it.smackCallManager.currentCall.value?.let { c ->
+                    c.state != com.ndregil.inchat.data.model.CallState.ENDED
+                } == true
         }?.let { return it }
         if (focused?.smackCallManager?.currentCall?.value != null) {
             return focused
         }
-        return sessions.values.firstOrNull { it.smackCallManager.currentCall.value != null }
+        return sessions.values.firstOrNull { !it.isReleased && it.smackCallManager.currentCall.value != null }
     }
 
     private fun resolveSession(accountJid: String? = null, roomJid: String? = null): XmppAccountSession {
@@ -502,6 +503,17 @@ class XmppRepository(
 
     private val _blockedJids = MutableStateFlow<Set<String>>(emptySet())
     val blockedJids: StateFlow<Set<String>> = _blockedJids.asStateFlow()
+
+    private val _pendingDirectMucInvites = MutableStateFlow<List<com.ndregil.inchat.data.model.DirectMucInvite>>(emptyList())
+    val pendingDirectMucInvites: StateFlow<List<com.ndregil.inchat.data.model.DirectMucInvite>> =
+        _pendingDirectMucInvites.asStateFlow()
+
+    private val _jingleFileTransfers = MutableStateFlow<List<com.ndregil.inchat.data.model.JingleFileTransferItem>>(emptyList())
+    val jingleFileTransfers: StateFlow<List<com.ndregil.inchat.data.model.JingleFileTransferItem>> =
+        _jingleFileTransfers.asStateFlow()
+
+    private val _typingUsersByRoom = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val typingUsersByRoom: StateFlow<Map<String, List<String>>> = _typingUsersByRoom.asStateFlow()
 
     private fun buildOwnClientCaps(accountJid: String? = null): com.ndregil.inchat.data.model.ClientCaps {
         val session = resolveSession(accountJid)
@@ -988,6 +1000,34 @@ class XmppRepository(
             ?: byAcct.values.flatten().toSet()
     }
 
+    private fun refreshAggregateDirectInvites() {
+        _pendingDirectMucInvites.value = sessions.values
+            .flatMap { it.directInviteManager.pendingInvites.value }
+            .sortedByDescending { it.timestamp }
+    }
+
+    private fun refreshAggregateFileTransfers() {
+        _jingleFileTransfers.value = sessions.values
+            .flatMap { it.jingleFileTransferManager.transfers.value }
+            .sortedByDescending { it.createdAt }
+    }
+
+    private fun refreshAggregateTypingUsers() {
+        val merged = LinkedHashMap<String, List<String>>()
+        val focusedJid = focusedSessionOrNull()?.accountJid.orEmpty()
+        sessions.values.forEach { session ->
+            val acct = session.accountJid
+            session.chatStateManager.typingUsersByRoom.value.forEach { (roomJid, typers) ->
+                val cleanRoom = normalizeBareJid(roomJid)
+                merged["$acct|$cleanRoom"] = typers
+                if (!merged.containsKey(cleanRoom) || acct.equals(focusedJid, ignoreCase = true)) {
+                    merged[cleanRoom] = typers
+                }
+            }
+        }
+        _typingUsersByRoom.value = merged
+    }
+
     private fun getOrCreateSession(accountJid: String, accountModel: XmppAccount? = null): XmppAccountSession {
         val key = normalizeBareJid(accountJid)
         if (key.isBlank()) return fallbackSession
@@ -1020,6 +1060,7 @@ class XmppRepository(
         session.smackCallManager.canAcceptIncomingCallChecker = { incomingCallId ->
             sessions.values.none { other ->
                 other !== session &&
+                    !other.isReleased &&
                     other.smackCallManager.currentCall.value?.let { c ->
                         c.callId != incomingCallId && c.state != com.ndregil.inchat.data.model.CallState.ENDED
                     } == true
@@ -1041,6 +1082,38 @@ class XmppRepository(
                     session.smackMucManager.isRoomInActiveMucs(clean)
             }
         }
+        session.chatStateManager.isMucRoomChecker = { bare ->
+            val clean = normalizeBareJid(bare)
+            clean.isNotBlank() &&
+                (roomGroupChatCache[compositeRoomKey(acctKey, clean)] == true ||
+                    session.smackMucManager.isRoomInActiveMucs(clean) ||
+                    session.smackMucManager.isRoomJoined(clean))
+        }
+        session.jingleFileTransferManager.onIncomingFileCompleted = { completedItem ->
+            scope.launch(Dispatchers.IO) {
+                val peerBare = normalizeBareJid(completedItem.peerJid)
+                val senderNick = resolveDirectContactName(peerBare, null, acctKey)
+                val isImage = completedItem.mimeType.startsWith("image/", ignoreCase = true)
+                val msg = XmppMessage(
+                    id = "jingle_${completedItem.sid}",
+                    roomJid = peerBare,
+                    senderJid = peerBare,
+                    senderNickname = senderNick,
+                    avatarKey = peerBare,
+                    body = if (isImage) "📷 ${completedItem.fileName}" else "📎 ${completedItem.fileName}",
+                    timestamp = System.currentTimeMillis(),
+                    isMine = false,
+                    messageType = MessageType.FILE,
+                    status = DeliveryStatus.DELIVERED,
+                    fileUrl = completedItem.localFileUri,
+                    fileMimeType = completedItem.mimeType,
+                    fileName = completedItem.fileName,
+                    fileSize = completedItem.fileSize,
+                    accountJid = acctKey
+                )
+                processIncomingMessage(msg, acctKey)
+            }
+        }
         session.smackConnectionManager.onOwnAvatarHashUpdated = {
             scope.launch(Dispatchers.IO) {
                 try {
@@ -1053,6 +1126,7 @@ class XmppRepository(
         }
         session.smackConnectionManager.onBeforeConnectPrepared = { conn ->
             omemoEncryptionManager.prepareForConnection(conn, acctKey)
+            session.smackCallManager.attachToConnection(conn)
         }
         session.smackConnectionManager.onSessionStarted = { _ ->
             Log.i("XmppRepository", "[$acctKey] Session started (resumed=false, trigger=smack_session_start): resetting MUC session, roster presence, and group join status.")
@@ -1137,6 +1211,10 @@ class XmppRepository(
                     }
 
                     session.smackAvatarManager.onConnectionReady(conn)
+                    session.chatStateManager.attachToConnection(conn)
+                    session.directInviteManager.attachToConnection(conn)
+                    session.jingleFileTransferManager.attachToConnection(conn)
+                    session.smackCallManager.attachToConnection(conn)
                     setupReceiptListener(session, conn)
                     setupIncomingStanzaListener(session)
 
@@ -1318,6 +1396,34 @@ class XmppRepository(
         }
         scope.launch {
             try {
+                session.smackMucManager.correctionUpdates.collect { corr ->
+                    applyIncomingMessageCorrection(
+                        session = session,
+                        roomJid = corr.roomJid,
+                        senderJid = corr.senderJid,
+                        senderNickname = corr.senderNickname,
+                        isMineSender = corr.senderNickname.equals(
+                            session.smackMucManager.getRoomNickname(corr.roomJid).orEmpty(),
+                            ignoreCase = true
+                        ),
+                        originalId = corr.originalId,
+                        newBody = corr.newBody,
+                        correctionTimestamp = corr.correctionTimestamp
+                    )
+                }
+            } catch (_: Exception) {}
+        }
+        scope.launch {
+            session.directInviteManager.pendingInvites.collect { refreshAggregateDirectInvites() }
+        }
+        scope.launch {
+            session.jingleFileTransferManager.transfers.collect { refreshAggregateFileTransfers() }
+        }
+        scope.launch {
+            session.chatStateManager.typingUsersByRoom.collect { refreshAggregateTypingUsers() }
+        }
+        scope.launch {
+            try {
                 session.smackMucManager.topicUpdates.collect { (roomJid, newTopic) ->
                     database.roomDao().updateTopicForAccount(acctKey, roomJid, newTopic)
                     database.roomConfigDao().updateSubjectForAccount(acctKey, roomJid, newTopic)
@@ -1496,6 +1602,23 @@ class XmppRepository(
                         accountJid = acctJid
                     ),
                     acctJid
+                )
+            }
+        }
+
+        omemoEncryptionManager.onDecryptedMessageCorrection = { roomJid, senderJid, isMine, origId, newBody, corrTs, acctRaw ->
+            scope.launch(Dispatchers.IO) {
+                val acctJid = normalizeBareJid(acctRaw.ifBlank { _currentAccount.value.jid })
+                val session = getOrCreateSession(acctJid)
+                applyIncomingMessageCorrection(
+                    session = session,
+                    roomJid = roomJid,
+                    senderJid = senderJid,
+                    senderNickname = "",
+                    isMineSender = isMine,
+                    originalId = origId,
+                    newBody = newBody,
+                    correctionTimestamp = corrTs
                 )
             }
         }
@@ -2093,6 +2216,18 @@ class XmppRepository(
                 trigger = trigger
             )
         }
+    }
+
+    fun performReconnectCheckAsync(
+        ignoreCooldown: Boolean = false,
+        targetAccountJid: String? = null,
+        trigger: String = "repository"
+    ): Job = scope.launch(Dispatchers.IO) {
+        performReconnectCheckIfNeeded(
+            ignoreCooldown = ignoreCooldown,
+            targetAccountJid = targetAccountJid,
+            trigger = trigger
+        )
     }
 
     suspend fun performReconnectCheckIfNeeded(
@@ -2966,6 +3101,8 @@ class XmppRepository(
                     )
                     if (pushRes.isFailure && !isBookmarkStorageUnsupportedError(pushRes.exceptionOrNull())) {
                         addPendingBookmarkOp("pending_bm_upsert", acct, roomJid)
+                    } else {
+                        removePendingBookmarkOp("pending_bm_upsert", acct, roomJid)
                     }
                 }
                 session.smackAvatarManager.getAvatar(roomJid)
@@ -3419,6 +3556,10 @@ class XmppRepository(
             if (!conn.isAuthenticated || session.lastAttachedConnection == conn) return
             session.lastAttachedConnection = conn
         }
+        session.chatStateManager.attachToConnection(conn)
+        session.directInviteManager.attachToConnection(conn)
+        session.jingleFileTransferManager.attachToConnection(conn)
+        session.smackCallManager.attachToConnection(conn)
 
         val filter = org.jivesoftware.smack.filter.StanzaTypeFilter(org.jivesoftware.smack.packet.Message::class.java)
         conn.addAsyncStanzaListener({ stanza ->
@@ -3529,7 +3670,7 @@ class XmppRepository(
                                             return@forEach
                                         }
                                         val recentLocal = session.recentLocalBookmarkAutoJoin[normRoom]
-                                        val effectiveAutoJoin = if (recentLocal != null && (nowMs - recentLocal.first) < 5_000L && bm.isAutoJoin != recentLocal.second) {
+                                        val effectiveAutoJoin = if (recentLocal != null && (nowMs - recentLocal.first) < 15_000L && bm.isAutoJoin != recentLocal.second) {
                                             Log.i("XmppRepository", "[$acctKey] Preserving recent local autoJoin=${recentLocal.second} for $normRoom against stale PEP event (${bm.isAutoJoin})")
                                             recentLocal.second
                                         } else {
@@ -4157,6 +4298,20 @@ class XmppRepository(
                     }
 
                     val cleanTargetBareJid = targetRoomJid.substringBefore("/").trim()
+                    val replaceTargetId = com.ndregil.inchat.data.network.MucMessageListener.extractReplaceId(message)
+                    if (!replaceTargetId.isNullOrBlank() && !isOmemoDecryptPlaceholder && !hasOpenPgp) {
+                        applyIncomingMessageCorrection(
+                            session = session,
+                            roomJid = if (isMucContext) targetRoomJid else cleanTargetBareJid,
+                            senderJid = if (isSentByMe) myJid else fromStr,
+                            senderNickname = if (isMucContext) (resourcePart ?: "") else "",
+                            isMineSender = isSentByMe,
+                            originalId = replaceTargetId,
+                            newBody = bodyText,
+                            correctionTimestamp = stanzaTimestamp
+                        )
+                        return@launch
+                    }
                     val contactMatch = findContactByBareJid(cleanTargetBareJid, acctKey)
                     val msgNick = if (isSentByMe) null else extractMessageNickname(message, cachedXml)
                     val senderNick = if (isSentByMe) {
@@ -5597,7 +5752,16 @@ class XmppRepository(
                         continue
                     }
 
-                    if (!session.smackMucManager.isRoomJoined(jid)) {
+                    var needsRejoin = !session.smackMucManager.isRoomJoined(jid)
+                    if (!needsRejoin) {
+                        val selfPingOutcome = session.smackMucManager.performMucSelfPing(jid)
+                        if (selfPingOutcome == com.ndregil.inchat.data.network.MultiUserChatManager.Companion.SelfPingOutcome.NOT_IN_ROOM) {
+                            Log.w("XmppRepository", "[$acct] XEP-0410 Self-Ping detected silent eviction from $jid; marking for immediate rejoin.")
+                            needsRejoin = true
+                        }
+                    }
+
+                    if (needsRejoin) {
                         if (needsInterRoomDelay) {
                             kotlinx.coroutines.delay(800L)
                             if (!session.smackConnectionManager.isAuthenticated() ||
@@ -7836,8 +8000,10 @@ class XmppRepository(
                                     .build()
                             )
                         }
+                        session.chatStateManager.attachActiveStateToOutgoingMessage(this)
                     }
                     connection.sendStanza(encStanza)
+                    session.chatStateManager.notifyMessageSent(cleanJid)
                     if (acct.isNotBlank()) {
                         database.messageDao().updateMessageStatusAndEncryptedForAccount(acct, stanzaId, DeliveryStatus.SENT, true)
                     } else {
@@ -7906,7 +8072,9 @@ class XmppRepository(
                 replyFallbackEnd = replyWire.fallbackEndCodePoints
             )
             isSentSuccessfully = sendRes.isSuccess
-            if (!isSentSuccessfully) {
+            if (isSentSuccessfully) {
+                session.chatStateManager.notifyMessageSent(cleanJid)
+            } else {
                 Log.w("XmppRepository", "[$acct] Failed to send MUC message to $cleanJid: ${sendRes.exceptionOrNull()?.message}")
             }
         }
@@ -7946,8 +8114,10 @@ class XmppRepository(
                                     .build()
                             )
                         }
+                        session.chatStateManager.attachActiveStateToOutgoingMessage(this)
                     }
                     conn.sendStanza(msgStanza)
+                    session.chatStateManager.notifyMessageSent(cleanJid)
                     isSentSuccessfully = true
                     Log.i("XmppRepository", "[$acct] Sent 1-on-1 direct XMPP stanza to $bareTargetJid (id=$stanzaId)")
                 }
@@ -7981,6 +8151,281 @@ class XmppRepository(
         } else {
             SendMessageOutcome.Failed("Gagal mengirim pesan ke $cleanJid", stanzaId)
         }
+    }
+
+    /**
+     * Applies an incoming XEP-0308 message correction only after verifying the sender identity
+     * matches the original stored message author (preventing spoofing).
+     */
+    private suspend fun applyIncomingMessageCorrection(
+        session: XmppAccountSession,
+        roomJid: String,
+        senderJid: String,
+        senderNickname: String,
+        isMineSender: Boolean,
+        originalId: String,
+        newBody: String,
+        correctionTimestamp: Long
+    ) {
+        val acct = session.accountJid
+        val cleanRoom = normalizeBareJid(roomJid)
+        val trimmedNewBody = newBody.trim()
+        if (cleanRoom.isBlank() || originalId.isBlank() || trimmedNewBody.isBlank()) return
+
+        session.incomingMessageMutex.withLock {
+            try {
+                val existing = if (acct.isNotBlank()) {
+                    database.messageDao().getMessageByAnyIdSyncForAccount(acct, cleanRoom, originalId)
+                } else {
+                    database.messageDao().getMessageByAnyIdSync(cleanRoom, originalId)
+                } ?: return@withLock
+
+                val senderBare = normalizeBareJid(senderJid)
+                val existingBare = normalizeBareJid(existing.senderJid)
+                val senderVerified = when {
+                    isMineSender && existing.isMine -> true
+                    !isMineSender && !existing.isMine && senderNickname.isNotBlank() &&
+                        existing.senderNickname.equals(senderNickname, ignoreCase = true) -> true
+                    !isMineSender && !existing.isMine && senderBare.isNotBlank() &&
+                        existingBare.isNotBlank() && senderBare == existingBare -> true
+                    else -> false
+                }
+                if (!senderVerified) {
+                    Log.w(
+                        "XmppRepository",
+                        "[$acct] Rejected XEP-0308 correction for $originalId in $cleanRoom: sender mismatch ($senderJid vs ${existing.senderJid})"
+                    )
+                    return@withLock
+                }
+
+                if (acct.isNotBlank()) {
+                    database.messageDao().updateMessageEditedBodyForAccount(acct, cleanRoom, existing.id, trimmedNewBody, correctionTimestamp)
+                } else {
+                    database.messageDao().updateMessageEditedBody(cleanRoom, existing.id, trimmedNewBody, correctionTimestamp)
+                }
+                Log.i("XmppRepository", "[$acct] Applied XEP-0308 correction to ${existing.id} in $cleanRoom")
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "[$acct] Error applying XEP-0308 correction: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * XEP-0308: Sends a correction for an existing outgoing message and updates local Room DB.
+     */
+    suspend fun editMessage(
+        roomJid: String,
+        targetMessage: XmppMessage,
+        newBody: String,
+        accountJid: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val trimmedNewBody = newBody.trim()
+        if (trimmedNewBody.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Isi pesan tidak boleh kosong."))
+        }
+        val acct = resolveAccountForRoom(roomJid, accountJid ?: targetMessage.accountJid)
+        val session = resolveSession(acct, roomJid)
+        val cleanRoom = normalizeBareJid(roomJid)
+        val targetId = targetMessage.stanzaId?.takeIf { it.isNotBlank() } ?: targetMessage.id
+        val newStanzaId = java.util.UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val isGroup = isMucJid(cleanRoom, acct)
+
+        val sendResult: Result<Unit> = if (isGroup) {
+            session.smackMucManager.sendMessageCorrection(cleanRoom, targetId, trimmedNewBody, newStanzaId)
+        } else {
+            val bareTargetJid = omemoEncryptionManager.toBareJid(cleanRoom)
+            val isOmemo = targetMessage.isEncrypted || omemoEncryptionManager.isOmemoEnabledFor(bareTargetJid, acct)
+            val conn = session.smackConnectionManager.getRawConnection()
+            if (conn == null || !conn.isAuthenticated) {
+                Result.failure(IllegalStateException("XMPP tidak terhubung."))
+            } else if (isOmemo) {
+                val encRes = omemoEncryptionManager.encryptDirectMessage(
+                    targetBareJidStr = bareTargetJid,
+                    plaintext = trimmedNewBody,
+                    stanzaId = newStanzaId,
+                    accountJid = acct
+                )
+                encRes.mapCatching { encStanza ->
+                    encStanza.addExtension(
+                        org.jivesoftware.smack.packet.StandardExtensionElement
+                            .builder("replace", com.ndregil.inchat.data.network.MucMessageListener.NS_MESSAGE_CORRECT)
+                            .addAttribute("id", targetId)
+                            .build()
+                    )
+                    session.chatStateManager.attachActiveStateToOutgoingMessage(encStanza)
+                    conn.sendStanza(encStanza)
+                }
+            } else {
+                runCatching {
+                    val targetJid = org.jxmpp.jid.impl.JidCreate.from(bareTargetJid)
+                    val msg = org.jivesoftware.smack.packet.Message(targetJid, org.jivesoftware.smack.packet.Message.Type.chat).apply {
+                        body = trimmedNewBody
+                        setStanzaId(newStanzaId)
+                        addExtension(
+                            org.jivesoftware.smack.packet.StandardExtensionElement
+                                .builder("replace", com.ndregil.inchat.data.network.MucMessageListener.NS_MESSAGE_CORRECT)
+                                .addAttribute("id", targetId)
+                                .build()
+                        )
+                        session.chatStateManager.attachActiveStateToOutgoingMessage(this)
+                    }
+                    conn.sendStanza(msg)
+                }
+            }
+        }
+
+        if (sendResult.isSuccess) {
+            if (acct.isNotBlank()) {
+                database.messageDao().updateMessageEditedBodyForAccount(acct, cleanRoom, targetMessage.id, trimmedNewBody, now)
+            } else {
+                database.messageDao().updateMessageEditedBody(cleanRoom, targetMessage.id, trimmedNewBody, now)
+            }
+            session.chatStateManager.notifyMessageSent(cleanRoom)
+        }
+        sendResult
+    }
+
+    fun onUserTypingChanged(roomJid: String, isComposing: Boolean, accountJid: String? = null) {
+        val acct = normalizeBareJid(accountJid).ifBlank { resolveSession(null, roomJid).accountJid }
+        val session = resolveSession(acct, roomJid)
+        val isGroup = roomGroupChatCache[compositeRoomKey(acct, roomJid)] == true ||
+            session.smackMucManager.isRoomInActiveMucs(roomJid) ||
+            session.smackMucManager.isRoomJoined(roomJid)
+        session.chatStateManager.onUserTypingChanged(roomJid, isComposing, isGroup)
+    }
+
+    suspend fun sendDirectMucInvite(
+        targetJid: String,
+        roomJid: String,
+        password: String? = null,
+        reason: String? = null,
+        isContinue: Boolean = false,
+        accountJid: String? = null
+    ): Result<Unit> {
+        val acct = resolveAccountForRoom(roomJid, accountJid)
+        val session = resolveSession(acct, roomJid)
+        val effectivePassword = password?.takeIf { it.isNotBlank() } ?: run {
+            val cfg = if (acct.isNotBlank()) {
+                database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+            } else {
+                database.roomConfigDao().getRoomConfigSync(roomJid)
+            }
+            LocalSecretCipher.decryptNullable(cfg?.password)
+        }
+        return session.directInviteManager.sendDirectInvite(
+            targetJid = targetJid,
+            roomJid = roomJid,
+            password = effectivePassword,
+            reason = reason,
+            isContinue = isContinue
+        )
+    }
+
+    suspend fun acceptDirectMucInvite(invite: com.ndregil.inchat.data.model.DirectMucInvite): Result<Unit> {
+        val session = resolveSession(invite.accountJid, invite.roomJid)
+        session.directInviteManager.dismissInvite(invite.id)
+        val defaultNick = session.accountModel.nickname
+            .ifBlank { session.accountModel.username.ifBlank { session.accountJid.substringBefore("@") } }
+        return joinRoom(
+            roomJid = invite.roomJid,
+            name = invite.roomJid.substringBefore("@"),
+            nickname = defaultNick,
+            password = invite.password.orEmpty(),
+            isAutoRejoin = false,
+            accountJid = session.accountJid
+        ).map { Unit }
+    }
+
+    fun declineDirectMucInvite(inviteId: String, accountJid: String? = null) {
+        if (!accountJid.isNullOrBlank()) {
+            getSession(accountJid)?.directInviteManager?.dismissInvite(inviteId)
+        } else {
+            sessions.values.forEach { it.directInviteManager.dismissInvite(inviteId) }
+        }
+    }
+
+    suspend fun sendFileViaJingleP2p(
+        peerJid: String,
+        fileUri: android.net.Uri,
+        fileName: String? = null,
+        mimeType: String? = null,
+        accountJid: String? = null
+    ): Result<String> {
+        val acct = resolveAccountForRoom(peerJid, accountJid)
+        val session = resolveSession(acct, peerJid)
+        val result = session.jingleFileTransferManager.sendFileViaJingle(
+            peerJid = peerJid,
+            fileUri = fileUri,
+            explicitFileName = fileName,
+            explicitMimeType = mimeType
+        )
+        if (result.isSuccess) {
+            val barePeer = normalizeBareJid(peerJid)
+            val myNick = session.accountModel.nickname.ifBlank { session.accountModel.username }
+            val previewName = fileName ?: fileUri.lastPathSegment ?: "File P2P"
+            val outgoingMsg = XmppMessage(
+                id = "jingle_${result.getOrNull()}",
+                roomJid = barePeer,
+                senderJid = session.accountModel.jid.ifBlank { acct },
+                senderNickname = myNick,
+                avatarKey = session.accountModel.jid.ifBlank { acct },
+                body = "📤 P2P Jingle: $previewName",
+                timestamp = System.currentTimeMillis(),
+                isMine = true,
+                messageType = MessageType.FILE,
+                status = DeliveryStatus.SENDING,
+                fileUrl = fileUri.toString(),
+                fileMimeType = mimeType ?: "application/octet-stream",
+                fileName = previewName,
+                accountJid = acct
+            )
+            processIncomingMessage(outgoingMsg, acct)
+        }
+        return result
+    }
+
+    fun acceptJingleFileTransfer(sid: String, accountJid: String? = null) {
+        val session = if (!accountJid.isNullOrBlank()) getSession(accountJid) else {
+            sessions.values.firstOrNull { s -> s.jingleFileTransferManager.transfers.value.any { it.sid == sid } }
+        }
+        session?.jingleFileTransferManager?.acceptTransfer(sid)
+    }
+
+    fun declineJingleFileTransfer(sid: String, accountJid: String? = null) {
+        val session = if (!accountJid.isNullOrBlank()) getSession(accountJid) else {
+            sessions.values.firstOrNull { s -> s.jingleFileTransferManager.transfers.value.any { it.sid == sid } }
+        }
+        session?.jingleFileTransferManager?.declineTransfer(sid)
+    }
+
+    fun dismissJingleFileTransfer(sid: String, accountJid: String? = null) {
+        val session = if (!accountJid.isNullOrBlank()) getSession(accountJid) else {
+            sessions.values.firstOrNull { s -> s.jingleFileTransferManager.transfers.value.any { it.sid == sid } }
+        }
+        session?.jingleFileTransferManager?.dismissTransfer(sid)
+    }
+
+    suspend fun savePrivatePreferences(
+        note: String,
+        pinnedRooms: List<String>,
+        accountJid: String? = null
+    ): Result<Unit> {
+        val session = resolveSession(accountJid)
+        return session.privateStorageManager.savePreferences(
+            com.ndregil.inchat.data.network.Xep0049PrivateStorageManager.InChatPrivatePrefsData(
+                customNote = note,
+                pinnedRooms = pinnedRooms
+            ),
+            mirrorToXep0223PubSub = true
+        )
+    }
+
+    suspend fun loadPrivatePreferences(
+        accountJid: String? = null
+    ): Result<com.ndregil.inchat.data.network.Xep0049PrivateStorageManager.InChatPrivatePrefsData> {
+        val session = resolveSession(accountJid)
+        return session.privateStorageManager.loadPreferences()
     }
 
     suspend fun querySoftwareVersion(targetJid: String): Result<com.ndregil.inchat.data.model.ClientCaps> {
@@ -9135,8 +9580,9 @@ class XmppRepository(
             return initiate1on1Call(roomJid, contactName, callType, acct)
         }
 
+        val strings = getAppStrings(currentAppLanguage)
         if (!session.smackConnectionManager.isConnected()) {
-            return Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
+            return Result.failure(IllegalStateException(strings.repoAccountNotConnectedError))
         }
 
         val cleanTargetNick = targetNickname?.trim()?.takeIf { it.isNotBlank() }
@@ -9148,10 +9594,11 @@ class XmppRepository(
                 } == true
             }
         ) {
-            return Result.failure(IllegalStateException("Sedang ada panggilan aktif."))
+            return Result.failure(IllegalStateException(strings.repoActiveCallExistsError))
         }
 
         val normalizedLabel = if (callType.equals("Video", ignoreCase = true)) "Video" else "Audio"
+        val localizedTypeLabel = if (normalizedLabel == "Video") strings.callVideoLabel else strings.callVoice
         val matchedOccupant = session.smackMucManager.getOccupants(roomJid)
             .firstOrNull { it.nickname.equals(cleanTargetNick, ignoreCase = true) }
         val occupantRealBareJid = matchedOccupant?.jid?.trim()?.substringBefore("/")
@@ -9167,7 +9614,7 @@ class XmppRepository(
             try {
                 session.smackMucManager.sendMessage(
                     roomJid,
-                    "Memulai panggilan $normalizedLabel ke @$cleanTargetNick..."
+                    String.format(strings.repoStartingCallChatFormat, localizedTypeLabel, cleanTargetNick)
                 )
             } catch (_: Exception) {
             }
@@ -9181,9 +9628,10 @@ class XmppRepository(
         callType: String,
         accountJid: String? = null
     ): Result<Unit> {
+        val strings = getAppStrings(currentAppLanguage)
         val session = resolveSession(accountJid, targetJid)
         if (!session.smackConnectionManager.isConnected()) {
-            return Result.failure(IllegalStateException("Belum terhubung ke server XMPP."))
+            return Result.failure(IllegalStateException(strings.repoAccountNotConnectedError))
         }
         if (sessions.values.any {
                 it.smackCallManager.currentCall.value?.let { c ->
@@ -9191,7 +9639,7 @@ class XmppRepository(
                 } == true
             }
         ) {
-            return Result.failure(IllegalStateException("Sedang ada panggilan aktif."))
+            return Result.failure(IllegalStateException(strings.repoActiveCallExistsError))
         }
         return session.smackCallManager.initiateCall(targetJid, nickname, callType)
     }
@@ -12372,6 +12820,8 @@ private fun MessageEntity.toModel(): XmppMessage = XmppMessage(
     translationLanguage = translationLanguage,
     isEncrypted = isEncrypted,
     serverMsgId = serverMsgId,
+    isEdited = isEdited,
+    editedAt = editedAt,
     accountJid = accountJid
 )
 
@@ -12398,5 +12848,7 @@ private fun XmppMessage.toEntity(overrideAccountJid: String = accountJid): Messa
     translationLanguage = translationLanguage,
     isEncrypted = isEncrypted,
     serverMsgId = serverMsgId,
+    isEdited = isEdited,
+    editedAt = editedAt,
     accountJid = overrideAccountJid
 )

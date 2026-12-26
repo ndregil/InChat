@@ -580,6 +580,18 @@ interface MessageDao {
     @Query("UPDATE messages SET status = :status, isEncrypted = :isEncrypted, body = :body WHERE LOWER(accountJid) = LOWER(:accountJid) AND id = :id")
     suspend fun updateMessageFailureForAccount(accountJid: String, id: String, status: DeliveryStatus, isEncrypted: Boolean, body: String)
 
+    @Query("SELECT * FROM messages WHERE LOWER(roomJid) = LOWER(:roomJid) AND (id = :idOrServerId OR serverMsgId = :idOrServerId) LIMIT 1")
+    suspend fun getMessageByAnyIdSync(roomJid: String, idOrServerId: String): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE LOWER(accountJid) = LOWER(:accountJid) AND LOWER(roomJid) = LOWER(:roomJid) AND (id = :idOrServerId OR serverMsgId = :idOrServerId) LIMIT 1")
+    suspend fun getMessageByAnyIdSyncForAccount(accountJid: String, roomJid: String, idOrServerId: String): MessageEntity?
+
+    @Query("UPDATE messages SET body = :newBody, translatedBody = NULL, translationLanguage = NULL, isEdited = 1, editedAt = :editedAt WHERE LOWER(roomJid) = LOWER(:roomJid) AND id = :targetId")
+    suspend fun updateMessageEditedBody(roomJid: String, targetId: String, newBody: String, editedAt: Long)
+
+    @Query("UPDATE messages SET body = :newBody, translatedBody = NULL, translationLanguage = NULL, isEdited = 1, editedAt = :editedAt WHERE LOWER(accountJid) = LOWER(:accountJid) AND LOWER(roomJid) = LOWER(:roomJid) AND id = :targetId")
+    suspend fun updateMessageEditedBodyForAccount(accountJid: String, roomJid: String, targetId: String, newBody: String, editedAt: Long)
+
     @Query("UPDATE messages SET translatedBody = :translatedBody, translationLanguage = :language WHERE id = :id")
     suspend fun updateMessageTranslation(id: String, translatedBody: String, language: String)
 

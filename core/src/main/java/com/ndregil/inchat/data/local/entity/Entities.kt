@@ -107,7 +107,9 @@ data class MessageEntity(
     val translatedBody: String? = null,
     val translationLanguage: String? = null,
     val isEncrypted: Boolean = false,
-    val accountJid: String = ""
+    val accountJid: String = "",
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null
 )
 
 typealias ChatMessageEntity = MessageEntity

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Info
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.AlertDialog
@@ -62,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.ndregil.inchat.core.AvatarCacheRegistry
 import com.ndregil.inchat.core.OmemoPlaceholderHelper
+import com.ndregil.inchat.core.Xep0245SlashMeHelper
 import com.ndregil.inchat.data.network.TranslationLanguages
 import com.ndregil.inchat.ui.util.appStringResource
 import com.ndregil.inchat.util.openExternalUrl
@@ -233,6 +236,7 @@ fun MessageBubble(
     onQuerySoftwareVersion: ((targetJid: String, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onQuerySoftwareVersionWithRefresh: ((targetJid: String, forceRefresh: Boolean, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
+    onEditClick: ((XmppMessage) -> Unit)? = null,
     bubbleTheme: String = "dregil-theme",
     isDark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
     themePrefs: ThemePreferences = LocalThemePreferences.current,
@@ -599,7 +603,69 @@ fun MessageBubble(
                                                 }
                                             }
 
+                                            val meNick = if (isMine && myNickname.isNotBlank()) myNickname else message.senderNickname.ifBlank { strings.meSenderLabel }
                                             if (showOriginal) {
+                                                if (Xep0245SlashMeHelper.isSlashMeCommand(displayBody)) {
+                                                    Text(
+                                                        text = Xep0245SlashMeHelper.formatDisplayAction(meNick, displayBody),
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            color = effectiveAccentColor,
+                                                            fontSize = themePrefs.messageFontSizeSp.sp,
+                                                            lineHeight = (themePrefs.messageFontSizeSp * 1.4f).sp,
+                                                            fontStyle = FontStyle.Italic,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    )
+                                                } else {
+                                                    FormattedMessageText(
+                                                        text = displayBody,
+                                                        myNickname = myNickname,
+                                                        textColor = textColor,
+                                                        accentColor = effectiveAccentColor,
+                                                        fontSizeSp = themePrefs.messageFontSizeSp,
+                                                        onMentionClick = onMentionClick,
+                                                        onQuoteClick = { onReplyClick(message) }
+                                                    )
+                                                }
+                                            } else {
+                                                val shownText = message.translatedBody ?: displayBody
+                                                if (Xep0245SlashMeHelper.isSlashMeCommand(shownText)) {
+                                                    Text(
+                                                        text = Xep0245SlashMeHelper.formatDisplayAction(meNick, shownText),
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            color = effectiveAccentColor,
+                                                            fontSize = themePrefs.messageFontSizeSp.sp,
+                                                            lineHeight = (themePrefs.messageFontSizeSp * 1.4f).sp,
+                                                            fontStyle = FontStyle.Italic,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    )
+                                                } else {
+                                                    FormattedMessageText(
+                                                        text = shownText,
+                                                        myNickname = myNickname,
+                                                        textColor = textColor,
+                                                        accentColor = effectiveAccentColor,
+                                                        fontSizeSp = themePrefs.messageFontSizeSp,
+                                                        onMentionClick = onMentionClick,
+                                                        onQuoteClick = { onReplyClick(message) }
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            val meNick = if (isMine && myNickname.isNotBlank()) myNickname else message.senderNickname.ifBlank { strings.meSenderLabel }
+                                            if (Xep0245SlashMeHelper.isSlashMeCommand(displayBody)) {
+                                                Text(
+                                                    text = Xep0245SlashMeHelper.formatDisplayAction(meNick, displayBody),
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        color = effectiveAccentColor,
+                                                        fontSize = themePrefs.messageFontSizeSp.sp,
+                                                        lineHeight = (themePrefs.messageFontSizeSp * 1.4f).sp,
+                                                        fontStyle = FontStyle.Italic,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                )
+                                            } else {
                                                 FormattedMessageText(
                                                     text = displayBody,
                                                     myNickname = myNickname,
@@ -609,27 +675,7 @@ fun MessageBubble(
                                                     onMentionClick = onMentionClick,
                                                     onQuoteClick = { onReplyClick(message) }
                                                 )
-                                            } else {
-                                                FormattedMessageText(
-                                                    text = message.translatedBody ?: displayBody,
-                                                    myNickname = myNickname,
-                                                    textColor = textColor,
-                                                    accentColor = effectiveAccentColor,
-                                                    fontSizeSp = themePrefs.messageFontSizeSp,
-                                                    onMentionClick = onMentionClick,
-                                                    onQuoteClick = { onReplyClick(message) }
-                                                )
                                             }
-                                        } else {
-                                            FormattedMessageText(
-                                                text = displayBody,
-                                                myNickname = myNickname,
-                                                textColor = textColor,
-                                                accentColor = effectiveAccentColor,
-                                                fontSizeSp = themePrefs.messageFontSizeSp,
-                                                onMentionClick = onMentionClick,
-                                                onQuoteClick = { onReplyClick(message) }
-                                            )
                                         }
                                     }
                                 }
@@ -672,6 +718,17 @@ fun MessageBubble(
                                 else -> Color(0xFF10B981)
                             },
                             modifier = Modifier.size(11.dp).padding(end = 3.dp)
+                        )
+                    }
+                    if (message.isEdited) {
+                        Text(
+                            text = "(${strings.editedLabel})",
+                            fontSize = 10.sp,
+                            fontStyle = FontStyle.Italic,
+                            color = textColor.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .testTag("msg_edited_badge_${message.id}")
                         )
                     }
                     Text(
@@ -1070,6 +1127,31 @@ fun MessageBubble(
                 onClick = {
                     showActionMenu = false
                     onTranslateClick?.invoke(message)
+                }
+            )
+        }
+        if (isMine &&
+            onEditClick != null &&
+            message.status != DeliveryStatus.FAILED &&
+            message.messageType != MessageType.FILE &&
+            message.messageType != MessageType.VOICE &&
+            message.messageType != MessageType.CALL_SIGNALLING &&
+            message.messageType != MessageType.OMEMO_DECRYPT_FAILED &&
+            message.body.isNotBlank() &&
+            !OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body)
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.editMessageAction, fontSize = 13.sp)
+                    }
+                },
+                modifier = Modifier.testTag("menu_edit_msg_${message.id}"),
+                onClick = {
+                    showActionMenu = false
+                    onEditClick(message)
                 }
             )
         }

@@ -190,4 +190,187 @@ class JingleSdpMapperTest {
         assertEquals("1", parsedCands[0].sdpMid)
         assertEquals(1, parsedCands[0].sdpMLineIndex)
     }
+
+    @Test
+    fun bundleSecondaryContentInheritsTransportAndPreservesSsrcGroupAndMsid() {
+        val offerSdpWithRtxAndMsid = """
+            v=0
+            o=- 1 2 IN IP4 127.0.0.1
+            s=-
+            t=0 0
+            a=group:BUNDLE audio video
+            m=audio 9 UDP/TLS/RTP/SAVPF 111
+            c=IN IP4 0.0.0.0
+            a=ice-ufrag:uBundle
+            a=ice-pwd:pBundleSecret1234567890
+            a=fingerprint:sha-256 11:22:33:44
+            a=setup:actpass
+            a=mid:audio
+            a=msid:stream-1 audio-track-1
+            a=sendrecv
+            a=rtcp-mux
+            a=rtpmap:111 opus/48000/2
+            a=ssrc:1001 cname:cname-1
+            a=ssrc:1001 msid:stream-1 audio-track-1
+            m=video 9 UDP/TLS/RTP/SAVPF 96 97
+            c=IN IP4 0.0.0.0
+            a=ice-ufrag:uBundle
+            a=ice-pwd:pBundleSecret1234567890
+            a=fingerprint:sha-256 11:22:33:44
+            a=setup:actpass
+            a=mid:video
+            a=msid:stream-1 video-track-1
+            a=sendrecv
+            a=rtcp-mux
+            a=rtpmap:96 VP8/90000
+            a=rtpmap:97 rtx/90000
+            a=fmtp:97 apt=96
+            a=ssrc-group:FID 2001 2002
+            a=ssrc:2001 cname:cname-1
+            a=ssrc:2001 msid:stream-1 video-track-1
+            a=ssrc:2002 cname:cname-1
+            a=ssrc:2002 msid:stream-1 video-track-1
+        """.trimIndent().replace("\n", "\r\n")
+
+        val jingleXml = JingleSdpMapper.sdpToJingleContentsXml(offerSdpWithRtxAndMsid, isOffer = true)
+        assertTrue(jingleXml.contains("semantics='FID'"))
+        assertTrue(jingleXml.contains("ssrc='2002'"))
+        assertTrue(jingleXml.contains("name='msid' value='stream-1 video-track-1'"))
+
+        val wrappedBundleOmittingVideoTransport = """
+            <jingle xmlns='urn:xmpp:jingle:1' action='session-initiate' sid='bundle-1'>
+                <content creator='initiator' name='audio' senders='both'>
+                    <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='audio'>
+                        <payload-type id='111' name='opus' clockrate='48000' channels='2'/>
+                        <source xmlns='urn:xmpp:jingle:apps:rtp:ssma:0' ssrc='1001'>
+                            <parameter name='cname' value='cname-1'/>
+                            <parameter name='msid' value='stream-1 audio-track-1'/>
+                        </source>
+                    </description>
+                    <transport xmlns='urn:xmpp:jingle:transports:ice-udp:1' ufrag='uPrimary' pwd='pPrimaryPassword12345'>
+                        <fingerprint xmlns='urn:xmpp:jingle:apps:dtls:0' hash='sha-256' setup='actpass'>AA:BB:CC</fingerprint>
+                    </transport>
+                </content>
+                <content creator='initiator' name='video' senders='both'>
+                    <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='video'>
+                        <payload-type id='96' name='VP8' clockrate='90000'/>
+                        <source xmlns='urn:xmpp:jingle:apps:rtp:ssma:0' ssrc='2001'>
+                            <parameter name='cname' value='cname-1'/>
+                            <parameter name='msid' value='stream-1 video-track-1'/>
+                        </source>
+                        <source xmlns='urn:xmpp:jingle:apps:rtp:ssma:0' ssrc='2002'>
+                            <parameter name='cname' value='cname-1'/>
+                            <parameter name='msid' value='stream-1 video-track-1'/>
+                        </source>
+                        <ssrc-group xmlns='urn:xmpp:jingle:apps:rtp:ssma:0' semantics='FID'>
+                            <source ssrc='2001'/>
+                            <source ssrc='2002'/>
+                        </ssrc-group>
+                    </description>
+                    <transport xmlns='urn:xmpp:jingle:transports:ice-udp:1'/>
+                </content>
+                <group xmlns='urn:xmpp:jingle:apps:grouping:0' semantics='BUNDLE'>
+                    <content name='audio'/>
+                    <content name='video'/>
+                </group>
+            </jingle>
+        """.trimIndent()
+
+        val parsed = JingleSdpMapper.jingleToSdpAndCandidates(wrappedBundleOmittingVideoTransport, isRemoteOffer = true)
+        assertTrue(parsed.hasWebRtcTransport)
+        val videoSection = parsed.sdp.substringAfter("m=video")
+        assertTrue(videoSection.contains("a=ice-ufrag:uPrimary"))
+        assertTrue(videoSection.contains("a=ice-pwd:pPrimaryPassword12345"))
+        assertTrue(videoSection.contains("a=fingerprint:sha-256 AA:BB:CC"))
+        assertTrue(videoSection.contains("a=ssrc-group:FID 2001 2002"))
+        assertTrue(videoSection.contains("a=ssrc:2002 cname:cname-1"))
+        assertTrue(videoSection.contains("a=msid:stream-1 video-track-1"))
+    }
+
+    @Test
+    fun xep0215RegistersExtDiscoProvider() {
+        Xep0215ExternalServiceManager.ensureProviderRegistered()
+        val provider = org.jivesoftware.smack.provider.ProviderManager.getIQProvider(
+            "services",
+            Xep0215ExternalServiceManager.NS_EXTDISCO_2
+        )
+        assertNotNull(provider)
+    }
+
+    @Test
+    fun fallbackErrorKeepsProposeRingingOnlyWhenAppropriate() {
+        assertTrue(
+            JingleCallManager.shouldKeepRingingOnFallbackError(
+                hasSentPropose = true,
+                proceedReceived = false,
+                condition = "feature-not-implemented"
+            )
+        )
+        assertTrue(
+            JingleCallManager.shouldKeepRingingOnFallbackError(
+                hasSentPropose = true,
+                proceedReceived = false,
+                condition = "service-unavailable"
+            )
+        )
+        assertFalse(
+            JingleCallManager.shouldKeepRingingOnFallbackError(
+                hasSentPropose = true,
+                proceedReceived = true,
+                condition = "feature-not-implemented"
+            )
+        )
+        assertFalse(
+            JingleCallManager.shouldKeepRingingOnFallbackError(
+                hasSentPropose = false,
+                proceedReceived = false,
+                condition = "feature-not-implemented"
+            )
+        )
+        assertFalse(
+            JingleCallManager.shouldKeepRingingOnFallbackError(
+                hasSentPropose = true,
+                proceedReceived = false,
+                condition = "decline"
+            )
+        )
+    }
+
+    @Test
+    fun formatJingleErrorMessageSurfacesXmppCondition() {
+        assertEquals(
+            "Lawan sedang offline / tidak terjangkau (recipient-unavailable)",
+            JingleCallManager.formatJingleErrorMessage("recipient-unavailable")
+        )
+        assertEquals(
+            "Lawan belum mendukung panggilan (feature-not-implemented)",
+            JingleCallManager.formatJingleErrorMessage("feature-not-implemented")
+        )
+        assertEquals(
+            "Panggilan diblokir/ditolak server (forbidden)",
+            JingleCallManager.formatJingleErrorMessage("forbidden")
+        )
+        assertEquals(
+            "Lawan tidak mendukung/menolak panggilan (remote-server-timeout)",
+            JingleCallManager.formatJingleErrorMessage("remote-server-timeout")
+        )
+        assertEquals(
+            "Lawan tidak mendukung/menolak panggilan",
+            JingleCallManager.formatJingleErrorMessage(null, "")
+        )
+    }
+
+    @Test
+    fun buildProposeMessageIncludesStoreHintAndMediaDescription() {
+        val bare = org.jxmpp.jid.impl.JidCreate.bareFrom("alice@example.com")
+        val msg = JingleCallManager.buildProposeMessage(bare, "call-xyz-1", "video")
+        val xml = msg.toXML().toString()
+        assertTrue(xml.contains("type='chat'") || xml.contains("type=\"chat\""))
+        assertTrue(xml.contains("to='alice@example.com'") || xml.contains("to=\"alice@example.com\""))
+        assertTrue(xml.contains("xmlns='urn:xmpp:jingle-message:0'") || xml.contains("xmlns=\"urn:xmpp:jingle-message:0\""))
+        assertTrue(xml.contains("id='call-xyz-1'") || xml.contains("id=\"call-xyz-1\""))
+        assertTrue(xml.contains("media='video'") || xml.contains("media=\"video\""))
+        assertTrue(xml.contains("<store xmlns='urn:xmpp:hints'/>") || xml.contains("<store xmlns=\"urn:xmpp:hints\"/>") || (xml.contains("store") && xml.contains("urn:xmpp:hints")))
+    }
 }
+

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +77,8 @@ class WebRtcCallEngine(context: Context) {
         fun onLocalIceCandidate(candidate: IceCandidate)
         fun onIceConnectionStateChanged(state: PeerConnection.IceConnectionState)
         fun onEngineError(message: String)
+        fun onCameraUnavailable(message: String) {}
+        fun onRenegotiationRequired(mediaTypes: List<String>) {}
     }
 
     private val appContext: Context = context.applicationContext
@@ -153,6 +156,7 @@ class WebRtcCallEngine(context: Context) {
                 .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
                     override fun onWebRtcAudioRecordInitError(errorMessage: String) {
                         Log.w(TAG, "AudioRecord init error: $errorMessage")
+                        callbacks?.onEngineError("Mikrofon gagal diinisialisasi")
                     }
 
                     override fun onWebRtcAudioRecordStartError(
@@ -160,15 +164,18 @@ class WebRtcCallEngine(context: Context) {
                         errorMessage: String
                     ) {
                         Log.w(TAG, "AudioRecord start error ($errorCode): $errorMessage")
+                        callbacks?.onEngineError("Mikrofon gagal diaktifkan")
                     }
 
                     override fun onWebRtcAudioRecordError(errorMessage: String) {
                         Log.w(TAG, "AudioRecord error: $errorMessage")
+                        callbacks?.onEngineError("Gangguan input mikrofon")
                     }
                 })
                 .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
                     override fun onWebRtcAudioTrackInitError(errorMessage: String) {
                         Log.w(TAG, "AudioTrack init error: $errorMessage")
+                        callbacks?.onEngineError("Speaker gagal diinisialisasi")
                     }
 
                     override fun onWebRtcAudioTrackStartError(
@@ -176,10 +183,12 @@ class WebRtcCallEngine(context: Context) {
                         errorMessage: String
                     ) {
                         Log.w(TAG, "AudioTrack start error ($errorCode): $errorMessage")
+                        callbacks?.onEngineError("Output suara gagal diaktifkan")
                     }
 
                     override fun onWebRtcAudioTrackError(errorMessage: String) {
                         Log.w(TAG, "AudioTrack error: $errorMessage")
+                        callbacks?.onEngineError("Gangguan output suara")
                     }
                 })
                 .createAudioDeviceModule()
@@ -276,8 +285,8 @@ class WebRtcCallEngine(context: Context) {
         }
     }
 
-    private fun setupLocalAudioInternal(pcf: PeerConnectionFactory, pc: PeerConnection) {
-        if (localAudioTrack != null) return
+    private fun setupLocalAudioInternal(pcf: PeerConnectionFactory, pc: PeerConnection): Boolean {
+        if (localAudioTrack != null) return false
         val hasMic = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.RECORD_AUDIO
@@ -293,7 +302,7 @@ class WebRtcCallEngine(context: Context) {
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
                 )
             }
-            return
+            return false
         }
 
         val constraints = MediaConstraints().apply {
@@ -318,7 +327,10 @@ class WebRtcCallEngine(context: Context) {
 
         audioSender = if (existingAudioSender != null && existingAudioSender.track() == null) {
             runCatching {
-                if (audioTransceiver != null && audioTransceiver.direction == RtpTransceiver.RtpTransceiverDirection.RECV_ONLY) {
+                if (audioTransceiver != null &&
+                    audioTransceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV &&
+                    audioTransceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                ) {
                     audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
                 }
             }
@@ -327,10 +339,11 @@ class WebRtcCallEngine(context: Context) {
         } else {
             pc.addTrack(aTrack, listOf(STREAM_ID))
         }
+        return true
     }
 
-    private fun setupLocalVideoInternal(pcf: PeerConnectionFactory, pc: PeerConnection) {
-        if (localVideoTrackObj != null) return
+    private fun setupLocalVideoInternal(pcf: PeerConnectionFactory, pc: PeerConnection): Boolean {
+        if (localVideoTrackObj != null) return false
         val hasCam = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.CAMERA
@@ -347,51 +360,88 @@ class WebRtcCallEngine(context: Context) {
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
                 )
             }
-            return
+            return false
         }
 
         val capturer = createCameraCapturer(isFrontCameraDesired)
         if (capturer == null) {
             Log.w(TAG, "No camera device found on device")
-            callbacks?.onEngineError("Kamera perangkat tidak tersedia")
-            return
+            callbacks?.onCameraUnavailable("Kamera perangkat tidak tersedia (mode audio)")
+            return false
         }
 
-        val texHelper = SurfaceTextureHelper.create("InChatCaptureThread", eglBase.eglBaseContext)
-        val vSource = pcf.createVideoSource(capturer.isScreencast)
-        capturer.initialize(texHelper, appContext, vSource.capturerObserver)
+        var createdTexHelper: SurfaceTextureHelper? = null
+        var createdVideoSource: VideoSource? = null
+        var createdVideoTrack: VideoTrack? = null
+        try {
+            val texHelper = SurfaceTextureHelper.create("InChatCaptureThread", eglBase.eglBaseContext)
+                ?: throw IllegalStateException("Gagal membuat SurfaceTextureHelper")
+            createdTexHelper = texHelper
+            val vSource = pcf.createVideoSource(capturer.isScreencast)
+            createdVideoSource = vSource
+            capturer.initialize(texHelper, appContext, vSource.capturerObserver)
 
-        val vTrack = pcf.createVideoTrack(VIDEO_TRACK_ID, vSource).apply {
-            setEnabled(isVideoDesired)
-        }
+            val vTrack = pcf.createVideoTrack(VIDEO_TRACK_ID, vSource).apply {
+                setEnabled(isVideoDesired)
+            }
+            createdVideoTrack = vTrack
 
-        surfaceTextureHelper = texHelper
-        videoSource = vSource
-        videoCapturer = capturer
-        localVideoTrackObj = vTrack
-        _localVideoTrack.value = vTrack
+            surfaceTextureHelper = texHelper
+            videoSource = vSource
+            videoCapturer = capturer
+            localVideoTrackObj = vTrack
+            _localVideoTrack.value = vTrack
 
-        if (isVideoDesired) {
-            startCapturerSafe(capturer)
-        }
+            if (isVideoDesired) {
+                startCapturerSafe(capturer)
+            }
 
-        val videoTransceiver = pc.transceivers.firstOrNull {
-            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
-        }
-        val existingVideoSender = pc.senders.firstOrNull {
-            it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND
-        } ?: videoTransceiver?.sender
+            val videoTransceiver = pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+            }
+            val existingVideoSender = pc.senders.firstOrNull {
+                it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND
+            } ?: videoTransceiver?.sender
 
-        videoSender = if (existingVideoSender != null && existingVideoSender.track() == null) {
-            runCatching {
-                if (videoTransceiver != null && videoTransceiver.direction == RtpTransceiver.RtpTransceiverDirection.RECV_ONLY) {
-                    videoTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+            videoSender = if (existingVideoSender != null && existingVideoSender.track() == null) {
+                runCatching {
+                    if (videoTransceiver != null &&
+                        videoTransceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV &&
+                        videoTransceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                    ) {
+                        videoTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                    }
+                }
+                existingVideoSender.setTrack(vTrack, false)
+                existingVideoSender
+            } else {
+                pc.addTrack(vTrack, listOf(STREAM_ID))
+            }
+            return true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Camera initialization failed, continuing audio-only: ${t.message}", t)
+            runCatching { capturer.dispose() }
+            runCatching { createdVideoTrack?.dispose() }
+            runCatching { createdVideoSource?.dispose() }
+            runCatching { createdTexHelper?.dispose() }
+            videoCapturer = null
+            localVideoTrackObj = null
+            videoSource = null
+            surfaceTextureHelper = null
+            _localVideoTrack.value = null
+            val existingVideoTransceiver = pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+            }
+            if (existingVideoTransceiver == null) {
+                runCatching {
+                    pc.addTransceiver(
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                        RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+                    )
                 }
             }
-            existingVideoSender.setTrack(vTrack, false)
-            existingVideoSender
-        } else {
-            pc.addTrack(vTrack, listOf(STREAM_ID))
+            callbacks?.onCameraUnavailable("Kamera gagal dibuka (mode audio)")
+            return false
         }
     }
 
@@ -441,9 +491,15 @@ class WebRtcCallEngine(context: Context) {
             if (activeCallId != callId) return@launch
             val pcf = factory ?: return@launch
             val pc = peerConnection ?: return@launch
-            setupLocalAudioInternal(pcf, pc)
-            if (isVideoSession) {
-                setupLocalVideoInternal(pcf, pc)
+            val addedTypes = mutableListOf<String>()
+            if (setupLocalAudioInternal(pcf, pc)) {
+                addedTypes.add("audio")
+            }
+            if (isVideoSession && setupLocalVideoInternal(pcf, pc)) {
+                addedTypes.add("video")
+            }
+            if (addedTypes.isNotEmpty() && pc.localDescription != null) {
+                callbacks?.onRenegotiationRequired(addedTypes)
             }
         }
     }
@@ -462,6 +518,7 @@ class WebRtcCallEngine(context: Context) {
                         )
                     )
                 }
+                ensureDesiredTransceiverDirections(pc)
                 val offer = awaitCreateSdp { observer -> pc.createOffer(observer, constraints) }
                 awaitSetSdp { observer -> pc.setLocalDescription(observer, offer) }
                 offer
@@ -480,6 +537,7 @@ class WebRtcCallEngine(context: Context) {
             remoteDescriptionApplied = true
             flushPendingRemoteCandidates(pc)
 
+            ensureDesiredTransceiverDirections(pc)
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
                 mandatory.add(
@@ -492,6 +550,33 @@ class WebRtcCallEngine(context: Context) {
             val answer = awaitCreateSdp { observer -> pc.createAnswer(observer, constraints) }
             awaitSetSdp { observer -> pc.setLocalDescription(observer, answer) }
             answer
+        }
+    }
+
+    private fun ensureDesiredTransceiverDirections(pc: PeerConnection) {
+        pc.transceivers.forEach { transceiver ->
+            when (transceiver.mediaType) {
+                MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO -> {
+                    if (transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV &&
+                        transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                    ) {
+                        runCatching {
+                            transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                        }
+                    }
+                }
+                MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO -> {
+                    if (isVideoSession && localVideoTrackObj != null &&
+                        transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV &&
+                        transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                    ) {
+                        runCatching {
+                            transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                        }
+                    }
+                }
+                else -> {}
+            }
         }
     }
 
@@ -587,12 +672,26 @@ class WebRtcCallEngine(context: Context) {
             if (callId != null && activeCallId != null && activeCallId != callId) {
                 return@launch
             }
+            val hadVideoTracks = _localVideoTrack.value != null || _remoteVideoTrack.value != null
+            stopCapturerSafe(videoCapturer)
+            _localVideoTrack.value = null
+            _remoteVideoTrack.value = null
+            if (hadVideoTracks) {
+                // Allow Compose SurfaceViewRenderer DisposableEffect to removeSink before track.dispose()
+                delay(120L)
+            }
+            if (callId != null && activeCallId != null && activeCallId != callId) {
+                return@launch
+            }
             disposeSessionInternal()
         }
     }
 
     fun release() {
         engineScope.launch {
+            _localVideoTrack.value = null
+            _remoteVideoTrack.value = null
+            stopCapturerSafe(videoCapturer)
             disposeSessionInternal()
             synchronized(eglBaseLock) {
                 try {
@@ -614,17 +713,32 @@ class WebRtcCallEngine(context: Context) {
         _remoteVideoTrack.value = null
 
         stopCapturerSafe(videoCapturer)
+
+        // Detach tracks from senders and dispose PeerConnection BEFORE disposing tracks/sources
+        // to avoid libwebrtc native use-after-free crashes.
+        try {
+            audioSender?.setTrack(null, false)
+        } catch (_: Exception) {
+        }
+        try {
+            videoSender?.setTrack(null, false)
+        } catch (_: Exception) {
+        }
+        audioSender = null
+        videoSender = null
+
+        try {
+            peerConnection?.close()
+            peerConnection?.dispose()
+        } catch (_: Exception) {
+        }
+        peerConnection = null
+
         try {
             videoCapturer?.dispose()
         } catch (_: Exception) {
         }
         videoCapturer = null
-
-        try {
-            surfaceTextureHelper?.dispose()
-        } catch (_: Exception) {
-        }
-        surfaceTextureHelper = null
 
         try {
             localVideoTrackObj?.dispose()
@@ -637,7 +751,12 @@ class WebRtcCallEngine(context: Context) {
         } catch (_: Exception) {
         }
         videoSource = null
-        videoSender = null
+
+        try {
+            surfaceTextureHelper?.dispose()
+        } catch (_: Exception) {
+        }
+        surfaceTextureHelper = null
 
         try {
             localAudioTrack?.dispose()
@@ -650,14 +769,6 @@ class WebRtcCallEngine(context: Context) {
         } catch (_: Exception) {
         }
         audioSource = null
-        audioSender = null
-
-        try {
-            peerConnection?.close()
-            peerConnection?.dispose()
-        } catch (_: Exception) {
-        }
-        peerConnection = null
 
         try {
             factory?.dispose()

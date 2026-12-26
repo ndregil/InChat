@@ -33,7 +33,8 @@ object Xep0402BookmarksManager {
 
     const val NS_BOOKMARKS_1 = "urn:xmpp:bookmarks:1"
     const val FEATURE_BOOKMARKS_NOTIFY = "urn:xmpp:bookmarks:1+notify"
-    const val FEATURE_BOOKMARKS_COMPAT = "urn:xmpp:bookmarks:compat"
+    const val FEATURE_BOOKMARKS_COMPAT = "urn:xmpp:bookmarks:1#compat"
+    const val FEATURE_BOOKMARKS_COMPAT_LEGACY = "urn:xmpp:bookmarks:compat"
     const val FEATURE_BOOKMARKS_COMPAT_PEP = "urn:xmpp:bookmarks:1#compat-pep"
 
     data class SupportStatus(
@@ -83,7 +84,8 @@ object Xep0402BookmarksManager {
             val sdm = ServiceDiscoveryManager.getInstanceFor(conn)
             val info = sdm.discoverInfo(bareJid)
             val hasCompat = info.containsFeature(FEATURE_BOOKMARKS_COMPAT) ||
-                info.containsFeature(FEATURE_BOOKMARKS_COMPAT_PEP)
+                info.containsFeature(FEATURE_BOOKMARKS_COMPAT_PEP) ||
+                info.containsFeature(FEATURE_BOOKMARKS_COMPAT_LEGACY)
             val explicitNative = info.containsFeature(NS_BOOKMARKS_1) ||
                 info.containsFeature(FEATURE_BOOKMARKS_NOTIFY) ||
                 hasCompat
@@ -122,7 +124,7 @@ object Xep0402BookmarksManager {
         password: String?
     ): BookmarkedConference = object : BookmarkedConference(name, jid, autoJoin, nick, password) {}
 
-    private fun buildConferenceXml(
+    fun buildConferenceXml(
         name: String,
         autoJoin: Boolean,
         nick: Resourcepart?,
@@ -159,15 +161,15 @@ object Xep0402BookmarksManager {
         } catch (_: Throwable) {
             return null
         }
-        val confTagMatch = Regex("""<conference\b([^>]*)>""", RegexOption.IGNORE_CASE).find(rawXml)
+        val confTagMatch = Regex("""<(?:[a-zA-Z0-9_]+:)?conference\b([^>]*)>""", RegexOption.IGNORE_CASE).find(rawXml)
         val attrs = confTagMatch?.groupValues?.getOrNull(1).orEmpty()
-        val rawName = Regex("""\bname=['"]([^'"]*)['"]""", RegexOption.IGNORE_CASE)
+        val rawName = Regex("""\bname\s*=\s*['"]([^'"]*)['"]""", RegexOption.IGNORE_CASE)
             .find(attrs)?.groupValues?.getOrNull(1)
             ?.let { unescapeXml(it).trim() }
             ?.takeIf { it.isNotBlank() }
             ?: bareJid.localpartOrNull?.toString()
             ?: cleanId.substringBefore("@")
-        val autoJoinAttr = Regex("""\bautojoin=['"]([^'"]*)['"]""", RegexOption.IGNORE_CASE)
+        val autoJoinAttr = Regex("""\bautojoin\s*=\s*['"]([^'"]*)['"]""", RegexOption.IGNORE_CASE)
             .find(attrs)?.groupValues?.getOrNull(1)?.trim()?.lowercase()
         val autoJoin = autoJoinAttr == "true" || autoJoinAttr == "1"
         val nick = Regex("""<nick[^>]*>([^<]*)</nick>""", RegexOption.IGNORE_CASE)
@@ -268,9 +270,12 @@ object Xep0402BookmarksManager {
                 // Fall back to configured LeafNode publish when server rejects publish-options
                 if (isPreconditionNotMet ||
                     cond == StanzaError.Condition.conflict ||
+                    cond == StanzaError.Condition.not_acceptable ||
+                    cond == StanzaError.Condition.item_not_found ||
                     cond == StanzaError.Condition.feature_not_implemented ||
                     cond == StanzaError.Condition.bad_request
                 ) {
+                    Log.d(TAG, "XEP-0402 publish-options rejected for $roomJid (cond=$cond, precondition=$isPreconditionNotMet); falling back to LeafNode publish.")
                     val pubSubManager = PubSubManager.getInstanceFor(conn, bareJid)
                     val node = try {
                         pubSubManager.getLeafNode(NS_BOOKMARKS_1)
@@ -281,6 +286,8 @@ object Xep0402BookmarksManager {
                                 val form = created.nodeConfiguration.fillableForm
                                 form.accessModel = AccessModel.whitelist
                                 form.setPersistentItems(true)
+                                runCatching { form.setAnswer("pubsub#max_items", "max") }
+                                runCatching { form.setAnswer("pubsub#send_last_published_item", "never") }
                                 created.sendConfigurationForm(form)
                             } catch (cfgEx: Exception) {
                                 Log.d(TAG, "Optional XEP-0402 node config skipped: ${cfgEx.message}")

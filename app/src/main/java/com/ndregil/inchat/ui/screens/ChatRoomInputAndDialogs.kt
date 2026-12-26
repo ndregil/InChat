@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
@@ -661,7 +662,10 @@ fun ChatInputBar(
     onToggleOmemo: (() -> Unit)? = null,
     onOpenOmemoDetails: (() -> Unit)? = null,
     pendingInputCursor: Pair<Long, Int>? = null,
-    onSelectionChange: ((Int, Int) -> Unit)? = null
+    onSelectionChange: ((Int, Int) -> Unit)? = null,
+    editingMessage: XmppMessage? = null,
+    onCancelEdit: () -> Unit = {},
+    typingUsers: List<String> = emptyList()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var showEmojiKeyboard by remember { mutableStateOf(false) }
@@ -968,6 +972,87 @@ fun ChatInputBar(
                         .height(3.dp)
                         .testTag("file_upload_progress")
                 )
+            }
+            // XEP-0085 Typing Indicator Bar
+            AnimatedVisibility(visible = typingUsers.isNotEmpty()) {
+                val typingText = when (typingUsers.size) {
+                    1 -> String.format(strings.typingSingleFormat, typingUsers[0])
+                    2 -> String.format(strings.typingTwoFormat, typingUsers[0], typingUsers[1])
+                    else -> String.format(strings.typingMultipleFormat, typingUsers.size)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 3.dp)
+                        .testTag("typing_indicator_bar"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = typingText,
+                        fontSize = 11.sp,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            // XEP-0308 Editing Preview Header
+            if (editingMessage != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("editing_message_banner"),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = strings.editingMessageLabel,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = strings.editingMessageLabel,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                Text(
+                                    text = editingMessage.body,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onCancelEdit,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("btn_cancel_edit_msg")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = strings.cancelEditDesc,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
             // Reply Preview Header
             if (replyingToMessage != null) {

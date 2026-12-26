@@ -61,6 +61,7 @@ class JingleCallManager(
     var isBlockedChecker: ((String) -> Boolean)? = null
     var canAcceptIncomingCallChecker: ((String) -> Boolean)? = null
     var onBeforeStartNewCall: (() -> Unit)? = null
+    var onNonCallJingleIq: ((iq: IQ, action: String, sid: String, rawXml: String) -> IQ?)? = null
 
     companion object {
         private const val TAG = "JingleCallManager"
@@ -70,9 +71,11 @@ class JingleCallManager(
         private const val NS_JINGLE_RTP = "urn:xmpp:jingle:apps:rtp:1"
         private const val NS_JINGLE_RTP_INFO = "urn:xmpp:jingle:apps:rtp:info:1"
         private const val NS_JINGLE_MESSAGE = "urn:xmpp:jingle-message:0"
+        private const val NS_HINTS = "urn:xmpp:hints"
         private const val RING_TIMEOUT_MS = 45_000L
         private const val CONNECTING_TIMEOUT_MS = 25_000L
         private const val PROPOSE_DIRECT_FALLBACK_DELAY_MS = 2_000L
+        private const val PROPOSE_DIRECT_FALLBACK_WHEN_CAPABLE_MS = 4_000L
 
         private val ATTR_ACTION_REGEX = Regex("action=['\"]([^'\"]+)['\"]")
         private val ATTR_SID_REGEX = Regex("sid=['\"]([^'\"]+)['\"]")
@@ -86,6 +89,63 @@ class JingleCallManager(
                 .replace(">", "&gt;")
                 .replace("'", "&apos;")
                 .replace("\"", "&quot;")
+        }
+
+        private val RECOVERABLE_PROPOSE_FALLBACK_CONDITIONS = setOf(
+            "feature-not-implemented",
+            "service-unavailable",
+            "item-not-found",
+            "recipient-unavailable"
+        )
+
+        fun shouldKeepRingingOnFallbackError(
+            hasSentPropose: Boolean,
+            proceedReceived: Boolean,
+            condition: String?
+        ): Boolean {
+            if (!hasSentPropose || proceedReceived) return false
+            val normalized = condition?.trim()?.lowercase() ?: return false
+            return normalized in RECOVERABLE_PROPOSE_FALLBACK_CONDITIONS
+        }
+
+        fun formatJingleErrorMessage(
+            condition: String?,
+            conditionText: String? = null
+        ): String {
+            val cond = condition?.trim()?.lowercase().orEmpty()
+            val text = conditionText?.trim().orEmpty()
+            return when (cond) {
+                "recipient-unavailable" -> "Lawan sedang offline / tidak terjangkau (recipient-unavailable)"
+                "feature-not-implemented", "service-unavailable" -> "Lawan belum mendukung panggilan ($cond)"
+                "item-not-found" -> "Tujuan panggilan tidak ditemukan (item-not-found)"
+                "forbidden", "not-allowed" -> "Panggilan diblokir/ditolak server ($cond)"
+                "decline" -> "Panggilan ditolak"
+                "busy" -> "Lawan sedang sibuk"
+                "not-acceptable", "bad-request" -> "Format panggilan ditolak lawan ($cond)"
+                "" -> if (text.isNotBlank()) {
+                    "Lawan tidak mendukung/menolak panggilan ($text)"
+                } else {
+                    "Lawan tidak mendukung/menolak panggilan"
+                }
+                else -> "Lawan tidak mendukung/menolak panggilan ($cond)"
+            }
+        }
+
+        fun buildProposeMessage(bareJid: BareJid, callId: String, mediaTag: String): Message {
+            val desc = StandardExtensionElement.builder("description", NS_JINGLE_RTP)
+                .addAttribute("media", mediaTag)
+                .build()
+            val propose = StandardExtensionElement.builder("propose", NS_JINGLE_MESSAGE)
+                .addAttribute("id", callId)
+                .addElement(desc)
+                .build()
+            val storeHint = StandardExtensionElement.builder("store", NS_HINTS).build()
+            return MessageBuilder.buildMessage()
+                .ofType(Message.Type.chat)
+                .to(bareJid)
+                .addExtension(propose)
+                .addExtension(storeHint)
+                .build()
         }
     }
 
@@ -197,6 +257,10 @@ class JingleCallManager(
     @Volatile
     private var acceptedByUser: Boolean = false
     @Volatile
+    private var hasSentPropose: Boolean = false
+    @Volatile
+    private var proceedReceived: Boolean = false
+    @Volatile
     private var pendingRemoteOfferXml: String? = null
     @Volatile
     private var pendingOutgoingOfferSdp: String? = null
@@ -208,7 +272,10 @@ class JingleCallManager(
     private var webrtcReadyDeferred: CompletableDeferred<Boolean>? = null
 
     private val pendingLocalCandidates = CopyOnWriteArrayList<IceCandidate>()
+    private val gatheredLocalCandidates = CopyOnWriteArrayList<IceCandidate>()
     private val pendingRemoteCandidates = CopyOnWriteArrayList<ParsedJingleCandidate>()
+    private val candidatePeerResources = CopyOnWriteArrayList<Jid>()
+    private val attemptedDirectJids: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     init {
         registerProviderOnce()
@@ -248,11 +315,15 @@ class JingleCallManager(
         }
     }
 
+    fun attachToConnection(connection: XMPPTCPConnection? = null) {
+        setupListeners(connection)
+    }
+
     @Synchronized
-    private fun setupListeners() {
+    private fun setupListeners(explicitConnection: XMPPTCPConnection? = null) {
         registerProviderOnce()
 
-        val connection = connectionManager.getRawConnection() ?: return
+        val connection = explicitConnection ?: connectionManager.getRawConnection() ?: return
         if (registeredConnection === connection && jingleIqHandler != null && jingleMessageListener != null) {
             return
         }
@@ -269,6 +340,15 @@ class JingleCallManager(
             IQRequestHandler.Mode.async
         ) {
             override fun handleIQRequest(iqRequest: IQ): IQ {
+                val jingleXml = extractJingleXml(iqRequest)
+                val action = (iqRequest as? RawJingleIQ)?.action?.takeIf { it.isNotBlank() }
+                    ?: ATTR_ACTION_REGEX.find(jingleXml)?.groupValues?.get(1).orEmpty()
+                val sid = (iqRequest as? RawJingleIQ)?.sid?.takeIf { it.isNotBlank() }
+                    ?: ATTR_SID_REGEX.find(jingleXml)?.groupValues?.get(1).orEmpty()
+                val nonCallResult = onNonCallJingleIq?.invoke(iqRequest, action, sid, jingleXml)
+                if (nonCallResult != null) {
+                    return nonCallResult
+                }
                 handleJingleStanza(iqRequest)
                 return IQ.createResultIQ(iqRequest)
             }
@@ -316,12 +396,18 @@ class JingleCallManager(
                 val connection = connectionManager.getRawConnection()
                 val myBare = connection?.user?.asBareJid()
                 if (myBare != null && fromBare == myBare) {
+                    Log.d(TAG, "[$accountJid] Ignoring own-JID XEP-0353 propose echo (sid=$sid)")
                     return
                 }
                 if (_currentCall.value?.state == CallState.ENDED) {
                     clearEndedCallImmediately()
                 }
-                if (_currentCall.value != null || canAcceptIncomingCallChecker?.invoke(sid) == false) {
+                val otherCallBusy = canAcceptIncomingCallChecker?.invoke(sid) == false
+                if (_currentCall.value != null || otherCallBusy) {
+                    Log.w(
+                        TAG,
+                        "[$accountJid] Rejecting incoming XEP-0353 propose (sid=$sid, from=$fromBare): localCall=${_currentCall.value?.callId}, otherSessionBusy=$otherCallBusy"
+                    )
                     sendJingleMessageAction(fromBare, "reject", sid)
                     return
                 }
@@ -346,9 +432,16 @@ class JingleCallManager(
                 )
                 _currentCall.value = incomingCall
                 startRingTimeout(sid)
-                if (!FcmPushManager.isAppInForeground) {
+                val inFg = FcmPushManager.isAppInForeground
+                val notified = if (!inFg) {
                     FcmPushManager.showIncomingCallNotification(appContext, incomingCall)
+                } else {
+                    false
                 }
+                Log.i(
+                    TAG,
+                    "[$accountJid] Incoming XEP-0353 propose (sid=$sid, from=$fromBare, type=$callType, inForeground=$inFg, notified=$notified)"
+                )
             }
             "proceed" -> {
                 val call = _currentCall.value
@@ -356,6 +449,7 @@ class JingleCallManager(
                     (call.state == CallState.OUTGOING_RINGING || call.state == CallState.CONNECTING)
                 ) {
                     val previousFullPeer = activeFullPeerJid
+                    proceedReceived = true
                     activeFullPeerJid = fromJid
                     ringTimeoutJob?.cancel()
                     directInitiateFallbackJob?.cancel()
@@ -388,7 +482,8 @@ class JingleCallManager(
                                     sendOutgoingOfferInitiate(
                                         connection = connection,
                                         targetFullJid = fromJid,
-                                        callId = sid
+                                        callId = sid,
+                                        replayGatheredCandidates = needsSwitchToAnsweringDevice || gatheredLocalCandidates.isNotEmpty()
                                     )
                                 }
                             }
@@ -412,20 +507,22 @@ class JingleCallManager(
         }
     }
 
-    private fun handleJingleStanza(iq: IQ) {
-        val jingleXml = when (iq) {
-            is RawJingleIQ -> iq.rawXml
-            else -> try {
-                val childXml = iq.childElementXML?.toString()
-                if (!childXml.isNullOrBlank()) childXml else iq.toXML(XmlEnvironment.EMPTY).toString()
+    private fun extractJingleXml(iq: IQ): String = when (iq) {
+        is RawJingleIQ -> iq.rawXml
+        else -> try {
+            val childXml = iq.childElementXML?.toString()
+            if (!childXml.isNullOrBlank()) childXml else iq.toXML(XmlEnvironment.EMPTY).toString()
+        } catch (_: Throwable) {
+            try {
+                iq.toXML(XmlEnvironment.EMPTY).toString()
             } catch (_: Throwable) {
-                try {
-                    iq.toXML(XmlEnvironment.EMPTY).toString()
-                } catch (_: Throwable) {
-                    ""
-                }
+                ""
             }
         }
+    }
+
+    private fun handleJingleStanza(iq: IQ) {
+        val jingleXml = extractJingleXml(iq)
         if (jingleXml.isBlank()) return
 
         val action = (iq as? RawJingleIQ)?.action?.takeIf { it.isNotBlank() }
@@ -453,9 +550,12 @@ class JingleCallManager(
                     clearEndedCallImmediately()
                 }
                 val existing = _currentCall.value
-                if ((existing != null && existing.callId != sid) ||
-                    (existing == null && canAcceptIncomingCallChecker?.invoke(sid) == false)
-                ) {
+                val otherBusy = existing == null && canAcceptIncomingCallChecker?.invoke(sid) == false
+                if ((existing != null && existing.callId != sid) || otherBusy) {
+                    Log.w(
+                        TAG,
+                        "[$accountJid] Terminating incoming Jingle session-initiate (sid=$sid, from=$fromJid) as busy: existing=${existing?.callId}, otherSessionBusy=$otherBusy"
+                    )
                     sendTerminateToJid(fromJid, sid, "busy")
                     return
                 }
@@ -516,9 +616,16 @@ class JingleCallManager(
                 )
                 _currentCall.value = incomingCall
                 startRingTimeout(sid)
-                if (!FcmPushManager.isAppInForeground) {
+                val inFg = FcmPushManager.isAppInForeground
+                val notified = if (!inFg) {
                     FcmPushManager.showIncomingCallNotification(appContext, incomingCall)
+                } else {
+                    false
                 }
+                Log.i(
+                    TAG,
+                    "[$accountJid] Incoming direct Jingle session-initiate (sid=$sid, from=$fromJid, type=$callType, inForeground=$inFg, notified=$notified)"
+                )
             }
             "session-accept" -> {
                 val call = _currentCall.value
@@ -561,11 +668,8 @@ class JingleCallManager(
                                 }
                         } else {
                             Log.w(TAG, "Peer session-accept lacked WebRTC ICE/DTLS transport")
-                            _currentCall.update { current ->
-                                current?.takeIf { it.callId == sid }?.copy(
-                                    statusDetail = "Lawan tidak mengirim transport WebRTC"
-                                )
-                            }
+                            sendTerminateToJid(fromJid, sid, "unsupported-transports")
+                            finishCallWithStatus(sid, "Lawan tidak mengirim transport WebRTC")
                         }
                     }
                 }
@@ -628,7 +732,8 @@ class JingleCallManager(
     private data class TargetRouting(
         val fullJid: Jid?,
         val supportsJingleMessage: Boolean,
-        val supportsJingleDirect: Boolean
+        val supportsJingleDirect: Boolean,
+        val candidateFullJids: List<Jid> = emptyList()
     )
 
     fun initiateCall(remoteJid: String, remoteNickname: String, callType: String): Result<Unit> {
@@ -659,16 +764,10 @@ class JingleCallManager(
         val mediaTag = if (isVideo) "video" else "audio"
 
         val hasExplicitResource = parsedJid.hasResource()
-        val routing = if (hasExplicitResource) {
-            TargetRouting(fullJid = parsedJid, supportsJingleMessage = false, supportsJingleDirect = true)
-        } else {
-            resolveTargetRouting(connection, bareJid)
-        }
-
         val callId = UUID.randomUUID().toString()
         resetSessionStateForNewCall()
         activeBarePeerJid = bareJid
-        activeFullPeerJid = routing.fullJid
+        activeFullPeerJid = if (hasExplicitResource) parsedJid else null
         val readySignal = CompletableDeferred<Boolean>()
         webrtcReadyDeferred = readySignal
 
@@ -684,7 +783,7 @@ class JingleCallManager(
             state = CallState.OUTGOING_RINGING,
             isVideoEnabled = isVideo,
             isSpeakerOn = isVideo,
-            statusDetail = if (routing.fullJid != null) "Menyiapkan media & menghubungi..." else "Memanggil perangkat kontak...",
+            statusDetail = if (hasExplicitResource) "Menyiapkan media & menghubungi..." else "Memanggil perangkat kontak...",
             accountJid = accountJid
         )
 
@@ -692,12 +791,44 @@ class JingleCallManager(
 
         // 1. Send XEP-0353 <propose/> to bareJid for 1-on-1 calls so all online devices ring
         if (!hasExplicitResource) {
+            hasSentPropose = true
             sendJingleMessagePropose(bareJid, callId, mediaTag)
         }
 
-        // 2. Discover XEP-0215 ICE servers & initialize WebRTC
+        // 2. Resolve target routing (with disco#info fallback), discover XEP-0215 ICE servers & initialize WebRTC
         sessionJob = scope.launch(Dispatchers.IO) {
             try {
+                val routing = if (hasExplicitResource) {
+                    TargetRouting(
+                        fullJid = parsedJid,
+                        supportsJingleMessage = false,
+                        supportsJingleDirect = true,
+                        candidateFullJids = listOf(parsedJid)
+                    )
+                } else {
+                    resolveTargetRouting(connection, bareJid)
+                }
+                if (_currentCall.value?.callId != callId) {
+                    readySignal.complete(false)
+                    return@launch
+                }
+                candidatePeerResources.clear()
+                candidatePeerResources.addAll(routing.candidateFullJids)
+                if (!proceedReceived && activeFullPeerJid == null) {
+                    if (routing.fullJid != null) {
+                        activeFullPeerJid = routing.fullJid
+                        _currentCall.update { current ->
+                            current?.takeIf { it.callId == callId && it.state == CallState.OUTGOING_RINGING }
+                                ?.copy(statusDetail = "Menyiapkan media & menghubungi...")
+                        }
+                    } else {
+                        _currentCall.update { current ->
+                            current?.takeIf { it.callId == callId && it.state == CallState.OUTGOING_RINGING }
+                                ?.copy(statusDetail = "Kontak tidak terlihat online, memanggil...")
+                        }
+                    }
+                }
+
                 val iceServers = xep0215Manager.discoverIceServers(connection)
                 if (_currentCall.value?.callId != callId) {
                     readySignal.complete(false)
@@ -727,20 +858,31 @@ class JingleCallManager(
 
                 if (canDirectInitiateNow && target != null && !jingleSessionInitiated) {
                     sendOutgoingOfferInitiate(connection, target, callId)
-                } else if (target != null && target.hasResource() && !routing.supportsJingleMessage && !jingleSessionInitiated) {
-                    // Caps unknown: wait briefly for XEP-0353 <proceed/> before falling back to direct Jingle
+                } else if (target != null && target.hasResource() && !proceedReceived && !jingleSessionInitiated) {
+                    val fallbackDelayMs = if (routing.supportsJingleMessage) {
+                        PROPOSE_DIRECT_FALLBACK_WHEN_CAPABLE_MS
+                    } else {
+                        PROPOSE_DIRECT_FALLBACK_DELAY_MS
+                    }
+                    // Wait for XEP-0353 <proceed/> before falling back to direct Jingle session-initiate
+                    // in case <propose/> was missed or dropped by a server/older client.
                     directInitiateFallbackJob?.cancel()
                     directInitiateFallbackJob = scope.launch(Dispatchers.IO) {
-                        delay(PROPOSE_DIRECT_FALLBACK_DELAY_MS)
+                        delay(fallbackDelayMs)
                         val latestCall = _currentCall.value
                         val currentTarget = activeFullPeerJid
                         if (latestCall != null &&
                             latestCall.callId == callId &&
                             latestCall.state == CallState.OUTGOING_RINGING &&
+                            !proceedReceived &&
                             !jingleSessionInitiated &&
                             currentTarget != null &&
                             currentTarget.hasResource()
                         ) {
+                            Log.i(
+                                TAG,
+                                "No XEP-0353 <proceed/> after ${fallbackDelayMs}ms; attempting direct session-initiate fallback to $currentTarget"
+                            )
                             sendOutgoingOfferInitiate(connection, currentTarget, callId)
                         }
                     }
@@ -760,7 +902,8 @@ class JingleCallManager(
     private suspend fun sendOutgoingOfferInitiate(
         connection: XMPPTCPConnection,
         targetFullJid: Jid,
-        callId: String
+        callId: String,
+        replayGatheredCandidates: Boolean = false
     ) {
         if (jingleSessionInitiated) return
         val offerSdp = pendingOutgoingOfferSdp ?: run {
@@ -786,14 +929,18 @@ class JingleCallManager(
         }
 
         jingleSessionInitiated = true
+        attemptedDirectJids.add(targetFullJid.toString())
         sendJingleIqOrdered(
             toJid = targetFullJid,
             action = "session-initiate",
             sid = callId,
             initiator = connection.user?.toString(),
             innerXml = contentsXml,
-            onError = { errMsg, isXmppProtocolError ->
-                Log.w(TAG, "Jingle IQ session-initiate error from $targetFullJid: $errMsg")
+            onError = { condition, conditionText, isXmppProtocolError ->
+                Log.w(
+                    TAG,
+                    "Jingle IQ session-initiate error from $targetFullJid: condition=$condition, text=$conditionText, isXmppProtocolError=$isXmppProtocolError, hasSentPropose=$hasSentPropose, proceedReceived=$proceedReceived"
+                )
                 if (isXmppProtocolError) {
                     val latest = _currentCall.value
                     if (latest != null &&
@@ -802,46 +949,115 @@ class JingleCallManager(
                         latest.state != CallState.CONNECTED &&
                         latest.state != CallState.ENDED
                     ) {
-                        finishCallWithStatus(callId, "Lawan tidak mendukung/menolak panggilan")
+                        if (shouldKeepRingingOnFallbackError(hasSentPropose, proceedReceived, condition)) {
+                            Log.i(
+                                TAG,
+                                "Ignoring fallback session-initiate error ($condition) from $targetFullJid while XEP-0353 <propose/> is still ringing"
+                            )
+                            jingleSessionInitiated = false
+                            if (activeFullPeerJid == targetFullJid) {
+                                activeFullPeerJid = null
+                            }
+                            val nextTarget = candidatePeerResources.firstOrNull {
+                                it.hasResource() && !attemptedDirectJids.contains(it.toString())
+                            }
+                            val activeConn = connectionManager.getRawConnection()
+                            if (nextTarget != null && activeConn != null && activeConn.isAuthenticated && !proceedReceived) {
+                                Log.i(TAG, "Retrying direct session-initiate fallback on next online resource: $nextTarget")
+                                activeFullPeerJid = nextTarget
+                                scope.launch(Dispatchers.IO) {
+                                    if (_currentCall.value?.callId == callId && !proceedReceived && !jingleSessionInitiated) {
+                                        sendOutgoingOfferInitiate(
+                                            connection = activeConn,
+                                            targetFullJid = nextTarget,
+                                            callId = callId,
+                                            replayGatheredCandidates = gatheredLocalCandidates.isNotEmpty()
+                                        )
+                                    }
+                                }
+                            } else {
+                                val condLabel = condition?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "error"
+                                _currentCall.update { current ->
+                                    current?.takeIf { it.callId == callId && it.state == CallState.OUTGOING_RINGING }
+                                        ?.copy(statusDetail = "Menunggu respons perangkat ($condLabel)...")
+                                }
+                            }
+                        } else {
+                            finishCallWithStatus(callId, formatJingleErrorMessage(condition, conditionText))
+                        }
                     }
                 }
             }
         )
-        flushPendingLocalCandidates(targetFullJid, callId)
+        if (replayGatheredCandidates && gatheredLocalCandidates.isNotEmpty()) {
+            gatheredLocalCandidates.toList().forEach { cand ->
+                sendLocalIceCandidateIq(targetFullJid, callId, cand)
+            }
+            pendingLocalCandidates.clear()
+        } else {
+            flushPendingLocalCandidates(targetFullJid, callId)
+        }
     }
 
     private fun resolveTargetRouting(connection: XMPPTCPConnection, bareJid: BareJid): TargetRouting {
         return try {
             val roster = Roster.getInstanceFor(connection)
-            val presences = roster.getPresences(bareJid).filter { it.isAvailable && it.from?.hasResource() == true }
+            val presences = roster.getPresences(bareJid)
+                .filter { it.isAvailable && it.from?.hasResource() == true }
+                .sortedByDescending { it.priority }
             if (presences.isEmpty()) {
                 return TargetRouting(fullJid = null, supportsJingleMessage = false, supportsJingleDirect = false)
             }
 
             var anyJingleMessage = false
-            var jingleDirectJid: Jid? = null
-            var jingleMessageJid: Jid? = null
+            val jingleMessageJids = mutableListOf<Jid>()
+            val jingleDirectJids = mutableListOf<Jid>()
+            val allOnlineJids = mutableListOf<Jid>()
 
-            presences.forEach { presence ->
-                val info = try {
-                    org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(presence.from)
+            presences.take(5).forEach { presence ->
+                val targetJid = presence.from ?: return@forEach
+                allOnlineJids.add(targetJid)
+                val cachedInfo = try {
+                    org.jivesoftware.smackx.caps.EntityCapsManager.getDiscoverInfoByUser(targetJid)
                 } catch (_: Exception) {
+                    null
+                }
+                val info = cachedInfo ?: try {
+                    val discoIq = org.jivesoftware.smackx.disco.packet.DiscoverInfo().apply {
+                        to = targetJid
+                        type = IQ.Type.get
+                    }
+                    connection.createStanzaCollectorAndSend(discoIq).use { collector ->
+                        collector.nextResultOrThrow<org.jivesoftware.smackx.disco.packet.DiscoverInfo>(1_500L)
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "disco#info lookup failed for $targetJid: ${e.message}")
                     null
                 }
                 if (info?.containsFeature(NS_JINGLE_MESSAGE) == true) {
                     anyJingleMessage = true
-                    if (jingleMessageJid == null) jingleMessageJid = presence.from
+                    jingleMessageJids.add(targetJid)
                 }
-                if (info?.containsFeature(NS_JINGLE) == true && jingleDirectJid == null) {
-                    jingleDirectJid = presence.from
+                if (info?.containsFeature(NS_JINGLE) == true) {
+                    jingleDirectJids.add(targetJid)
                 }
             }
 
-            val bestJid = jingleMessageJid ?: jingleDirectJid ?: presences.maxByOrNull { it.priority }?.from
+            val orderedCandidates = linkedSetOf<Jid>().apply {
+                addAll(jingleMessageJids)
+                addAll(jingleDirectJids)
+                addAll(allOnlineJids)
+            }.toList()
+            val bestJid = orderedCandidates.firstOrNull()
+            Log.d(
+                TAG,
+                "Resolved routing for $bareJid: bestJid=$bestJid, candidates=$orderedCandidates, supportsJingleMessage=$anyJingleMessage, supportsJingleDirect=${jingleDirectJids.isNotEmpty()}"
+            )
             TargetRouting(
                 fullJid = bestJid,
                 supportsJingleMessage = anyJingleMessage,
-                supportsJingleDirect = (jingleDirectJid != null)
+                supportsJingleDirect = jingleDirectJids.isNotEmpty(),
+                candidateFullJids = orderedCandidates
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed resolving routing for $bareJid: ${e.message}")
@@ -853,19 +1069,9 @@ class JingleCallManager(
         val connection = connectionManager.getRawConnection() ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                val desc = StandardExtensionElement.builder("description", NS_JINGLE_RTP)
-                    .addAttribute("media", mediaTag)
-                    .build()
-                val propose = StandardExtensionElement.builder("propose", NS_JINGLE_MESSAGE)
-                    .addAttribute("id", callId)
-                    .addElement(desc)
-                    .build()
-                val msg = MessageBuilder.buildMessage()
-                    .ofType(Message.Type.chat)
-                    .to(bareJid)
-                    .addExtension(propose)
-                    .build()
+                val msg = buildProposeMessage(bareJid, callId, mediaTag)
                 connection.sendStanza(msg)
+                Log.i(TAG, "Sent XEP-0353 <propose id='$callId' media='$mediaTag'> to $bareJid (with store hint)")
             } catch (e: Exception) {
                 Log.w(TAG, "Failed sending XEP-0353 propose: ${e.message}")
             }
@@ -972,11 +1178,8 @@ class JingleCallManager(
         val parsedOffer = JingleSdpMapper.jingleToSdpAndCandidates(offerXml, isRemoteOffer = true)
         if (!parsedOffer.hasWebRtcTransport || parsedOffer.sdp.isBlank()) {
             Log.w(TAG, "Incoming session-initiate lacked WebRTC ICE/DTLS transport")
-            _currentCall.update { current ->
-                current?.takeIf { it.callId == callId }?.copy(
-                    statusDetail = "Lawan tidak mendukung WebRTC"
-                )
-            }
+            sendTerminateToJid(targetFullJid, callId, "unsupported-transports")
+            finishCallWithStatus(callId, "Lawan tidak mendukung WebRTC")
             return
         }
 
@@ -1029,6 +1232,7 @@ class JingleCallManager(
         return object : WebRtcCallEngine.Callbacks {
             override fun onLocalIceCandidate(candidate: IceCandidate) {
                 if (_currentCall.value?.callId != callId) return
+                gatheredLocalCandidates.add(candidate)
                 val target = activeFullPeerJid
                 val canSendNow = target != null && target.hasResource() &&
                     (jingleSessionAccepted || (jingleSessionInitiated && !acceptedByUser && pendingRemoteOfferXml == null))
@@ -1081,6 +1285,40 @@ class JingleCallManager(
                         ?.copy(statusDetail = message)
                 }
             }
+
+            override fun onCameraUnavailable(message: String) {
+                if (_currentCall.value?.callId != callId) return
+                _currentCall.update { current ->
+                    current?.takeIf { it.callId == callId && it.state != CallState.ENDED }
+                        ?.copy(
+                            isVideoEnabled = false,
+                            statusDetail = message
+                        )
+                }
+            }
+
+            override fun onRenegotiationRequired(mediaTypes: List<String>) {
+                if (_currentCall.value?.callId != callId) return
+                val target = activeFullPeerJid ?: return
+                if (!target.hasResource() || (!jingleSessionInitiated && !jingleSessionAccepted)) return
+                val contentsXml = mediaTypes.joinToString("") { mediaType ->
+                    val contentName = mediaIndexMap.entries.firstOrNull { (k, idx) ->
+                        k.equals(mediaType, ignoreCase = true) ||
+                            k.contains(mediaType, ignoreCase = true) ||
+                            (mediaType == "audio" && idx == 0) ||
+                            (mediaType == "video" && idx == 1)
+                    }?.key ?: mediaType
+                    "<content creator='initiator' name='${escapeXml(contentName)}' senders='both'/>"
+                }
+                if (contentsXml.isNotBlank()) {
+                    sendJingleIqOrdered(
+                        toJid = target,
+                        action = "content-modify",
+                        sid = callId,
+                        innerXml = contentsXml
+                    )
+                }
+            }
         }
     }
 
@@ -1109,7 +1347,7 @@ class JingleCallManager(
             pwd = pwd
         ) ?: return
 
-        sendJingleIq(
+        sendJingleIqOrdered(
             toJid = targetJid,
             action = "transport-info",
             sid = callId,
@@ -1147,10 +1385,11 @@ class JingleCallManager(
         durationJob?.cancel()
         FcmPushManager.cancelIncomingCallNotification(appContext, call.callId)
         if (call.state == CallState.OUTGOING_RINGING || (call.state == CallState.CONNECTING && !jingleSessionAccepted)) {
+            val xmppAction = if (acceptedByUser) "reject" else "retract"
             activeBarePeerJid?.let { bare ->
-                sendJingleMessageAction(bare, "retract", call.callId)
+                sendJingleMessageAction(bare, xmppAction, call.callId)
             }
-            sendTerminate(call, "cancel")
+            sendTerminate(call, if (acceptedByUser) "decline" else "cancel")
         } else {
             sendTerminate(call, "success")
         }
@@ -1223,6 +1462,8 @@ class JingleCallManager(
         jingleSessionInitiated = false
         jingleSessionAccepted = false
         acceptedByUser = false
+        hasSentPropose = false
+        proceedReceived = false
         pendingRemoteOfferXml = null
         pendingOutgoingOfferSdp = null
         localIceCredentials = emptyMap()
@@ -1230,7 +1471,10 @@ class JingleCallManager(
         webrtcReadyDeferred?.let { if (!it.isCompleted) it.complete(false) }
         webrtcReadyDeferred = null
         pendingLocalCandidates.clear()
+        gatheredLocalCandidates.clear()
         pendingRemoteCandidates.clear()
+        candidatePeerResources.clear()
+        attemptedDirectJids.clear()
     }
 
     private fun startRingTimeout(callId: String) {
@@ -1259,7 +1503,8 @@ class JingleCallManager(
             delay(CONNECTING_TIMEOUT_MS)
             val call = _currentCall.value
             if (call != null && call.callId == callId && call.state == CallState.CONNECTING) {
-                activeBarePeerJid?.let { sendJingleMessageAction(it, "retract", callId) }
+                val xmppAction = if (acceptedByUser) "reject" else "retract"
+                activeBarePeerJid?.let { sendJingleMessageAction(it, xmppAction, callId) }
                 sendTerminate(call, "connectivity-error")
                 finishCallWithStatus(callId, "Koneksi media gagal (timeout ICE)")
             }
@@ -1318,7 +1563,7 @@ class JingleCallManager(
         initiator: String? = null,
         responder: String? = null,
         innerXml: String,
-        onError: ((String, Boolean) -> Unit)? = null
+        onError: ((condition: String?, detail: String, isXmppProtocolError: Boolean) -> Unit)? = null
     ) {
         val connection = connectionManager.getRawConnection() ?: return
         val iq = buildJingleIq(toJid, action, sid, initiator, responder, innerXml)
@@ -1331,11 +1576,13 @@ class JingleCallManager(
                     try {
                         collector.nextResultOrThrow<IQ>()
                     } catch (e: XMPPErrorException) {
-                        Log.w(TAG, "Jingle IQ ($action) error from $toJid: ${e.message}")
-                        onError.invoke(e.stanzaError?.conditionText ?: e.localizedMessage ?: "Error IQ", true)
+                        val condition = e.stanzaError?.condition?.toString()
+                        val detail = e.stanzaError?.conditionText ?: e.localizedMessage ?: "Error IQ"
+                        Log.w(TAG, "Jingle IQ ($action) error from $toJid: condition=$condition, detail=$detail, raw=${e.message}")
+                        onError.invoke(condition, detail, true)
                     } catch (e: Exception) {
                         Log.w(TAG, "Jingle IQ ($action) response wait warning for $toJid: ${e.message}")
-                        onError.invoke(e.localizedMessage ?: "Timeout IQ", false)
+                        onError.invoke(null, e.localizedMessage ?: "Timeout IQ", false)
                     }
                 }
             } else {
@@ -1345,7 +1592,7 @@ class JingleCallManager(
             }
         } catch (e: Exception) {
             Log.w(TAG, "Jingle IQ ($action) send failed to $toJid: ${e.message}")
-            onError?.invoke(e.localizedMessage ?: "Error IQ", false)
+            onError?.invoke(null, e.localizedMessage ?: "Error IQ", false)
         }
     }
 

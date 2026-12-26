@@ -258,9 +258,29 @@ internal fun SecondaryDialogsHost(
     }
 
     pendingAttachment?.let { pending ->
+        val peerJid = pending.targetJid?.takeIf { it.isNotBlank() }
+            ?: activeRoom?.takeIf { !it.isGroupChat }?.jid.orEmpty()
+        val canUseJingleP2p = peerJid.isNotBlank() && activeRoom?.isGroupChat != true
         AttachmentSendDialog(
             attachment = pending,
             initialDescription = currentInput,
+            allowJingleP2p = canUseJingleP2p,
+            onConfirmJingleP2p = if (canUseJingleP2p) {
+                {
+                    viewModel.sendFileViaJingleP2p(
+                        peerJid = peerJid,
+                        uri = pending.uri,
+                        fileName = pending.fileName,
+                        mimeType = pending.mimeType,
+                        accountJid = activeRoom?.accountJid?.ifBlank { null }
+                    )
+                    if (currentInput.isNotBlank()) {
+                        viewModel.currentInputText.value = ""
+                        viewModel.resetInputCursor()
+                    }
+                    onClearPendingAttachment()
+                }
+            } else null,
             onDismiss = onClearPendingAttachment,
             onConfirm = { description ->
                 viewModel.sendFile(

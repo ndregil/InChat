@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="webrtc_primary_video_surface" type="id" />
+    <item name="webrtc_pip_video_surface" type="id" />
+</resources>
