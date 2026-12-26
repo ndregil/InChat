@@ -1227,6 +1227,7 @@ class XmppConnectionManager(
                 _lastErrorType.value = null
             }
             if (!resumed && connection is XMPPTCPConnection) {
+                Xep0402BookmarksManager.clearCacheForConnection(connection)
                 Log.i(TAG, "[$acct] New XMPP session started (resumed=false); invoking onSessionStarted.")
                 onSessionStarted?.invoke(connection)
             }
@@ -1237,6 +1238,7 @@ class XmppConnectionManager(
 
         override fun connectionClosed() {
             Log.i(TAG, "[${accountTag()}] Smack connection closed normally (trigger=stream_closed).")
+            Xep0402BookmarksManager.clearCacheForConnection(tcpConnection)
             isSmackReconnecting = false
             smackReconnectStartedAtMs = 0L
             lastSmackReconnectTickAtMs = 0L
@@ -1250,6 +1252,7 @@ class XmppConnectionManager(
             val isConflict = classified.errorType == ConnectionErrorType.CONFLICT
             val isTransient = !isConflict && isTransientSocketDisconnect(e)
             val conn = tcpConnection
+            Xep0402BookmarksManager.clearCacheForConnection(conn)
             if (isTransient) {
                 val rmEnabled = conn?.let {
                     runCatching { ReconnectionManager.getInstanceFor(it).isAutomaticReconnectEnabled }.getOrDefault(false)
@@ -3989,6 +3992,7 @@ class XmppConnectionManager(
         lastSmackReconnectTickAtMs = 0L
         try {
             tcpConnection?.let { conn ->
+                Xep0402BookmarksManager.clearCacheForConnection(conn)
                 try {
                     ReconnectionManager.getInstanceFor(conn).disableAutomaticReconnection()
                 } catch (re: Exception) {

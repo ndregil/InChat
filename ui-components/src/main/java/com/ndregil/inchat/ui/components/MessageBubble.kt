@@ -719,6 +719,14 @@ fun MessageBubble(
         }
     }
 
+    val openAvatarAction: () -> Unit = {
+        if (onAvatarClick != null) {
+            onAvatarClick(message)
+        } else {
+            showAvatarMenu = true
+        }
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -728,13 +736,6 @@ fun MessageBubble(
         verticalAlignment = Alignment.Top
     ) {
         if (!isMine) {
-            val openAvatarAction: () -> Unit = {
-                if (onAvatarClick != null) {
-                    onAvatarClick(message)
-                } else {
-                    showAvatarMenu = true
-                }
-            }
             IncomingAvatar(
                 message = message,
                 senderColor = senderColor,
@@ -753,7 +754,7 @@ fun MessageBubble(
                 // Sender name & Client Caps
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(bottom = 1.dp, start = if (!isMine) 4.dp else 0.dp, end = if (isMine) 4.dp else 0.dp)
                 ) {
                     if (isWhisper) {
@@ -910,74 +911,117 @@ fun MessageBubble(
                             }
                         }
                     }
+
+                    if (isMine) {
+                        Text(
+                            text = strings.meSenderLabel,
+                            fontSize = (themePrefs.contactFontSizeSp - 1f).coerceAtLeast(10f).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = senderColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clickable { openAvatarAction() }
+                                .testTag("outgoing_sender_name_${message.id}")
+                        )
+                    }
                 }
 
                 bubbleBox()
             }
         } else {
-            // Own standard message: Translate & Quote icons vertically on the left side of the bubble (bottom-aligned)
-            Row(
-                verticalAlignment = Alignment.Bottom,
+            // Own standard message: sender label ("Saya") above bubble, Translate & Quote icons vertically on the left side of the bubble (bottom-aligned)
+            Column(
+                horizontalAlignment = Alignment.End,
                 modifier = Modifier.widthIn(max = maxBubbleWidth)
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Text(
+                    text = strings.meSenderLabel,
+                    fontSize = (themePrefs.contactFontSizeSp - 1f).coerceAtLeast(10f).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = senderColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(bottom = 1.dp, end = 4.dp)
+                        .clickable { openAvatarAction() }
+                        .testTag("outgoing_sender_name_${message.id}")
+                )
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier.widthIn(max = maxBubbleWidth)
                 ) {
-                    if (message.body.isNotBlank() &&
-                        !OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body) &&
-                        message.messageType != MessageType.FILE &&
-                        message.messageType != MessageType.VOICE
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        if (message.body.isNotBlank() &&
+                            !OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body) &&
+                            message.messageType != MessageType.FILE &&
+                            message.messageType != MessageType.VOICE
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onTranslateClick?.invoke(message) }
+                                    .testTag("btn_translate_msg_${message.id}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = strings.translateMessageAction,
+                                        modifier = Modifier.size(11.dp),
+                                        tint = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+                            }
+                        }
+
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier
                                 .size(20.dp)
                                 .clip(CircleShape)
-                                .clickable { onTranslateClick?.invoke(message) }
-                                .testTag("btn_translate_msg_${message.id}")
+                                .clickable { onQuoteClick(message) }
+                                .testTag("btn_quote_msg_${message.id}")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.Translate,
-                                    contentDescription = strings.translateMessageAction,
-                                    modifier = Modifier.size(11.dp),
-                                    tint = MaterialTheme.colorScheme.tertiary
+                                    imageVector = Icons.Default.FormatQuote,
+                                    contentDescription = strings.quoteOwnMessageDesc,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = MaterialTheme.colorScheme.secondary
                                 )
                             }
                         }
                     }
 
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .clickable { onQuoteClick(message) }
-                            .testTag("btn_quote_msg_${message.id}")
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        modifier = Modifier.widthIn(max = (maxBubbleWidth - 24.dp).coerceAtLeast(120.dp))
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.FormatQuote,
-                                contentDescription = strings.quoteOwnMessageDesc,
-                                modifier = Modifier.size(12.dp),
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                        }
+                        bubbleBox()
                     }
                 }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    modifier = Modifier.widthIn(max = (maxBubbleWidth - 24.dp).coerceAtLeast(120.dp))
-                ) {
-                    bubbleBox()
-                }
             }
+        }
+
+        if (isMine) {
+            Spacer(modifier = Modifier.width(6.dp))
+            OutgoingAvatar(
+                message = message,
+                senderColor = senderColor,
+                onClick = { openAvatarAction() },
+                onLongClick = openAvatarAction,
+                size = 28.dp
+            )
         }
     }
 
@@ -1587,26 +1631,32 @@ fun OutgoingAvatar(
     message: XmppMessage,
     senderColor: Color,
     onClick: (XmppMessage) -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    size: androidx.compose.ui.unit.Dp = 32.dp
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val resolvedAvatarKey = message.avatarKey.ifBlank { message.accountJid.ifBlank { message.senderJid } }
+    val fallbackInitial = message.senderNickname.ifBlank { strings.meSenderLabel }
+        .take(1)
+        .uppercase(Locale.getDefault())
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(size)
             .clip(CircleShape)
             .background(senderColor.copy(alpha = 0.2f))
             .border(1.dp, senderColor, CircleShape)
             .combinedClickable(
                 onClick = { onClick(message) },
                 onLongClick = onLongClick
-            ),
+            )
+            .testTag("outgoing_avatar_${message.id}"),
         contentAlignment = Alignment.Center
     ) {
-        val avatarBitmap = rememberAvatarBitmapByKey(message.avatarKey)
+        val avatarBitmap = rememberAvatarBitmapByKey(resolvedAvatarKey)
         if (avatarBitmap != null) {
             Image(
                 bitmap = avatarBitmap,
-                contentDescription = String.format(strings.avatarOfUserFormat, message.senderNickname),
+                contentDescription = strings.myAvatarDesc,
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape),
@@ -1614,7 +1664,7 @@ fun OutgoingAvatar(
             )
         } else {
             Text(
-                text = message.senderNickname.take(1).uppercase(Locale.getDefault()),
+                text = fallbackInitial,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
                 color = senderColor

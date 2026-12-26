@@ -1393,13 +1393,27 @@ class MultiUserChatManager(
                 val xep0402Support = Xep0402BookmarksManager.checkSupport(conn)
                 if (xep0402Support.supported) {
                     val nativeRes = Xep0402BookmarksManager.fetchBookmarks(conn)
-                    val nativeList = nativeRes.getOrNull()
-                    if (!nativeList.isNullOrEmpty()) {
-                        _serverBookmarks.value = nativeList
-                        Log.i(TAG, "Successfully fetched ${nativeList.size} XEP-0402 native bookmarks from server.")
-                        return@withContext Result.success(nativeList)
+                    if (nativeRes.isSuccess) {
+                        val nativeList = nativeRes.getOrDefault(emptyList())
+                        if (nativeList.isNotEmpty()) {
+                            _serverBookmarks.value = nativeList
+                            Log.i(TAG, "Successfully fetched ${nativeList.size} XEP-0402 native bookmarks from server.")
+                            return@withContext Result.success(nativeList)
+                        }
+                        // Fall through to XEP-0048 if native PEP node is empty or item_not_found
+                    } else {
+                        val err = nativeRes.exceptionOrNull()
+                        val cond = (err as? org.jivesoftware.smack.XMPPException.XMPPErrorException)?.stanzaError?.condition
+                        val isUnsupported = cond == org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable ||
+                            cond == org.jivesoftware.smack.packet.StanzaError.Condition.feature_not_implemented ||
+                            cond == org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found
+                        if (!isUnsupported && xep0402Support.explicitXep0402) {
+                            Log.w(TAG, "XEP-0402 fetch failed cleanly without falling back to stale XEP-0048 ($cond): ${err?.message}")
+                            return@withContext Result.failure(
+                                err as? Exception ?: Exception(err?.message ?: "Failed to fetch XEP-0402 bookmarks", err)
+                            )
+                        }
                     }
-                    // Fall through to XEP-0048 if native PEP node is empty or unsupported on server
                 }
 
                 val bookmarkManager = BookmarkManager.getBookmarkManager(conn)

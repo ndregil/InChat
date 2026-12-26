@@ -1611,4 +1611,5 @@ object EnglishStrings : AppStrings {
     override val vmFeedPostDeletedToast = "Explore post deleted."
     override val vmFeedUserBannedToastFormat = "User %1\$s has been banned from Explore."
     override val vmFeedUserUnbannedToastFormat = "User %1\$s has been unbanned."
+    override val meSenderLabel = "Me"
 }

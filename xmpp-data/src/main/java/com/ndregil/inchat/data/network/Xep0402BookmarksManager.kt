@@ -38,7 +38,8 @@ object Xep0402BookmarksManager {
 
     data class SupportStatus(
         val supported: Boolean,
-        val hasCompat: Boolean
+        val hasCompat: Boolean,
+        val explicitXep0402: Boolean = false
     )
 
     data class BookmarkPepUpdate(
@@ -77,26 +78,31 @@ object Xep0402BookmarksManager {
     fun checkSupport(conn: XMPPConnection): SupportStatus {
         val key = System.identityHashCode(conn)
         supportCache[key]?.let { return it }
-        val status = try {
+        return try {
             val bareJid = conn.user?.asBareJid() ?: return SupportStatus(supported = false, hasCompat = false)
             val sdm = ServiceDiscoveryManager.getInstanceFor(conn)
             val info = sdm.discoverInfo(bareJid)
             val hasCompat = info.containsFeature(FEATURE_BOOKMARKS_COMPAT) ||
                 info.containsFeature(FEATURE_BOOKMARKS_COMPAT_PEP)
-            val hasNative = info.containsFeature(NS_BOOKMARKS_1) ||
+            val explicitNative = info.containsFeature(NS_BOOKMARKS_1) ||
                 info.containsFeature(FEATURE_BOOKMARKS_NOTIFY) ||
-                hasCompat ||
+                hasCompat
+            val hasNative = explicitNative ||
                 (info.containsFeature("http://jabber.org/protocol/pubsub#publish-options") &&
                     info.containsFeature("http://jabber.org/protocol/pubsub#persist-items"))
-            SupportStatus(supported = hasNative, hasCompat = hasCompat)
+            val status = SupportStatus(
+                supported = hasNative,
+                hasCompat = hasCompat,
+                explicitXep0402 = explicitNative
+            )
+            supportCache[key] = status
+            status
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.d(TAG, "Disco check for XEP-0402 failed safely: ${e.message}")
-            SupportStatus(supported = false, hasCompat = false)
+            SupportStatus(supported = false, hasCompat = false, explicitXep0402 = false)
         }
-        supportCache[key] = status
-        return status
     }
 
     private fun extractElementXml(element: Element?): String {

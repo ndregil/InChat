@@ -54,7 +54,12 @@ class XmppAccountSession(
     val pushRegistrationMutex = Mutex()
     val jelajahJoinMutex = Mutex()
     val accountToggleMutex = Mutex()
+    val bookmarkSyncMutex = Mutex()
     val listenerAttachLock = Any()
+
+    // Tracks recent local bookmark auto-join writes (normRoomJid -> Pair(timestampMs, isAutoJoin))
+    // to ignore stale in-flight PEP notifications echoing pre-update server state.
+    val recentLocalBookmarkAutoJoin = ConcurrentHashMap<String, Pair<Long, Boolean>>()
 
     @Volatile
     var lastAutoJoinCompletedAtMs: Long = 0L

@@ -1612,4 +1612,5 @@ object RussianStrings : AppStrings {
     override val vmFeedPostDeletedToast = "Запись в Обзоре удалена."
     override val vmFeedUserBannedToastFormat = "Пользователь %1\$s заблокирован в Обзоре."
     override val vmFeedUserUnbannedToastFormat = "Блокировка для %1\$s снята."
+    override val meSenderLabel = "Я"
 }
