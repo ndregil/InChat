@@ -1612,4 +1612,5 @@ object ChineseStrings : AppStrings {
     override val vmFeedPostDeletedToast = "发现版块帖子已删除。"
     override val vmFeedUserBannedToastFormat = "用户 %1\$s 已被禁止使用发现版块。"
     override val vmFeedUserUnbannedToastFormat = "已解除对 %1\$s 的封禁。"
+    override val meSenderLabel = "我"
 }

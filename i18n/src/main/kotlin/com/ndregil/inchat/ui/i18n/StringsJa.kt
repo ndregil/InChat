@@ -1612,4 +1612,5 @@ object JapaneseStrings : AppStrings {
     override val vmFeedPostDeletedToast = "探索の投稿が削除されました。"
     override val vmFeedUserBannedToastFormat = "ユーザー %1\$s を探索から停止しました。"
     override val vmFeedUserUnbannedToastFormat = "%1\$s の停止を解除しました。"
+    override val meSenderLabel = "自分"
 }

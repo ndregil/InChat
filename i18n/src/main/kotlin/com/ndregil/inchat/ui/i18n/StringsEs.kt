@@ -1612,4 +1612,5 @@ object SpanishStrings : AppStrings {
     override val vmFeedPostDeletedToast = "Publicación de Explorar eliminada."
     override val vmFeedUserBannedToastFormat = "Usuario %1\$s bloqueado de Explorar."
     override val vmFeedUserUnbannedToastFormat = "Se desbloqueó a %1\$s."
+    override val meSenderLabel = "Yo"
 }

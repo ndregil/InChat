@@ -1611,4 +1611,5 @@ object IndonesianStrings : AppStrings {
     override val vmFeedPostDeletedToast = "Postingan Jelajah dihapus."
     override val vmFeedUserBannedToastFormat = "Pengguna %1\$s diblokir dari Jelajah."
     override val vmFeedUserUnbannedToastFormat = "Blokir untuk %1\$s telah dibuka."
+    override val meSenderLabel = "Saya"
 }

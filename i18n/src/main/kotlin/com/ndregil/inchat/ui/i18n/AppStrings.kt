@@ -1621,6 +1621,7 @@ interface AppStrings {
     val vmFeedPostDeletedToast: String get() = "Explore post deleted."
     val vmFeedUserBannedToastFormat: String get() = "User %1\$s has been banned from Explore."
     val vmFeedUserUnbannedToastFormat: String get() = "User %1\$s has been unbanned."
+    val meSenderLabel: String get() = "Me"
 }
 
 fun getAppStrings(languageCode: String): AppStrings {

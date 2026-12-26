@@ -1612,4 +1612,5 @@ object ArabicStrings : AppStrings {
     override val vmFeedPostDeletedToast = "تم حذف منشور الاستكشاف."
     override val vmFeedUserBannedToastFormat = "تم حظر المستخدم %1\$s من الاستكشاف."
     override val vmFeedUserUnbannedToastFormat = "تم إلغاء حظر %1\$s."
+    override val meSenderLabel = "أنا"
 }

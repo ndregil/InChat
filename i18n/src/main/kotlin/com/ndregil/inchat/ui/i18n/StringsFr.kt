@@ -1612,4 +1612,5 @@ object FrenchStrings : AppStrings {
     override val vmFeedPostDeletedToast = "Publication Explorer supprimée."
     override val vmFeedUserBannedToastFormat = "Utilisateur %1\$s banni d'Explorer."
     override val vmFeedUserUnbannedToastFormat = "Bannissement levé pour %1\$s."
+    override val meSenderLabel = "Moi"
 }
