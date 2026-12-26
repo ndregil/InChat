@@ -3108,44 +3108,6 @@ class XmppRepository(
                 session.smackAvatarManager.getAvatar(roomJid)
             }
 
-            // Unbookmark local group rooms that were deleted from the server on another client
-            val localRooms = if (acct.isNotBlank()) {
-                database.roomDao().getAllRoomsListForAccount(acct)
-            } else {
-                database.roomDao().getAllRoomsList()
-            }
-            for (room in localRooms) {
-                if (!room.isBookmarked || !room.isGroupChat) continue
-                val norm = normalizeBareJid(room.jid)
-                if (norm.isNotBlank() && norm !in serverRoomJids && norm !in stillPendingUpserts) {
-                    if (acct.isNotBlank()) {
-                        database.roomDao().updateBookmarkForAccount(acct, room.jid, false)
-                        database.roomDao().updateAutoJoinForAccount(acct, room.jid, false)
-                    } else {
-                        database.roomDao().updateBookmark(room.jid, false)
-                        database.roomDao().updateAutoJoin(room.jid, false)
-                    }
-                }
-            }
-            val localConfigs = if (acct.isNotBlank()) {
-                database.roomConfigDao().getAllRoomConfigsListForAccount(acct)
-            } else {
-                database.roomConfigDao().getAllRoomConfigsList()
-            }
-            for (cfg in localConfigs) {
-                if (!cfg.isBookmarked || !cfg.isGroupChat) continue
-                val norm = normalizeBareJid(cfg.roomJid)
-                if (norm.isNotBlank() && norm !in serverRoomJids && norm !in stillPendingUpserts) {
-                    if (acct.isNotBlank()) {
-                        database.roomConfigDao().updateBookmarkForAccount(acct, cfg.roomJid, false)
-                        database.roomConfigDao().updateAutoJoinForAccount(acct, cfg.roomJid, false)
-                    } else {
-                        database.roomConfigDao().updateBookmark(cfg.roomJid, false)
-                        database.roomConfigDao().updateAutoJoin(cfg.roomJid, false)
-                    }
-                }
-            }
-
             Result.success(addedNew)
         }
     }
@@ -3167,7 +3129,6 @@ class XmppRepository(
         val normalizedPassword = password?.trim()?.takeIf { it.isNotEmpty() }
         val existingRoom = if (acct.isNotBlank()) {
             database.roomDao().getRoomByJidForAccount(acct, cleanRoomJid)
-                ?: database.roomDao().getRoomByJidForAccount("", cleanRoomJid)
         } else {
             database.roomDao().getRoomByJid(cleanRoomJid)
         }
@@ -3175,6 +3136,7 @@ class XmppRepository(
         if (existingRoom != null) {
             database.roomDao().insertOrUpdateRoom(
                 existingRoom.copy(
+                    accountJid = acct.ifBlank { existingRoom.accountJid },
                     name = if (overwriteNameFromServer && roomName.isNotBlank()) {
                         roomName
                     } else {
