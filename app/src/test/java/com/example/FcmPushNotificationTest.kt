@@ -11,6 +11,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.ndregil.inchat.core.AppRes
 import com.ndregil.inchat.data.local.AppDatabase
 import com.ndregil.inchat.data.local.entity.RoomEntity
+import com.ndregil.inchat.data.model.CallInfo
+import com.ndregil.inchat.data.model.CallState
 import com.ndregil.inchat.data.model.OccupantAffiliation
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.network.fcm.FcmPushManager
@@ -21,7 +23,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -250,5 +254,64 @@ class FcmPushNotificationTest {
         val updatedRoom = roomDao.getRoomByJid(testRoomJid)
         assertNotNull(updatedRoom)
         assertEquals(0, updatedRoom?.unreadCount)
+    }
+
+    @Test
+    fun testIncomingCallNotificationPostedWithMultipleAccountsAndUniqueId() {
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNotificationManager = shadowOf(notificationManager)
+
+        FcmPushManager.hasMultipleAccounts = true
+        val incomingCall = CallInfo(
+            callId = "call-multi-jid-001",
+            remoteJid = "caller@xmpp.today",
+            remoteNickname = "Caller",
+            callType = "Video",
+            state = CallState.INCOMING_RINGING,
+            isVideoEnabled = true,
+            isSpeakerOn = true,
+            accountJid = "second@xmpp.today"
+        )
+
+        assertNotEquals(
+            "Call notification ID must not collide with XmppForegroundService ID 9999",
+            9999,
+            FcmPushManager.CALL_NOTIFICATION_ID
+        )
+        assertNotEquals(
+            "Call notification ID must not collide with CallForegroundService ID 9997",
+            9997,
+            FcmPushManager.CALL_NOTIFICATION_ID
+        )
+
+        val posted = FcmPushManager.showIncomingCallNotification(context, incomingCall)
+        assertTrue("Incoming call notification should post when multi-account is enabled", posted)
+
+        val activeNotif = shadowNotificationManager.getNotification(FcmPushManager.CALL_NOTIFICATION_ID)
+        assertNotNull("Incoming call notification must be retrievable by CALL_NOTIFICATION_ID", activeNotif)
+        assertEquals(FcmPushManager.CHANNEL_CALL, activeNotif.channelId)
+        assertEquals(Notification.CATEGORY_CALL, activeNotif.category)
+        assertEquals("second@xmpp.today", activeNotif.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString())
+
+        FcmPushManager.cancelIncomingCallNotification(context, incomingCall.callId)
+        assertNull(shadowNotificationManager.getNotification(FcmPushManager.CALL_NOTIFICATION_ID))
+    }
+
+    @Test
+    fun testRegisteredPushStateIsolatedPerAccount() {
+        FcmPushManager.clearRegisteredPushState(context)
+        val token = "shared_fcm_device_token"
+        FcmPushManager.saveRegisteredPushState(context, "first@xmpp.today", "push.xmpp.today", token, token)
+        FcmPushManager.saveRegisteredPushState(context, "second@xmpp.today", "push.xmpp.today", token, token)
+
+        assertTrue(FcmPushManager.isPushRegisteredFor(context, "first@xmpp.today", "push.xmpp.today", token, token))
+        assertTrue(FcmPushManager.isPushRegisteredFor(context, "second@xmpp.today", "push.xmpp.today", token, token))
+
+        FcmPushManager.clearRegisteredPushState(context, "first@xmpp.today")
+        assertNull(FcmPushManager.getRegisteredPushState(context, "first@xmpp.today"))
+        val secondState = FcmPushManager.getRegisteredPushState(context, "second@xmpp.today")
+        assertNotNull(secondState)
+        assertEquals("second@xmpp.today", secondState?.accountJid)
+        assertEquals(token, secondState?.token)
     }
 }

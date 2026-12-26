@@ -291,6 +291,7 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
 
     @Volatile
     var onDecryptedMessageReceived: ((XmppMessage, Boolean) -> Unit)? = null
+    var onDecryptedMessageCorrection: ((roomJid: String, senderJid: String, isMine: Boolean, originalId: String, newBody: String, correctionTimestamp: Long, accountJid: String) -> Unit)? = null
 
     @Volatile
     var onOmemoInitializationFinished: ((String) -> Unit)? = null
@@ -1139,6 +1140,20 @@ class OmemoEncryptionManager(context: Context) : OmemoTrustCallback {
             val stanzaId = rawStanzaId
                 ?: serverMsgId?.let { "mam_$it" }
                 ?: "omemo_${timestamp}_${roomBareJid.hashCode()}_${cleanBody.hashCode()}"
+
+            val replaceId = (stanza as? Message)?.let { MucMessageListener.extractReplaceId(it) }
+            if (!replaceId.isNullOrBlank() && onDecryptedMessageCorrection != null) {
+                onDecryptedMessageCorrection?.invoke(
+                    roomBareJid,
+                    fromJid.toString(),
+                    isCarbon && isOutgoingCarbon,
+                    replaceId,
+                    cleanBody,
+                    timestamp,
+                    accountJid
+                )
+                return
+            }
 
             val xmppMsg = XmppMessage(
                 id = stanzaId,

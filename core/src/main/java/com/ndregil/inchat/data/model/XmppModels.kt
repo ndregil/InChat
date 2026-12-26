@@ -219,9 +219,18 @@ data class ClientCaps(
                 feat.contains("omemo") || feat.contains("axolotl") -> "XEP-0384: OMEMO Encryption"
                 feat.contains("carbons") -> "XEP-0280: Message Carbons"
                 feat.contains("http:upload") -> "XEP-0363: HTTP File Upload"
+                feat.contains("jingle:apps:file-transfer") -> "XEP-0234: Jingle File Transfer"
+                feat.contains("jingle:transports:ibb") || feat.contains("protocol/ibb") -> "XEP-0261: Jingle IBB Transport"
                 feat.contains("jingle") -> "XEP-0166: Jingle (Audio/Video)"
                 feat.contains("disco") -> "XEP-0030: Service Discovery"
                 feat.contains("version") -> "XEP-0092: Software Version"
+                feat.contains("chatstates") -> "XEP-0085: Chat State Notifications"
+                feat.contains("message-correct") -> "XEP-0308: Last Message Correction"
+                feat.contains("jabber:x:conference") -> "XEP-0249: Direct MUC Invitations"
+                feat.contains("jabber:iq:private") -> "XEP-0049: Private XML Storage"
+                feat.contains("pep-vcard-conversion") -> "XEP-0398: User Avatar to vCard Conversion"
+                feat.contains("muc#self-ping") -> "XEP-0410: MUC Self-Ping Optimization"
+                feat.contains("publish-options") || feat.contains("persist-items") -> "XEP-0223: Persistent PubSub Storage"
                 feat.contains("push") -> "XEP-0357: Push Notifications"
                 feat.contains("roster") -> "RFC 6121: Contact List Roster"
                 else -> feat
@@ -373,7 +382,60 @@ data class XmppMessage(
     val isEncrypted: Boolean = false,
     val serverMsgId: String? = null,
     val stanzaId: String? = null,
-    val accountJid: String = ""
+    val accountJid: String = "",
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null
+)
+
+enum class XmppChatState {
+    ACTIVE,
+    COMPOSING,
+    PAUSED,
+    INACTIVE,
+    GONE
+}
+
+data class DirectMucInvite(
+    val id: String = UUID.randomUUID().toString(),
+    val fromJid: String,
+    val roomJid: String,
+    val password: String? = null,
+    val reason: String? = null,
+    val isContinue: Boolean = false,
+    val accountJid: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+enum class JingleTransferDirection {
+    INCOMING,
+    OUTGOING
+}
+
+enum class JingleTransferState {
+    PENDING_APPROVAL,
+    NEGOTIATING,
+    TRANSFERRING,
+    COMPLETED,
+    FAILED,
+    DECLINED,
+    CANCELLED
+}
+
+data class JingleFileTransferItem(
+    val sid: String,
+    val peerJid: String,
+    val fileName: String,
+    val fileSize: Long,
+    val mimeType: String,
+    val description: String = "",
+    val sha256Hash: String? = null,
+    val direction: JingleTransferDirection,
+    val state: JingleTransferState,
+    val bytesTransferred: Long = 0L,
+    val localFileUri: String? = null,
+    val errorMessage: String? = null,
+    val accountJid: String = "",
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 data class RoomOccupant(

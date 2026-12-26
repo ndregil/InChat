@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -188,10 +189,13 @@ fun AttachmentSendDialog(
     attachment: PendingAttachment,
     initialDescription: String = "",
     onDismiss: () -> Unit,
-    onConfirm: (description: String) -> Unit
+    onConfirm: (description: String) -> Unit,
+    allowJingleP2p: Boolean = false,
+    onConfirmJingleP2p: (() -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var description by remember(attachment.uri) { mutableStateOf(initialDescription) }
+    var useJingleP2p by remember(attachment.uri) { mutableStateOf(false) }
     var isDescriptionFocused by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
@@ -424,6 +428,7 @@ fun AttachmentSendDialog(
                             onValueChange = { description = it },
                             label = { Text(strings.attachmentDescOptionalLabel) },
                             placeholder = { Text(strings.attachmentDescPlaceholder) },
+                            enabled = !useJingleP2p,
                             minLines = 2,
                             maxLines = 4,
                             shape = RoundedCornerShape(14.dp),
@@ -434,6 +439,48 @@ fun AttachmentSendDialog(
                                 }
                                 .testTag("attachment_description_input")
                         )
+
+                        if (allowJingleP2p &&
+                            onConfirmJingleP2p != null &&
+                            (attachment.fileSize <= 0L || attachment.fileSize <= 25L * 1024L * 1024L)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { useJingleP2p = !useJingleP2p }
+                                    .testTag("row_jingle_p2p_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = strings.sendViaJingleP2pOption,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = strings.sendViaJingleP2pHint,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = useJingleP2p,
+                                        onCheckedChange = { useJingleP2p = it },
+                                        modifier = Modifier.testTag("switch_jingle_p2p")
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(
@@ -455,7 +502,13 @@ fun AttachmentSendDialog(
                             Text(strings.cancel)
                         }
                         Button(
-                            onClick = { onConfirm(description.trim()) },
+                            onClick = {
+                                if (useJingleP2p && onConfirmJingleP2p != null) {
+                                    onConfirmJingleP2p()
+                                } else {
+                                    onConfirm(description.trim())
+                                }
+                            },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("btn_send_attachment")

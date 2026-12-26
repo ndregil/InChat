@@ -352,4 +352,66 @@ class LocalChatHistoryAndRoomConfigPersistenceTest {
         val countAfter = chatMessageDao.getMessageCount(generalRoom).first()
         assertEquals(1, countAfter)
     }
+
+    @Test
+    fun testAutoJoinToggleSyncsScopedAndLegacyRowsAcrossDaos() = runBlocking {
+        val roomDao = database.roomDao()
+        val configDao = database.roomConfigDao()
+        val account = "user1@xmpp.today"
+
+        val roomScoped = com.ndregil.inchat.data.local.entity.RoomEntity(
+            jid = generalRoom,
+            name = "Umum",
+            topic = "",
+            myNickname = "User1",
+            occupantCount = 1,
+            unreadCount = 0,
+            lastMessageText = "",
+            lastMessageTime = 1000L,
+            isJoined = true,
+            isBookmarked = true,
+            myRole = com.ndregil.inchat.data.model.OccupantRole.PARTICIPANT,
+            myAffiliation = com.ndregil.inchat.data.model.OccupantAffiliation.MEMBER,
+            colorHex = "#0284C7",
+            isAutoJoin = true,
+            isGroupChat = true,
+            accountJid = account
+        )
+        val roomLegacy = roomScoped.copy(accountJid = "")
+        roomDao.insertRooms(listOf(roomScoped, roomLegacy))
+
+        val cfgScoped = RoomConfigEntity(
+            roomJid = generalRoom,
+            roomName = "Umum",
+            nickname = "User1",
+            isAutoJoin = true,
+            isBookmarked = true,
+            isGroupChat = true,
+            accountJid = account
+        )
+        val cfgLegacy = cfgScoped.copy(accountJid = "")
+        configDao.insertOrUpdateConfigs(listOf(cfgScoped, cfgLegacy))
+
+        // Simulate disabling Auto-Join on both scoped account and legacy blank-account rows
+        configDao.updateAutoJoinForAccount(account, generalRoom, false)
+        configDao.updateAutoJoinForAccount("", generalRoom, false)
+        roomDao.updateAutoJoinForAccount(account, generalRoom, false)
+        roomDao.updateAutoJoinForAccount("", generalRoom, false)
+
+        assertFalse(configDao.getRoomConfigSyncForAccount(account, generalRoom)!!.isAutoJoin)
+        assertFalse(configDao.getRoomConfigSyncForAccount("", generalRoom)!!.isAutoJoin)
+        assertFalse(roomDao.getRoomByJidForAccount(account, generalRoom)!!.isAutoJoin)
+        assertFalse(roomDao.getRoomByJidForAccount("", generalRoom)!!.isAutoJoin)
+
+        // Simulate turning Auto-Join back on
+        configDao.updateAutoJoinForAccount(account, generalRoom, true)
+        configDao.updateAutoJoinForAccount("", generalRoom, true)
+        roomDao.updateAutoJoinForAccount(account, generalRoom, true)
+        roomDao.updateAutoJoinForAccount("", generalRoom, true)
+
+        assertTrue(configDao.getRoomConfigSyncForAccount(account, generalRoom)!!.isAutoJoin)
+        assertTrue(configDao.getRoomConfigSyncForAccount("", generalRoom)!!.isAutoJoin)
+        assertTrue(roomDao.getRoomByJidForAccount(account, generalRoom)!!.isAutoJoin)
+        assertTrue(roomDao.getRoomByJidForAccount("", generalRoom)!!.isAutoJoin)
+    }
 }

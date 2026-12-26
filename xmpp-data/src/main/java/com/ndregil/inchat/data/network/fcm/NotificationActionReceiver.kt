@@ -49,7 +49,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
-                XmppRepository.getInstance(appContext).rejectCallById(callId, accountJid)
+                withTimeout(RECEIVER_TIMEOUT_MS) {
+                    val repo = XmppRepository.getInstance(appContext)
+                    if (!repo.rejectCallById(callId, accountJid)) {
+                        val acctArg = accountJid?.trim()?.substringBefore("/")?.lowercase()?.takeIf { it.isNotBlank() }
+                        repo.checkAndReconnectIfNeeded(ignoreCooldown = true, targetAccountJid = acctArg)
+                        withTimeout(CALL_REJECT_WAIT_TIMEOUT_MS) {
+                            repo.currentCall.first { call ->
+                                call != null && (callId.isNullOrBlank() || call.callId == callId)
+                            }
+                        }
+                        repo.rejectCallById(callId, accountJid)
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed handling reject call action: ${e.message}")
             } finally {
@@ -358,6 +370,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         private const val TAG = "NotificationAction"
         private const val DEFAULT_NICKNAME = "InChatUser"
         private const val MARK_READ_CONNECTION_WAIT_TIMEOUT_MS = 3_000L
+        private const val CALL_REJECT_WAIT_TIMEOUT_MS = 6_000L
         private const val CONNECTION_WAIT_TIMEOUT_MS = 4_000L
         private const val RECEIVER_TIMEOUT_MS = 9_000L
         private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

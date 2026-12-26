@@ -23,7 +23,8 @@ class MucMessageListener(
     private val myNicknameProvider: () -> String,
     private val onMessageProcessed: (XmppMessage) -> Unit,
     private val onTopicUpdated: ((roomJid: String, newTopic: String) -> Unit)? = null,
-    private val onRawStanzaReceived: ((direction: StanzaDirection, rawXml: String) -> Unit)? = null
+    private val onRawStanzaReceived: ((direction: StanzaDirection, rawXml: String) -> Unit)? = null,
+    private val onMessageCorrection: ((roomJid: String, senderNickname: String, senderJid: String, originalId: String, newBody: String, correctionTimestamp: Long) -> Unit)? = null
 ) : MessageListener {
 
     constructor(
@@ -162,6 +163,20 @@ class MucMessageListener(
                 null
             }
 
+            // XEP-0308: Last Message Correction (<replace xmlns='urn:xmpp:message-correct:0' id='...'/>)
+            val replaceTargetId = extractReplaceId(message)
+            if (!replaceTargetId.isNullOrBlank() && !isOmemoDecryptPlaceholder && !hasOpenPgp && onMessageCorrection != null) {
+                onMessageCorrection.invoke(
+                    roomJid,
+                    senderNickname,
+                    resolvedSenderJid,
+                    replaceTargetId,
+                    body,
+                    timestamp
+                )
+                return
+            }
+
             val xmppMessage = XmppMessage(
                 id = stanzaId,
                 roomJid = roomJid,
@@ -199,7 +214,19 @@ class MucMessageListener(
 
     companion object {
         private const val TAG = "MucMessageListener"
+        const val NS_MESSAGE_CORRECT = "urn:xmpp:message-correct:0"
         private val OOB_REGEX = Regex("""<x[^>]*xmlns=['"]jabber:x:oob['"][^>]*>\s*<url>([^<]+)</url>""", RegexOption.IGNORE_CASE)
+        private val REPLACE_ID_REGEX = Regex("""\bid=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
         private val VOICE_DURATION_REGEX = Regex("\\((\\d+)d\\)")
+
+        fun extractReplaceId(message: Message): String? {
+            val ext = message.getExtensionElement("replace", NS_MESSAGE_CORRECT) ?: return null
+            val xml = try {
+                ext.toXML(org.jivesoftware.smack.packet.XmlEnvironment.EMPTY).toString()
+            } catch (_: Throwable) {
+                ""
+            }
+            return REPLACE_ID_REGEX.find(xml)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        }
     }
 }

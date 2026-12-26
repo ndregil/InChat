@@ -352,6 +352,15 @@ fun MultiRoomMainScreen(
     val contactOmemoSupportComposite by viewModel.contactOmemoSupportComposite.collectAsStateWithLifecycle()
     val blockedJids by viewModel.blockedJids.collectAsStateWithLifecycle()
     val rosterContactsList by viewModel.rosterContacts.collectAsStateWithLifecycle()
+    val editingMessage by viewModel.editingMessage.collectAsStateWithLifecycle()
+    val typingUsersByRoom by viewModel.typingUsersByRoom.collectAsStateWithLifecycle()
+    val pendingDirectMucInvites by viewModel.pendingDirectMucInvites.collectAsStateWithLifecycle()
+    val jingleFileTransfers by viewModel.jingleFileTransfers.collectAsStateWithLifecycle()
+    var showInviteToRoomDialog by rememberSaveable { mutableStateOf(false) }
+    var inviteTargetRoomJid by rememberSaveable { mutableStateOf("") }
+    var inviteTargetAccountJid by rememberSaveable { mutableStateOf("") }
+    var inviteRecipientJid by rememberSaveable { mutableStateOf("") }
+    var inviteReasonText by rememberSaveable { mutableStateOf("") }
 
     val isOmemoActiveFor: (String, String?) -> Boolean = remember(omemoEnabledCompositeKeys, omemoEnabledJids, currentAccount.jid, activeRoom?.accountJid) {
         { targetJid, accountJid ->
@@ -1611,6 +1620,21 @@ fun MultiRoomMainScreen(
                                                     menuRoom?.let { viewModel.toggleSaveRoom(it.jid, it.accountJid.ifBlank { null }) }
                                                 }
                                             )
+                                            if (menuRoom != null && menuRoom.isGroupChat) {
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.inviteToRoomMenu) },
+                                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                                    modifier = Modifier.testTag("menu_invite_to_room"),
+                                                    onClick = {
+                                                        showRoomMenu = false
+                                                        inviteTargetRoomJid = menuRoom.jid
+                                                        inviteTargetAccountJid = menuRoom.accountJid
+                                                        inviteRecipientJid = ""
+                                                        inviteReasonText = ""
+                                                        showInviteToRoomDialog = true
+                                                    }
+                                                )
+                                            }
                                             DropdownMenuItem(
                                                 text = { Text(strings.chatColorsAndWallpaperMenu) },
                                                 leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
@@ -2153,6 +2177,7 @@ fun MultiRoomMainScreen(
                                                         },
                                                         onMentionClick = { nick -> viewModel.insertMention(nick) },
                                                         onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
+                                                        onEditClick = { editMsg -> viewModel.startEditingMessage(editMsg) },
                                                         onAvatarClick = { clickedMsg ->
                                                             val targetNick = clickedMsg.senderNickname
                                                             val occ = currentOccupantsList.find {
@@ -2303,10 +2328,20 @@ fun MultiRoomMainScreen(
                                                 }
                                             }
                                         }
+                                        val roomAcctKey = room.accountJid.trim().substringBefore("/").lowercase()
+                                        val roomBareKey = room.jid.trim().substringBefore("/").lowercase()
+                                        val roomTypingUsers = typingUsersByRoom["$roomAcctKey|$roomBareKey"]
+                                            ?: typingUsersByRoom[roomBareKey].orEmpty()
                                         ChatInputBar(
                                             inputText = currentInput,
-                                            onInputChange = { viewModel.currentInputText.value = it },
+                                            onInputChange = {
+                                                viewModel.currentInputText.value = it
+                                                viewModel.notifyTypingChanged(it)
+                                            },
                                             onSendMessage = { viewModel.sendMessage(it) },
+                                            editingMessage = editingMessage,
+                                            onCancelEdit = { viewModel.cancelEditingMessage() },
+                                            typingUsers = roomTypingUsers,
                                             onShareLocation = { lat, lng, label, desc -> viewModel.shareLocation(lat, lng, label, desc) },
                                             onAttachPhoto = { uri, name, size ->
                                                 overlayState.pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
@@ -3123,6 +3158,7 @@ fun MultiRoomMainScreen(
                                                     onQuoteClick = { quoteMsg -> viewModel.quoteMessage(quoteMsg) },
                                                     onMentionClick = { nick -> viewModel.insertMention(nick) },
                                                     onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
+                                                    onEditClick = { editMsg -> viewModel.startEditingMessage(editMsg) },
                                                     onViewProfile = { profileMsg ->
                                                         val roomSnapshot = activeRoom
                                                         val targetNick = profileMsg.senderNickname
@@ -3194,10 +3230,52 @@ fun MultiRoomMainScreen(
                                         }
                                     }
                                 }.orEmpty()
+                                val directAcctKey = (activeRoom?.accountJid ?: activeAcct).trim().substringBefore("/").lowercase()
+                                val directBareKey = directRoomJid.trim().substringBefore("/").lowercase()
+                                val directTypingUsers = typingUsersByRoom["$directAcctKey|$directBareKey"]
+                                    ?: typingUsersByRoom[directBareKey].orEmpty()
+                                val activeDirectTransfers = jingleFileTransfers.filter {
+                                    it.peerJid.trim().substringBefore("/").equals(directBareKey, ignoreCase = true) &&
+                                        it.state == com.ndregil.inchat.data.model.JingleTransferState.TRANSFERRING
+                                }
+                                activeDirectTransfers.forEach { xfer ->
+                                    val pct = if (xfer.fileSize > 0L) ((xfer.bytesTransferred * 100L) / xfer.fileSize).toInt().coerceIn(0, 100) else 0
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                        modifier = Modifier.fillMaxWidth().testTag("jingle_transfer_progress_${xfer.sid}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = String.format(strings.fileTransferProgressFormat, xfer.fileName, pct),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = { viewModel.dismissJingleFileTransfer(xfer.sid, xfer.accountJid.ifBlank { null }) },
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
                                 ChatInputBar(
                                     inputText = currentInput,
-                                    onInputChange = { viewModel.currentInputText.value = it },
+                                    onInputChange = {
+                                        viewModel.currentInputText.value = it
+                                        viewModel.notifyTypingChanged(it)
+                                    },
                                     onSendMessage = { viewModel.sendMessage(it) },
+                                    editingMessage = editingMessage,
+                                    onCancelEdit = { viewModel.cancelEditingMessage() },
+                                    typingUsers = directTypingUsers,
                                     onShareLocation = { lat, lng, label, desc -> viewModel.shareLocation(lat, lng, label, desc) },
                                     onAttachPhoto = { uri, name, size ->
                                         overlayState.pendingAttachment = com.ndregil.inchat.ui.components.resolvePendingAttachment(
@@ -4026,6 +4104,163 @@ fun MultiRoomMainScreen(
 
     StoryComposerOverlay(viewModel = viewModel)
     PanggilanOverlay(viewModel = viewModel)
+
+    // XEP-0249 Invite to MUC Room Dialog
+    if (showInviteToRoomDialog && inviteTargetRoomJid.isNotBlank()) {
+        ClayAlertDialog(
+            onDismissRequest = { showInviteToRoomDialog = false },
+            title = { Text(strings.inviteToRoomDialogTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = inviteRecipientJid,
+                        onValueChange = { inviteRecipientJid = it },
+                        label = { Text(strings.inviteJidOrContactLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("invite_recipient_jid_input")
+                    )
+                    if (rosterContactsList.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(rosterContactsList.take(8), key = { it.jid }) { contact ->
+                                AssistChip(
+                                    onClick = { inviteRecipientJid = contact.jid },
+                                    label = { Text(contact.name.ifBlank { contact.jid }, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = inviteReasonText,
+                        onValueChange = { inviteReasonText = it },
+                        label = { Text(strings.inviteReasonOptionalLabel) },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth().testTag("invite_reason_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = inviteRecipientJid.contains("@"),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_send_muc_invite"),
+                    onClick = {
+                        val target = inviteRecipientJid.trim()
+                        val room = inviteTargetRoomJid
+                        val acct = inviteTargetAccountJid.ifBlank { null }
+                        val reason = inviteReasonText.trim().ifBlank { null }
+                        showInviteToRoomDialog = false
+                        viewModel.sendDirectMucInvite(
+                            targetJid = target,
+                            roomJid = room,
+                            reason = reason,
+                            accountJid = acct
+                        ) { success, errMsg ->
+                            Toast.makeText(
+                                context,
+                                if (success) strings.inviteSentToast else (errMsg ?: strings.unknownErrorDefault),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                ) {
+                    Text(strings.sendInviteBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showInviteToRoomDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    // XEP-0249 Incoming Direct MUC Invitation Dialog
+    pendingDirectMucInvites.firstOrNull()?.let { invite ->
+        ClayAlertDialog(
+            onDismissRequest = { viewModel.declineDirectMucInvite(invite) },
+            title = { Text(strings.incomingMucInviteTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = String.format(strings.incomingMucInviteBodyFormat, invite.fromJid, invite.roomJid),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (!invite.reason.isNullOrBlank()) {
+                        Text(
+                            text = "${strings.reasonPrefix} ${invite.reason}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_accept_muc_invite"),
+                    onClick = {
+                        viewModel.acceptDirectMucInvite(invite)
+                        isDirectConversationOpen = false
+                        activeNavIndex = 0
+                    }
+                ) {
+                    Text(strings.acceptInviteBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_decline_muc_invite"),
+                    onClick = { viewModel.declineDirectMucInvite(invite) }
+                ) {
+                    Text(strings.declineInviteBtn)
+                }
+            }
+        )
+    }
+
+    // XEP-0234 / XEP-0261 Incoming Jingle File Transfer Acceptance Dialog
+    jingleFileTransfers.firstOrNull {
+        it.direction == com.ndregil.inchat.data.model.JingleTransferDirection.INCOMING &&
+            it.state == com.ndregil.inchat.data.model.JingleTransferState.PENDING_APPROVAL
+    }?.let { transfer ->
+        val sizeKb = ((transfer.fileSize + 1023L) / 1024L).coerceAtLeast(1L)
+        ClayAlertDialog(
+            onDismissRequest = { viewModel.declineJingleFileTransfer(transfer.sid, transfer.accountJid.ifBlank { null }) },
+            title = { Text(strings.incomingFileTransferTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = String.format(
+                        strings.incomingFileTransferBodyFormat,
+                        transfer.peerJid,
+                        transfer.fileName,
+                        "$sizeKb KB"
+                    ),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_accept_jingle_file"),
+                    onClick = {
+                        viewModel.acceptJingleFileTransfer(transfer.sid, transfer.accountJid.ifBlank { null })
+                    }
+                ) {
+                    Text(strings.fileTransferAcceptBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_decline_jingle_file"),
+                    onClick = {
+                        viewModel.declineJingleFileTransfer(transfer.sid, transfer.accountJid.ifBlank { null })
+                    }
+                ) {
+                    Text(strings.fileTransferDeclineBtn)
+                }
+            }
+        )
+    }
     }
 }
 

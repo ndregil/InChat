@@ -67,14 +67,16 @@ class AppUpdateManager private constructor(
 
         fun getInstance(context: Context): AppUpdateManager {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: AppUpdateManager(
-                    appContext = context.applicationContext,
-                    releaseService = GitHubReleaseService.create(
-                        okHttpClient = GitHubReleaseService.createOkHttpClient(
-                            context.applicationContext.cacheDir
+                INSTANCE ?: run {
+                    val appCtx = context.applicationContext
+                    AppBuildInfo.resolveVersionName(appCtx)
+                    AppUpdateManager(
+                        appContext = appCtx,
+                        releaseService = GitHubReleaseService.create(
+                            okHttpClient = GitHubReleaseService.createOkHttpClient(appCtx.cacheDir)
                         )
                     )
-                ).also { INSTANCE = it }
+                }.also { INSTANCE = it }
             }
         }
 

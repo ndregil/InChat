@@ -100,6 +100,24 @@ class MultiUserChatManager(
         private const val DEFAULT_HISTORY_STANZAS = 100
         private const val AUTO_REJOIN_HISTORY_STANZAS = 20
 
+        enum class SelfPingOutcome {
+            JOINED,
+            NOT_IN_ROOM,
+            INDETERMINATE
+        }
+
+        fun classifyMucSelfPingCondition(condition: StanzaError.Condition?): SelfPingOutcome {
+            return when (condition) {
+                StanzaError.Condition.service_unavailable,
+                StanzaError.Condition.feature_not_implemented -> SelfPingOutcome.JOINED
+                StanzaError.Condition.item_not_found,
+                StanzaError.Condition.not_acceptable,
+                StanzaError.Condition.registration_required,
+                StanzaError.Condition.forbidden -> SelfPingOutcome.NOT_IN_ROOM
+                else -> SelfPingOutcome.INDETERMINATE
+            }
+        }
+
         fun enrichMucAffiliateEntry(
             roomJid: String,
             affiliationName: String,
@@ -194,6 +212,19 @@ class MultiUserChatManager(
     // Flow of room topic updates: Pair(roomJid, newTopic)
     private val _topicUpdates = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
     val topicUpdates: SharedFlow<Pair<String, String>> = _topicUpdates.asSharedFlow()
+
+    data class MucMessageCorrectionEvent(
+        val roomJid: String,
+        val senderNickname: String,
+        val senderJid: String,
+        val originalId: String,
+        val newBody: String,
+        val correctionTimestamp: Long
+    )
+
+    // Flow of XEP-0308 message corrections received in MUC rooms
+    private val _correctionUpdates = MutableSharedFlow<MucMessageCorrectionEvent>(extraBufferCapacity = 128)
+    val correctionUpdates: SharedFlow<MucMessageCorrectionEvent> = _correctionUpdates.asSharedFlow()
 
     // Flow of our own nickname changes confirmed by server (XEP-0045 303 / changeNickname): Pair(roomJid, newNickname)
     private val _selfNicknameUpdates = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
@@ -1085,12 +1116,53 @@ class MultiUserChatManager(
                     replyToTargetJid = replyToTargetJid,
                     fallbackEndCodePoints = replyFallbackEnd
                 )
+                addExtension(
+                    org.jivesoftware.smack.packet.StandardExtensionElement
+                        .builder("active", Xep0085ChatStateManager.NS_CHATSTATES)
+                        .build()
+                )
                 org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
             }
             muc.sendMessage(message)
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to send message to $roomJid: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * XEP-0308: Sends a Last Message Correction (`<replace xmlns='urn:xmpp:message-correct:0' id='...'/>`) to a MUC room.
+     */
+    suspend fun sendMessageCorrection(
+        roomJid: String,
+        targetMessageId: String,
+        newBody: String,
+        newStanzaId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val muc = getMultiUserChat(roomJid) ?: return@withContext Result.failure(
+            IllegalStateException("Ruangan $roomJid belum dimasuki / tidak aktif.")
+        )
+        try {
+            val message = muc.createMessage().apply {
+                this.body = newBody
+                this.stanzaId = newStanzaId
+                addExtension(
+                    org.jivesoftware.smack.packet.StandardExtensionElement
+                        .builder("replace", MucMessageListener.NS_MESSAGE_CORRECT)
+                        .addAttribute("id", targetMessageId)
+                        .build()
+                )
+                addExtension(
+                    org.jivesoftware.smack.packet.StandardExtensionElement
+                        .builder("active", Xep0085ChatStateManager.NS_CHATSTATES)
+                        .build()
+                )
+            }
+            muc.sendMessage(message)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to send XEP-0308 correction to $roomJid: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -1123,6 +1195,11 @@ class MultiUserChatManager(
                             .build()
                     )
                 }
+                addExtension(
+                    org.jivesoftware.smack.packet.StandardExtensionElement
+                        .builder("active", Xep0085ChatStateManager.NS_CHATSTATES)
+                        .build()
+                )
                 org.jivesoftware.smackx.receipts.DeliveryReceiptRequest.addTo(this)
             }
             conn.sendStanza(message)
@@ -1377,9 +1454,27 @@ class MultiUserChatManager(
         _serverBookmarks.value = currentMap.values.toList()
     }
 
+    private fun isXep0402UnsupportedError(err: Throwable?): Boolean {
+        val cond = (err as? org.jivesoftware.smack.XMPPException.XMPPErrorException)?.stanzaError?.condition
+        return cond == org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable ||
+            cond == org.jivesoftware.smack.packet.StanzaError.Condition.feature_not_implemented
+    }
+
+    private fun fetchFreshXep0048Bookmarks(conn: org.jivesoftware.smack.XMPPConnection): org.jivesoftware.smackx.bookmarks.Bookmarks? {
+        // Touch BookmarkManager to guarantee Bookmarks.Provider is registered with PrivateDataManager
+        BookmarkManager.getBookmarkManager(conn)
+        return runCatching {
+            val pdm = org.jivesoftware.smackx.iqprivate.PrivateDataManager.getInstanceFor(conn)
+            pdm.getPrivateData(
+                org.jivesoftware.smackx.bookmarks.Bookmarks.ELEMENT,
+                org.jivesoftware.smackx.bookmarks.Bookmarks.NAMESPACE
+            ) as? org.jivesoftware.smackx.bookmarks.Bookmarks
+        }.getOrNull()
+    }
+
     /**
-     * Fetches MUC bookmarks from the server, preferring XEP-0402 (PEP Native Bookmarks)
-     * with transparent fallback to XEP-0048.
+     * Fetches MUC bookmarks from the server, using XEP-0402 (PEP Native Bookmarks) natively
+     * and falling back to XEP-0048 only when XEP-0402 is genuinely unsupported.
      */
     suspend fun fetchBookmarks(): Result<List<BookmarkedConference>> = withContext(Dispatchers.IO) {
         val conn = connectionManager.getRawConnection()
@@ -1395,20 +1490,16 @@ class MultiUserChatManager(
                     val nativeRes = Xep0402BookmarksManager.fetchBookmarks(conn)
                     if (nativeRes.isSuccess) {
                         val nativeList = nativeRes.getOrDefault(emptyList())
-                        if (nativeList.isNotEmpty()) {
+                        if (nativeList.isNotEmpty() || xep0402Support.explicitXep0402) {
                             _serverBookmarks.value = nativeList
                             Log.i(TAG, "Successfully fetched ${nativeList.size} XEP-0402 native bookmarks from server.")
                             return@withContext Result.success(nativeList)
                         }
-                        // Fall through to XEP-0048 if native PEP node is empty or item_not_found
                     } else {
                         val err = nativeRes.exceptionOrNull()
                         val cond = (err as? org.jivesoftware.smack.XMPPException.XMPPErrorException)?.stanzaError?.condition
-                        val isUnsupported = cond == org.jivesoftware.smack.packet.StanzaError.Condition.service_unavailable ||
-                            cond == org.jivesoftware.smack.packet.StanzaError.Condition.feature_not_implemented ||
-                            cond == org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found
-                        if (!isUnsupported && xep0402Support.explicitXep0402) {
-                            Log.w(TAG, "XEP-0402 fetch failed cleanly without falling back to stale XEP-0048 ($cond): ${err?.message}")
+                        if (!isXep0402UnsupportedError(err)) {
+                            Log.w(TAG, "XEP-0402 fetch failed cleanly without falling back to XEP-0048 ($cond): ${err?.message}")
                             return@withContext Result.failure(
                                 err as? Exception ?: Exception(err?.message ?: "Failed to fetch XEP-0402 bookmarks", err)
                             )
@@ -1417,9 +1508,10 @@ class MultiUserChatManager(
                 }
 
                 val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
-                val bookmarks = bookmarkManager.bookmarkedConferences
+                val freshPrivate = fetchFreshXep0048Bookmarks(conn)?.bookmarkedConferences?.toList()
+                val bookmarks = freshPrivate ?: bookmarkManager.bookmarkedConferences
                 _serverBookmarks.value = bookmarks
-                Log.i(TAG, "Successfully fetched ${bookmarks.size} XEP-0048 bookmarks from server.")
+                Log.i(TAG, "Successfully fetched ${bookmarks.size} XEP-0048 bookmarks from server (fresh=${freshPrivate != null}).")
                 Result.success(bookmarks)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1431,8 +1523,8 @@ class MultiUserChatManager(
     }
 
     /**
-     * Saves a MUC room bookmark to the server, preferring XEP-0402 (PEP Native Bookmarks)
-     * with XEP-0048 compatibility/fallback.
+     * Saves a MUC room bookmark to the server using XEP-0402 (PEP Native Bookmarks) when supported,
+     * falling back to XEP-0048 only when the server does not support XEP-0402.
      */
     suspend fun saveBookmark(
         roomJid: String,
@@ -1456,7 +1548,6 @@ class MultiUserChatManager(
                 val bookmarkName = name.trim().ifEmpty { bareJid.localpartOrNull?.toString() ?: "Room" }
 
                 val xep0402Support = Xep0402BookmarksManager.checkSupport(conn)
-                var savedViaNative = false
                 if (xep0402Support.supported) {
                     val nativeRes = Xep0402BookmarksManager.saveBookmark(
                         conn = conn,
@@ -1466,8 +1557,7 @@ class MultiUserChatManager(
                         nick = nick,
                         password = pass
                     )
-                    savedViaNative = nativeRes.isSuccess
-                    if (savedViaNative) {
+                    if (nativeRes.isSuccess) {
                         val updatedBm = Xep0402BookmarksManager.createBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
                         applyPepBookmarkUpdate(
                             Xep0402BookmarksManager.BookmarkPepUpdate(
@@ -1475,21 +1565,41 @@ class MultiUserChatManager(
                                 retractedJids = emptyList()
                             )
                         )
-                        if (!xep0402Support.hasCompat) {
-                            runCatching {
-                                BookmarkManager.getBookmarkManager(conn)
-                                    .addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
-                            }
-                        }
-                        Log.i(TAG, "Successfully saved XEP-0402 bookmark for $cleanJidStr (autojoin=$autoJoin).")
+                        Log.i(TAG, "Successfully saved XEP-0402 bookmark for $cleanJidStr (autojoin=$autoJoin, hasCompat=${xep0402Support.hasCompat}).")
                         return@withContext Result.success(Unit)
+                    } else {
+                        val err = nativeRes.exceptionOrNull()
+                        if (!isXep0402UnsupportedError(err)) {
+                            Log.w(TAG, "XEP-0402 save failed cleanly without falling back to legacy XEP-0048 for $cleanJidStr: ${err?.message}")
+                            return@withContext Result.failure(
+                                err as? Exception ?: Exception(err?.message ?: "Failed to save XEP-0402 bookmark", err)
+                            )
+                        }
                     }
                 }
 
-                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
-                bookmarkManager.addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
-                runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
-                Log.i(TAG, "Successfully saved XEP-0048 bookmark for $cleanJidStr to server (autojoin=$autoJoin, nativeFallback=$savedViaNative).")
+                // Legacy XEP-0048 path (only when XEP-0402 is genuinely unsupported)
+                val updatedBm = Xep0402BookmarksManager.createBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
+                val freshContainer = fetchFreshXep0048Bookmarks(conn)
+                if (freshContainer != null) {
+                    val existing = freshContainer.bookmarkedConferences.firstOrNull {
+                        it.jid.toString().equals(cleanJidStr, ignoreCase = true)
+                    }
+                    if (existing != null) {
+                        if (existing.isShared) {
+                            return@withContext Result.failure(IllegalArgumentException("Cannot modify shared bookmark"))
+                        }
+                        freshContainer.removeBookmarkedConference(existing)
+                    }
+                    freshContainer.addBookmarkedConference(updatedBm)
+                    org.jivesoftware.smackx.iqprivate.PrivateDataManager.getInstanceFor(conn).setPrivateData(freshContainer)
+                    _serverBookmarks.value = freshContainer.bookmarkedConferences.toList()
+                } else {
+                    val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
+                    bookmarkManager.addBookmarkedConference(bookmarkName, bareJid, autoJoin, nick, pass)
+                    runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
+                }
+                Log.i(TAG, "Successfully saved XEP-0048 bookmark for $cleanJidStr to server (autojoin=$autoJoin).")
                 Result.success(Unit)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1501,8 +1611,8 @@ class MultiUserChatManager(
     }
 
     /**
-     * Removes a MUC room bookmark from the server, preferring XEP-0402 (PEP Native Bookmarks)
-     * with XEP-0048 compatibility/fallback.
+     * Removes a MUC room bookmark from the server using XEP-0402 (PEP Native Bookmarks) when supported,
+     * falling back to XEP-0048 only when the server does not support XEP-0402.
      */
     suspend fun removeBookmark(roomJid: String): Result<Unit> = withContext(Dispatchers.IO) {
         val conn = connectionManager.getRawConnection()
@@ -1525,19 +1635,38 @@ class MultiUserChatManager(
                                 retractedJids = listOf(cleanJidStr)
                             )
                         )
-                        if (!xep0402Support.hasCompat) {
-                            runCatching {
-                                BookmarkManager.getBookmarkManager(conn).removeBookmarkedConference(bareJid)
-                            }
-                        }
                         Log.i(TAG, "Successfully removed XEP-0402 bookmark for $cleanJidStr from server.")
                         return@withContext Result.success(Unit)
+                    } else {
+                        val err = nativeRes.exceptionOrNull()
+                        if (!isXep0402UnsupportedError(err)) {
+                            Log.w(TAG, "XEP-0402 remove failed cleanly without falling back to legacy XEP-0048 for $cleanJidStr: ${err?.message}")
+                            return@withContext Result.failure(
+                                err as? Exception ?: Exception(err?.message ?: "Failed to remove XEP-0402 bookmark", err)
+                            )
+                        }
                     }
                 }
 
-                val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
-                bookmarkManager.removeBookmarkedConference(bareJid)
-                runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
+                // Legacy XEP-0048 path (only when XEP-0402 is genuinely unsupported)
+                val freshContainer = fetchFreshXep0048Bookmarks(conn)
+                if (freshContainer != null) {
+                    val existing = freshContainer.bookmarkedConferences.firstOrNull {
+                        it.jid.toString().equals(cleanJidStr, ignoreCase = true)
+                    }
+                    if (existing != null) {
+                        if (existing.isShared) {
+                            return@withContext Result.failure(IllegalArgumentException("Conference is shared and can't be removed"))
+                        }
+                        freshContainer.removeBookmarkedConference(existing)
+                        org.jivesoftware.smackx.iqprivate.PrivateDataManager.getInstanceFor(conn).setPrivateData(freshContainer)
+                    }
+                    _serverBookmarks.value = freshContainer.bookmarkedConferences.toList()
+                } else {
+                    val bookmarkManager = BookmarkManager.getBookmarkManager(conn)
+                    bookmarkManager.removeBookmarkedConference(bareJid)
+                    runCatching { _serverBookmarks.value = bookmarkManager.bookmarkedConferences }
+                }
                 Log.i(TAG, "Successfully removed XEP-0048 bookmark for $cleanJidStr from server.")
                 Result.success(Unit)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1712,6 +1841,56 @@ class MultiUserChatManager(
     fun isRoomJoined(roomJid: String): Boolean {
         val (key, muc) = findActiveMucEntry(roomJid) ?: return false
         return isMucValidForCurrentSession(key, muc)
+    }
+
+    /**
+     * XEP-0410: MUC Self-Ping to verify whether our occupant session inside [roomJid] is still active on the server.
+     * Clears stale local MUC tracking immediately when the server reports `item-not-found` or `not-acceptable`.
+     */
+    suspend fun performMucSelfPing(roomJid: String): SelfPingOutcome = withContext(Dispatchers.IO) {
+        val conn = connectionManager.getRawConnection() ?: return@withContext SelfPingOutcome.INDETERMINATE
+        if (!conn.isConnected || !conn.isAuthenticated) return@withContext SelfPingOutcome.INDETERMINATE
+
+        val bareRoom = roomJid.trim().substringBefore("/")
+        val norm = bareRoom.lowercase()
+        val entry = findActiveMucEntry(bareRoom) ?: return@withContext SelfPingOutcome.NOT_IN_ROOM
+        val nick = getRoomNickname(bareRoom)
+            ?: conn.user?.resourceOrNull?.toString()
+            ?: return@withContext SelfPingOutcome.NOT_IN_ROOM
+
+        val fullOccupantJid = try {
+            JidCreate.entityFullFrom("$bareRoom/$nick")
+        } catch (_: Exception) {
+            return@withContext SelfPingOutcome.INDETERMINATE
+        }
+
+        return@withContext try {
+            val ping = org.jivesoftware.smackx.ping.packet.Ping(fullOccupantJid)
+            withTimeoutOrNull(8_000L) {
+                conn.sendIqRequestAndWaitForResponse<org.jivesoftware.smack.packet.IQ>(ping)
+            } ?: return@withContext SelfPingOutcome.INDETERMINATE
+            SelfPingOutcome.JOINED
+        } catch (e: org.jivesoftware.smack.XMPPException.XMPPErrorException) {
+            val outcome = classifyMucSelfPingCondition(e.stanzaError?.condition)
+            Log.i(TAG, "XEP-0410 Self-Ping for $fullOccupantJid -> error=${e.stanzaError?.condition}, outcome=$outcome")
+            if (outcome == SelfPingOutcome.NOT_IN_ROOM) {
+                val muc = entry.second
+                runCatching { resetSmackMucLocalState(muc) }
+                val keysToRemove = setOf(roomJid.trim(), bareRoom, norm, entry.first)
+                detachMucListeners(keysToRemove, muc)
+                keysToRemove.forEach {
+                    activeMucs.remove(it)
+                    activeMucConnections.remove(it)
+                }
+                _joinedRooms.value = activeMucs.keys.toSet()
+            }
+            outcome
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "XEP-0410 Self-Ping indeterminate for $fullOccupantJid: ${e.message}")
+            SelfPingOutcome.INDETERMINATE
+        }
     }
 
     /**
@@ -2247,6 +2426,18 @@ class MultiUserChatManager(
             },
             onTopicUpdated = { jid, newTopic ->
                 _topicUpdates.tryEmit(Pair(jid, newTopic))
+            },
+            onMessageCorrection = { rJid, senderNick, sJid, origId, updatedBody, corrTs ->
+                _correctionUpdates.tryEmit(
+                    MucMessageCorrectionEvent(
+                        roomJid = rJid,
+                        senderNickname = senderNick,
+                        senderJid = sJid,
+                        originalId = origId,
+                        newBody = updatedBody,
+                        correctionTimestamp = corrTs
+                    )
+                )
             }
         )
         muc.addMessageListener(mucMessageListener)

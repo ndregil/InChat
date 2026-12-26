@@ -23,6 +23,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Locale
@@ -76,10 +77,26 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
             val resolvedCallId = explicitCallId ?: (data["sid"] ?: remoteMessage.messageId)?.trim()?.takeIf { it.isNotBlank() }
                 ?: java.util.UUID.randomUUID().toString()
 
-            if (hintAccountJidPre != null && callerJid.isNotBlank() &&
-                BlockedContactsManager.isJidBlocked(applicationContext, hintAccountJidPre, callerJid)
+            val resolvedCallAccountJid = runBlocking(Dispatchers.IO) {
+                runCatching {
+                    withTimeoutOrNull(1_500L) {
+                        val db = AppDatabase.getDatabase(applicationContext)
+                        val allAccounts = db.accountDao().getAllAccountsList()
+                        FcmPushManager.hasMultipleAccounts = allAccounts.size > 1
+                        val enabledAccounts = allAccounts.filter { it.isActive }
+                        when {
+                            hintAccountJidPre != null -> hintAccountJidPre
+                            enabledAccounts.size == 1 -> enabledAccounts.first().jid.trim().substringBefore("/").lowercase(Locale.ROOT)
+                            else -> ""
+                        }
+                    }
+                }.getOrNull() ?: hintAccountJidPre.orEmpty()
+            }
+
+            if (resolvedCallAccountJid.isNotBlank() && callerJid.isNotBlank() &&
+                BlockedContactsManager.isJidBlocked(applicationContext, resolvedCallAccountJid, callerJid)
             ) {
-                Log.i(TAG, "[$hintAccountJidPre] Ignoring call FCM push from blocked contact: $callerJid")
+                Log.i(TAG, "[$resolvedCallAccountJid] Ignoring call FCM push from blocked contact: $callerJid")
                 return
             }
 
@@ -94,7 +111,7 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                         state = com.ndregil.inchat.data.model.CallState.INCOMING_RINGING,
                         isVideoEnabled = isVideoCall,
                         isSpeakerOn = isVideoCall,
-                        accountJid = hintAccountJidPre.orEmpty()
+                        accountJid = resolvedCallAccountJid
                     )
                 )
             }
@@ -102,13 +119,12 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
                 runCatching { XmppForegroundService.startServiceIfAccountsEnabled(applicationContext) }
                 runBlocking(Dispatchers.IO) {
                     runCatching {
-                        withTimeout(5_000L) {
-                            XmppRepository.getInstance(applicationContext).performReconnectCheckIfNeeded(
-                                ignoreCooldown = true,
-                                targetAccountJid = hintAccountJidPre,
-                                trigger = "fcm_incoming_call"
-                            )
-                        }
+                        val job = XmppRepository.getInstance(applicationContext).performReconnectCheckAsync(
+                            ignoreCooldown = true,
+                            targetAccountJid = resolvedCallAccountJid.ifBlank { null },
+                            trigger = "fcm_incoming_call"
+                        )
+                        withTimeoutOrNull(8_500L) { job.join() }
                     }
                 }
             }
@@ -117,7 +133,20 @@ class XmppFirebaseMessagingService : FirebaseMessagingService() {
 
         val rawRoomJid = (data["room_jid"] ?: data["roomJid"] ?: data["jid"])?.trim()
         if (rawRoomJid.isNullOrBlank()) {
-            Log.w(TAG, "Ignoring FCM message without valid room_jid")
+            Log.i(TAG, "Received wake-up FCM message without room_jid; triggering background XMPP reconnect check")
+            if (FcmPushManager.isPushEnabled.value && !FcmPushManager.isUserClosedApp(applicationContext)) {
+                runCatching { XmppForegroundService.startServiceIfAccountsEnabled(applicationContext) }
+                runBlocking(Dispatchers.IO) {
+                    runCatching {
+                        val job = XmppRepository.getInstance(applicationContext).performReconnectCheckAsync(
+                            ignoreCooldown = true,
+                            targetAccountJid = hintAccountJidPre,
+                            trigger = "fcm_wakeup"
+                        )
+                        withTimeoutOrNull(8_500L) { job.join() }
+                    }
+                }
+            }
             return
         }
         val roomJid: String = rawRoomJid

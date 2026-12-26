@@ -107,6 +107,69 @@ fun ComplianceSuiteDialog(
             description = strings.compXep0166Desc,
             status = strings.compXep0166Status,
             reference = "Jingle A/V"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0049",
+            title = strings.compXep0049Title,
+            description = strings.compXep0049Desc,
+            status = strings.compXep0049Status,
+            reference = "Private XML"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0085",
+            title = strings.compXep0085Title,
+            description = strings.compXep0085Desc,
+            status = strings.compXep0085Status,
+            reference = "Chat States"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0223",
+            title = strings.compXep0223Title,
+            description = strings.compXep0223Desc,
+            status = strings.compXep0223Status,
+            reference = "Private PEP"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0234 & XEP-0261",
+            title = strings.compXep0234Title,
+            description = strings.compXep0234Desc,
+            status = strings.compXep0234Status,
+            reference = "Jingle File / IBB"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0245",
+            title = strings.compXep0245Title,
+            description = strings.compXep0245Desc,
+            status = strings.compXep0245Status,
+            reference = "Slash Me"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0249",
+            title = strings.compXep0249Title,
+            description = strings.compXep0249Desc,
+            status = strings.compXep0249Status,
+            reference = "Direct MUC Invite"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0308",
+            title = strings.compXep0308Title,
+            description = strings.compXep0308Desc,
+            status = strings.compXep0308Status,
+            reference = "Last Msg Edit"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0398",
+            title = strings.compXep0398Title,
+            description = strings.compXep0398Desc,
+            status = strings.compXep0398Status,
+            reference = "Avatar PEP-vCard"
+        ),
+        ProtocolComplianceItem(
+            standard = "XEP-0410",
+            title = strings.compXep0410Title,
+            description = strings.compXep0410Desc,
+            status = strings.compXep0410Status,
+            reference = "MUC Self-Ping"
         )
     )
 

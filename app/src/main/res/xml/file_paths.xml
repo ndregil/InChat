@@ -3,4 +3,5 @@
     <cache-path name="cache_photos" path="." />
     <cache-path name="cache_updates" path="updates/" />
     <external-files-path name="external_photos" path="." />
+    <files-path name="jingle_received_files" path="jingle_received/" />
 </paths>

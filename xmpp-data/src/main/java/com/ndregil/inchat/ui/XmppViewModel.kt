@@ -244,6 +244,11 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     val callRemoteVideoTrack: StateFlow<org.webrtc.VideoTrack?> = repository.callRemoteVideoTrack
     val callEglBaseContext: org.webrtc.EglBase.Context
         get() = repository.callEglBaseContext
+    val pendingDirectMucInvites: StateFlow<List<com.ndregil.inchat.data.model.DirectMucInvite>> =
+        repository.pendingDirectMucInvites
+    val jingleFileTransfers: StateFlow<List<com.ndregil.inchat.data.model.JingleFileTransferItem>> =
+        repository.jingleFileTransfers
+    val typingUsersByRoom: StateFlow<Map<String, List<String>>> = repository.typingUsersByRoom
 
     val myAvatar: StateFlow<ByteArray?> = combine(
         currentAccount,
@@ -843,11 +848,14 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.filter { it.isGroupChat }
         val matchedKeys = matched.map { roomCompositeKey(it.accountJid, it.jid) }.toSet()
+        val matchedBareJids = matched.map { it.jid.trim().substringBefore("/").lowercase() }.toSet()
         val extraFromConfigs = configs.filter { cfg ->
             val cfgKey = roomCompositeKey(cfg.accountJid, cfg.roomJid)
+            val cfgBare = cfg.roomJid.trim().substringBefore("/").lowercase()
             cfg.isBookmarked && cfg.isGroupChat &&
                 !matchedKeys.contains(cfgKey) &&
-                !pairedConfigKeys.contains(cfgKey)
+                !pairedConfigKeys.contains(cfgKey) &&
+                !(cfg.accountJid.isBlank() && matchedBareJids.contains(cfgBare))
         }.map { cfg ->
             XmppRoom(
                 jid = cfg.roomJid,
@@ -1781,11 +1789,40 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Active input text & keyboard cursor/selection tracking
+    val editingMessage = MutableStateFlow<XmppMessage?>(null)
     val currentInputText = MutableStateFlow("")
     val currentInputSelection = MutableStateFlow(0 to 0)
     private val _pendingInputCursor = MutableStateFlow<Pair<Long, Int>?>(null)
     val pendingInputCursor: StateFlow<Pair<Long, Int>?> = _pendingInputCursor.asStateFlow()
     private var inputCursorSeq = 0L
+
+    fun startEditingMessage(msg: XmppMessage) {
+        replyingToMessage.value = null
+        lastReplyMentionPrefix = null
+        editingMessage.value = msg
+        val initial = msg.body
+        currentInputText.value = initial
+        currentInputSelection.value = initial.length to initial.length
+        inputCursorSeq += 1L
+        _pendingInputCursor.value = inputCursorSeq to initial.length
+        _inputFocusTrigger.value = _inputFocusTrigger.value + 1
+    }
+
+    fun cancelEditingMessage() {
+        editingMessage.value = null
+        currentInputText.value = ""
+        resetInputCursor()
+    }
+
+    fun notifyTypingChanged(newText: String) {
+        val room = activeRoom.value ?: return
+        val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
+        repository.onUserTypingChanged(
+            roomJid = room.jid,
+            isComposing = newText.isNotBlank(),
+            accountJid = acct.ifBlank { null }
+        )
+    }
 
     fun updateInputSelection(start: Int, end: Int) {
         currentInputSelection.value = start.coerceAtLeast(0) to end.coerceAtLeast(0)
@@ -1996,6 +2033,24 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         if (trimmed.isBlank()) return
 
         val acct = room.accountJid.ifBlank { resolveSelectedAccount(room.jid) }
+        val activeEdit = editingMessage.value
+        if (activeEdit != null) {
+            editingMessage.value = null
+            currentInputText.value = ""
+            resetInputCursor()
+            val acctArg = acct.ifBlank { null }
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.editMessage(
+                    roomJid = room.jid,
+                    targetMessage = activeEdit,
+                    newBody = trimmed,
+                    accountJid = acctArg
+                ).onFailure { err ->
+                    autoJoinToastStatus.value = err.localizedMessage ?: "Gagal mengedit pesan."
+                }
+            }
+            return
+        }
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val sig = "$acct|${room.jid.lowercase()}" to trimmed
         if (lastSentSignature == sig && (nowMs - lastSentElapsedMs) < 400L) {
@@ -2096,6 +2151,77 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 SendMessageOutcome.Sent -> Unit
             }
         }
+    }
+
+    fun sendDirectMucInvite(
+        targetJid: String,
+        roomJid: String,
+        reason: String? = null,
+        accountJid: String? = null,
+        onComplete: ((Boolean, String?) -> Unit)? = null
+    ) {
+        val acct = resolveSelectedAccount(roomJid, accountJid)
+        viewModelScope.launch {
+            val res = repository.sendDirectMucInvite(
+                targetJid = targetJid,
+                roomJid = roomJid,
+                reason = reason,
+                accountJid = acct.ifBlank { null }
+            )
+            res.onSuccess {
+                onComplete?.invoke(true, null)
+            }.onFailure { err ->
+                onComplete?.invoke(false, err.localizedMessage ?: "Gagal mengirim undangan.")
+            }
+        }
+    }
+
+    fun acceptDirectMucInvite(invite: com.ndregil.inchat.data.model.DirectMucInvite) {
+        viewModelScope.launch {
+            repository.acceptDirectMucInvite(invite).onSuccess {
+                selectRoom(invite.roomJid, invite.accountJid.ifBlank { null })
+            }.onFailure { err ->
+                autoJoinToastStatus.value = err.localizedMessage ?: "Gagal bergabung ke room undangan."
+            }
+        }
+    }
+
+    fun declineDirectMucInvite(invite: com.ndregil.inchat.data.model.DirectMucInvite) {
+        repository.declineDirectMucInvite(invite.id, invite.accountJid.ifBlank { null })
+    }
+
+    fun sendFileViaJingleP2p(
+        peerJid: String,
+        uri: android.net.Uri,
+        fileName: String? = null,
+        mimeType: String? = null,
+        accountJid: String? = null
+    ) {
+        val acct = resolveSelectedAccount(peerJid, accountJid)
+        viewModelScope.launch {
+            val res = repository.sendFileViaJingleP2p(
+                peerJid = peerJid,
+                fileUri = uri,
+                fileName = fileName,
+                mimeType = mimeType,
+                accountJid = acct.ifBlank { null }
+            )
+            res.onFailure { err ->
+                autoJoinToastStatus.value = err.localizedMessage ?: "Gagal mengirim file via Jingle P2P."
+            }
+        }
+    }
+
+    fun acceptJingleFileTransfer(sid: String, accountJid: String? = null) {
+        repository.acceptJingleFileTransfer(sid, accountJid)
+    }
+
+    fun declineJingleFileTransfer(sid: String, accountJid: String? = null) {
+        repository.declineJingleFileTransfer(sid, accountJid)
+    }
+
+    fun dismissJingleFileTransfer(sid: String, accountJid: String? = null) {
+        repository.dismissJingleFileTransfer(sid, accountJid)
     }
 
     private fun resolveWhisperRoomTarget(
@@ -2378,7 +2504,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = repository.initiateCall(room.jid, callType, myNick, targetNick, accountJid = acct.ifBlank { null })
             result.onFailure { err ->
-                autoJoinToastStatus.value = err.localizedMessage ?: "Gagal memulai panggilan."
+                autoJoinToastStatus.value = err.localizedMessage ?: activeStrings().vmCallStartFailedDefault
             }
         }
     }
@@ -2388,7 +2514,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = repository.initiate1on1Call(targetJid, nickname, callType, accountJid = acct.ifBlank { null })
             result.onFailure { err ->
-                autoJoinToastStatus.value = err.localizedMessage ?: "Gagal memulai panggilan."
+                autoJoinToastStatus.value = err.localizedMessage ?: activeStrings().vmCallStartFailedDefault
             }
         }
     }
@@ -2483,11 +2609,9 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
     fun acceptIncomingCallFromNotification(callId: String? = null, accountJid: String? = null) {
         if (repository.acceptCallById(callId, accountJid)) return
         viewModelScope.launch {
-            kotlinx.coroutines.withTimeoutOrNull(6_000L) {
-                repository.currentCall.first { call ->
-                    call != null &&
-                        call.state == com.ndregil.inchat.data.model.CallState.INCOMING_RINGING &&
-                        (callId.isNullOrBlank() || call.callId == callId)
+            kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                repository.currentCall.first { _ ->
+                    repository.acceptCallById(callId, accountJid)
                 }
             }
             repository.acceptCallById(callId, accountJid)
