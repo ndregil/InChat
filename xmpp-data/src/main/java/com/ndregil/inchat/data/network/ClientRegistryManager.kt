@@ -202,6 +202,7 @@ object ClientRegistryManager {
     private val nodeLookupMemo = ConcurrentHashMap<String, MemoizedDef>()
     private val dynamicIconCache = ConcurrentHashMap<String, Int>()
 
+    private const val MAX_IN_FLIGHT_AUTO_PROBES = 24
     private val discoFallbackSemaphore = Semaphore(3)
 
     private val STANDALONE_BOT_REGEX = Regex("(?i)(?:^|[^a-z0-9])bot(?:$|[^a-z0-9])")
@@ -2086,6 +2087,10 @@ object ClientRegistryManager {
 
         inFlightPeerQueries[peerKey]?.let { existingDeferred ->
             return@withContext runCatching { existingDeferred.await() }.getOrNull()
+        }
+
+        if (inFlightPeerQueries.size >= MAX_IN_FLIGHT_AUTO_PROBES) {
+            return@withContext null
         }
 
         val deferred = CompletableDeferred<ClientCaps?>()

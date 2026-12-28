@@ -573,6 +573,8 @@ class XmppRepository(
     private var activeSelectedRoomPair: Pair<String, String>? = null
     @Volatile
     private var showRoomPresenceMessages: Boolean = false
+    private val lastPersistedOccupantCounts = ConcurrentHashMap<String, Int>()
+    private val lastPersistedOccupantRoles = ConcurrentHashMap<String, Pair<com.ndregil.inchat.data.model.OccupantRole, com.ndregil.inchat.data.model.OccupantAffiliation>>()
     private var currentAppLanguage = "system"
 
     fun setActiveSelectedRoom(roomJid: String?, accountJid: String? = null) {
@@ -1441,17 +1443,30 @@ class XmppRepository(
                 }
             } catch (_: Exception) {}
         }
+        @OptIn(FlowPreview::class)
         scope.launch {
             try {
                 session.smackMucManager.roomOccupants.collect { occupantsMap ->
                     refreshAggregateOccupants()
+                    val seenRooms = mutableSetOf<String>()
                     occupantsMap.forEach { (roomJid, occupants) ->
+                        val normRoom = normalizeBareJid(roomJid)
+                        if (!seenRooms.add(normRoom)) return@forEach
+                        val cacheKey = "$acctKey|$normRoom"
                         if (occupants.isNotEmpty()) {
-                            database.roomDao().updateOccupantCountForAccount(acctKey, roomJid, occupants.size)
+                            val prevCount = lastPersistedOccupantCounts[cacheKey]
+                            if (prevCount != occupants.size) {
+                                lastPersistedOccupantCounts[cacheKey] = occupants.size
+                                database.roomDao().updateOccupantCountForAccount(acctKey, normRoom, occupants.size)
+                            }
                         }
                         val me = occupants.find { it.isMe }
                         if (me != null) {
-                            database.roomDao().updateOccupantRoleAndAffiliationForAccount(acctKey, roomJid, me.role, me.affiliation)
+                            val rolePair = Pair(me.role, me.affiliation)
+                            if (lastPersistedOccupantRoles[cacheKey] != rolePair) {
+                                lastPersistedOccupantRoles[cacheKey] = rolePair
+                                database.roomDao().updateOccupantRoleAndAffiliationForAccount(acctKey, normRoom, me.role, me.affiliation)
+                            }
                         }
                     }
                 }
@@ -2384,15 +2399,20 @@ class XmppRepository(
         return mapRoomMessageEntitiesFlow(roomJid, resolvedAcct, roomFlow)
     }
 
+    @OptIn(FlowPreview::class)
     private fun mapRoomMessageEntitiesFlow(
         roomJid: String,
         resolvedAcct: String,
         roomFlow: Flow<List<com.ndregil.inchat.data.local.entity.MessageEntity>>
     ): Flow<List<XmppMessage>> {
+        val debouncedCapsRevision = kotlinx.coroutines.flow.flow {
+            emit(ClientRegistryManager.capsRevision.value)
+            ClientRegistryManager.capsRevision.drop(1).debounce(250L).collect { emit(it) }
+        }
         return combine(
             roomFlow,
             translationPreferencesManager.translationPreferences.distinctUntilChanged(),
-            ClientRegistryManager.capsRevision
+            debouncedCapsRevision
         ) { entities, prefs, _ ->
             val list = entities ?: emptyList()
             val acctOwner = normalizeBareJid(list.firstOrNull()?.accountJid).ifBlank { resolvedAcct }
@@ -4545,6 +4565,9 @@ class XmppRepository(
     }
 
     private suspend fun processIncomingMessage(msg: XmppMessage, accountJid: String = msg.accountJid) {
+        if (!showRoomPresenceMessages && isPresenceEventType(msg.messageType)) {
+            return
+        }
         val acct = normalizeBareJid(accountJid.ifBlank { msg.accountJid }).ifBlank {
             resolveAccountForRoom(msg.roomJid, null)
         }

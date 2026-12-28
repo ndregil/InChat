@@ -132,7 +132,7 @@ fun OccupantRosterSheet(
     var selectedCapsOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
     var selectedActionOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
 
-    val myOccupant = occupants.find { it.isMe }
+    val myOccupant = remember(occupants) { occupants.find { it.isMe } }
     val effectiveMyRole = myOccupant?.role ?: myFallbackRole
     val effectiveMyAffiliation = myOccupant?.affiliation ?: myFallbackAffiliation
     val isMyUserOwner = effectiveMyRole == OccupantRole.OWNER || effectiveMyAffiliation == OccupantAffiliation.OWNER
@@ -142,16 +142,31 @@ fun OccupantRosterSheet(
     var searchQuery by remember { mutableStateOf("") }
     var selectedRoleFilter by remember { mutableStateOf<String?>(null) } // null = All, "admin" = Owner/Admin/Moderator, "member" = Member/Participant, "visitor" = Visitor
 
-    val onlineCount = occupants.count { it.presence == UserPresence.ONLINE || it.presence == UserPresence.CHAT }
-    val awayCount = occupants.count { it.presence == UserPresence.AWAY || it.presence == UserPresence.XA }
-    val dndCount = occupants.count { it.presence == UserPresence.DND }
+    val (onlineCount, awayCount, dndCount) = remember(occupants) {
+        var online = 0
+        var away = 0
+        var dnd = 0
+        for (occ in occupants) {
+            when (occ.presence) {
+                UserPresence.ONLINE, UserPresence.CHAT -> online++
+                UserPresence.AWAY, UserPresence.XA -> away++
+                UserPresence.DND -> dnd++
+                UserPresence.OFFLINE -> {}
+            }
+        }
+        Triple(online, away, dnd)
+    }
 
     val filteredOccupants = remember(occupants, searchQuery, selectedRoleFilter) {
-        val filtered = occupants.filter { occ ->
-            val matchesSearch = searchQuery.isBlank() ||
-                occ.nickname.contains(searchQuery, ignoreCase = true) ||
-                occ.statusText.contains(searchQuery, ignoreCase = true) ||
-                occ.jid.contains(searchQuery, ignoreCase = true)
+        val trimmedQuery = searchQuery.trim()
+        val seenNicknames = HashSet<String>(occupants.size * 2)
+        val filtered = ArrayList<RoomOccupant>(occupants.size)
+        for (occ in occupants) {
+            val matchesSearch = trimmedQuery.isEmpty() ||
+                occ.nickname.contains(trimmedQuery, ignoreCase = true) ||
+                occ.statusText.contains(trimmedQuery, ignoreCase = true) ||
+                occ.jid.contains(trimmedQuery, ignoreCase = true)
+            if (!matchesSearch) continue
 
             val matchesRole = when (selectedRoleFilter) {
                 "admin" -> occ.role == OccupantRole.OWNER || occ.role == OccupantRole.ADMIN || occ.role == OccupantRole.MODERATOR || occ.affiliation == OccupantAffiliation.OWNER || occ.affiliation == OccupantAffiliation.ADMIN
@@ -159,9 +174,11 @@ fun OccupantRosterSheet(
                 "visitor" -> occ.role == OccupantRole.VISITOR
                 else -> true
             }
-            matchesSearch && matchesRole
+            if (matchesRole && seenNicknames.add(occ.nickname)) {
+                filtered.add(occ)
+            }
         }
-        filtered.sortedWith(
+        filtered.sortWith(
             compareBy<RoomOccupant> { occupant ->
                 val isOwner = occupant.role == OccupantRole.OWNER || occupant.affiliation == OccupantAffiliation.OWNER
                 val isAdmin = !isOwner && (occupant.role == OccupantRole.ADMIN || occupant.affiliation == OccupantAffiliation.ADMIN)
@@ -174,6 +191,7 @@ fun OccupantRosterSheet(
                 }
             }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.nickname }
         )
+        filtered
     }
 
     val isClayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -415,7 +433,7 @@ fun OccupantRosterSheet(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                items(filteredOccupants.distinctBy { it.nickname }, key = { it.nickname }) { occupant ->
+                items(filteredOccupants, key = { it.nickname }) { occupant ->
                     OccupantItemRow(
                         occupant = occupant,
                         isOwnerOrAdmin = isOwnerOrAdmin,
