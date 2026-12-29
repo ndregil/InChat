@@ -1768,58 +1768,59 @@ fun VCardProfileDialog(
     ClayAlertDialog(
         onDismissRequest = onDismiss,
         accentGlow = senderColor,
-        title = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(130.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(senderColor.copy(alpha = 0.2f))
-                        .border(1.5.dp, senderColor, RoundedCornerShape(16.dp))
-                        .clickable { if (avatarBitmap != null) showFullPhoto = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (avatarBitmap != null) {
-                        Image(
-                            bitmap = avatarBitmap,
-                            contentDescription = "${strings.vcardPhotoDesc} ${message.senderNickname}",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(16.dp)),
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                        )
-                    } else {
-                        Text(
-                            text = message.senderNickname.take(1).uppercase(Locale.getDefault()),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 32.sp,
-                            color = senderColor
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = message.senderNickname,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp
-                )
-                Text(
-                    text = "@${message.senderNickname}",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        },
+        title = null,
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(120.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(senderColor.copy(alpha = 0.2f))
+                            .border(1.5.dp, senderColor, RoundedCornerShape(16.dp))
+                            .clickable { if (avatarBitmap != null) showFullPhoto = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (avatarBitmap != null) {
+                            Image(
+                                bitmap = avatarBitmap,
+                                contentDescription = "${strings.vcardPhotoDesc} ${message.senderNickname}",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(16.dp)),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                            )
+                        } else {
+                            Text(
+                                text = message.senderNickname.take(1).uppercase(Locale.getDefault()),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 32.sp,
+                                color = senderColor
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = message.senderNickname,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "@${message.senderNickname}",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                 Column(modifier = Modifier.fillMaxWidth()) {

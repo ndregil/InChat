@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -528,8 +529,24 @@ internal fun PrimaryDialogsHost(
         } else {
             occupant.nickname
         }
-        val org = vCard?.organization ?: "-"
-        val email = vCard?.emailHome ?: vCard?.emailWork ?: "-"
+        val vCardFullName = vCard?.getField("FN")?.trim().orEmpty()
+        val vCardBio = vCard?.getField("DESC")?.trim().orEmpty()
+        val vCardOrg = vCard?.organization?.trim().orEmpty()
+        val vCardOrgUnit = vCard?.organizationUnit?.trim().orEmpty()
+        val vCardTitle = vCard?.getField("TITLE")?.trim().orEmpty()
+        val vCardRole = vCard?.getField("ROLE")?.trim().orEmpty()
+        val vCardEmailHome = vCard?.emailHome?.trim().orEmpty()
+        val vCardEmailWork = vCard?.emailWork?.trim().orEmpty()
+        val vCardPhoneHome = (vCard?.getPhoneHome("VOICE")?.takeIf { it.isNotBlank() }
+            ?: vCard?.getPhoneHome("CELL")).orEmpty().trim()
+        val vCardPhoneWork = (vCard?.getPhoneWork("VOICE")?.takeIf { it.isNotBlank() }
+            ?: vCard?.getPhoneWork("CELL")).orEmpty().trim()
+        val vCardWebsite = vCard?.getField("URL")?.trim().orEmpty()
+        val vCardBirthday = vCard?.getField("BDAY")?.trim().orEmpty()
+        val vCardCity = vCard?.getAddressFieldHome("LOCALITY")?.trim().orEmpty()
+        val vCardCountry = vCard?.getAddressFieldHome("CTRY")?.trim().orEmpty()
+        val orgDisplay = vCardOrg.ifBlank { "-" }
+        val primaryEmailDisplay = vCardEmailHome.ifBlank { vCardEmailWork }.ifBlank { "-" }
         val fallbackAvatarKey = if (occupant.isMe && resolvedOwnAccountJid.contains("@")) {
             resolvedOwnAccountJid.trim().substringBefore("/").lowercase()
         } else {
@@ -544,83 +561,169 @@ internal fun PrimaryDialogsHost(
                 onSetSelectedProfileOccupant(null)
                 onRestoreOccupantMenuIfPending()
             },
-            title = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(130.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
-                            .clickable { if (avatarBytes != null) showFullPhoto = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val occupantBmp = rememberAvatarBitmap(avatarBytes)
-                        if (occupantBmp != null) {
-                            Image(
-                                bitmap = occupantBmp,
-                                contentDescription = "${strings.profilePhotoOfPrefix} ${occupant.nickname}",
-                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Text(
-                                text = occupant.nickname.take(1).uppercase(Locale.getDefault()),
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = displayName,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Text(
-                        text = "@${occupant.nickname}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            },
+            title = null,
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("profile_info_scroll_column"),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(120.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
+                                .clickable { if (avatarBytes != null) showFullPhoto = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val occupantBmp = rememberAvatarBitmap(avatarBytes)
+                            if (occupantBmp != null) {
+                                Image(
+                                    bitmap = occupantBmp,
+                                    contentDescription = "${strings.profilePhotoOfPrefix} ${occupant.nickname}",
+                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Text(
+                                    text = occupant.nickname.take(1).uppercase(Locale.getDefault()),
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = displayName,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "@${occupant.nickname}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.presenceStatusLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(occupant.statusText.ifBlank { occupant.presence.name }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    ProfileInfoField(
+                        label = strings.presenceStatusLabel,
+                        value = occupant.statusText.ifBlank { occupant.presence.name },
+                        emphasize = true
+                    )
+                    ProfileInfoField(
+                        label = strings.roomRoleLabel,
+                        value = "${occupant.role.name} (${occupant.affiliation.name})"
+                    )
+                    if (vCardFullName.isNotBlank() && !vCardFullName.equals(displayName, ignoreCase = true)) {
+                        ProfileInfoField(
+                            label = strings.vcardFullNameLabel,
+                            value = vCardFullName
+                        )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.roomRoleLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${occupant.role.name} (${occupant.affiliation.name})", style = MaterialTheme.typography.bodyMedium)
+                    if (vCardBio.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardBioLabel,
+                            value = vCardBio
+                        )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.organizationLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(org, style = MaterialTheme.typography.bodyMedium)
+                    ProfileInfoField(
+                        label = strings.organizationLabel,
+                        value = orgDisplay
+                    )
+                    if (vCardOrgUnit.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardOrgUnitLabel,
+                            value = vCardOrgUnit
+                        )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.emailLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(email, style = MaterialTheme.typography.bodyMedium)
+                    if (vCardTitle.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardTitleLabel,
+                            value = vCardTitle
+                        )
                     }
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(strings.jidXmppAddressLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(effectiveJid, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    if (vCardRole.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardRoleLabel,
+                            value = vCardRole
+                        )
                     }
+                    if (vCardEmailHome.isNotBlank() && vCardEmailWork.isNotBlank() && !vCardEmailHome.equals(vCardEmailWork, ignoreCase = true)) {
+                        ProfileInfoField(
+                            label = strings.vcardEmailHomeLabel,
+                            value = vCardEmailHome
+                        )
+                        ProfileInfoField(
+                            label = strings.vcardEmailWorkLabel,
+                            value = vCardEmailWork
+                        )
+                    } else {
+                        ProfileInfoField(
+                            label = strings.emailLabel,
+                            value = primaryEmailDisplay
+                        )
+                    }
+                    if (vCardPhoneHome.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardPhoneHomeLabel,
+                            value = vCardPhoneHome
+                        )
+                    }
+                    if (vCardPhoneWork.isNotBlank() && !vCardPhoneWork.equals(vCardPhoneHome, ignoreCase = true)) {
+                        ProfileInfoField(
+                            label = strings.vcardPhoneWorkLabel,
+                            value = vCardPhoneWork
+                        )
+                    }
+                    if (vCardWebsite.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardWebsiteLabel,
+                            value = vCardWebsite
+                        )
+                    }
+                    if (vCardBirthday.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardBirthdayLabel,
+                            value = vCardBirthday
+                        )
+                    }
+                    if (vCardCity.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardCityLabel,
+                            value = vCardCity
+                        )
+                    }
+                    if (vCardCountry.isNotBlank()) {
+                        ProfileInfoField(
+                            label = strings.vcardCountryLabel,
+                            value = vCardCountry
+                        )
+                    }
+                    ProfileInfoField(
+                        label = strings.jidXmppAddressLabel,
+                        value = effectiveJid.ifBlank { "-" }
+                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onSetSelectedProfileOccupant(null)
-                    onRestoreOccupantMenuIfPending()
-                }) {
+                TextButton(
+                    onClick = {
+                        onSetSelectedProfileOccupant(null)
+                        onRestoreOccupantMenuIfPending()
+                    },
+                    modifier = Modifier.testTag("profile_info_close_button")
+                ) {
                     Text(strings.close)
                 }
             },
@@ -657,6 +760,30 @@ internal fun PrimaryDialogsHost(
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun ProfileInfoField(
+    label: String,
+    value: String,
+    emphasize: Boolean = false
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 
