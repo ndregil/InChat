@@ -186,7 +186,12 @@ class MainActivity : ComponentActivity() {
                         MultiRoomMainScreen(
                             viewModel = viewModel,
                             initialNavIndex = initialNav,
-                            initialAccountTab = initialTab
+                            initialAccountTab = initialTab,
+                            onExitOnboarding = if (onboardingTarget != null && savedAccounts.isEmpty() && currentAccount.jid.isBlank()) {
+                                { onboardingTarget = null }
+                            } else {
+                                null
+                            }
                         )
 
                         // Clear onboarding state once successfully logged in or when saved accounts exist

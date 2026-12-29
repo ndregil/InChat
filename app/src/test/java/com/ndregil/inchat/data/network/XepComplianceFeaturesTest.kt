@@ -60,6 +60,55 @@ class XepComplianceFeaturesTest {
     }
 
     @Test
+    fun xep0249_isValidBareJidRejectsMalformedInputs() {
+        assertTrue(Xep0249DirectInviteManager.isValidBareJid("alice@example.com"))
+        assertTrue(Xep0249DirectInviteManager.isValidBareJid("alice@example.com/phone"))
+        assertTrue(Xep0249DirectInviteManager.isValidBareJid("user@localhost"))
+        assertFalse(Xep0249DirectInviteManager.isValidBareJid(""))
+        assertFalse(Xep0249DirectInviteManager.isValidBareJid("@"))
+        assertFalse(Xep0249DirectInviteManager.isValidBareJid("alice@"))
+        assertFalse(Xep0249DirectInviteManager.isValidBareJid("@example.com"))
+        assertFalse(Xep0249DirectInviteManager.isValidBareJid("a b@example.com"))
+        assertFalse(Xep0249DirectInviteManager.isValidBareJid("alice@domain"))
+        assertFalse(Xep0249DirectInviteManager.isValidBareJid("a@b@example.com"))
+    }
+
+    @Test
+    fun xep0045_parseMediatedInviteExtractsRoomInviterPasswordAndReason() {
+        val mucUser = org.jivesoftware.smackx.muc.packet.MUCUser().apply {
+            password = "secret"
+            invite = org.jivesoftware.smackx.muc.packet.MUCUser.Invite(
+                "Please join",
+                JidCreate.entityFrom("alice@example.com/desktop"),
+                JidCreate.entityBareFrom("bob@example.com")
+            )
+        }
+        val msg = MessageBuilder.buildMessage("inv-med-1")
+            .from(JidCreate.entityBareFrom("team@conference.example.com"))
+            .to(JidCreate.entityBareFrom("bob@example.com"))
+            .addExtension(mucUser)
+            .build()
+
+        val invite = Xep0249DirectInviteManager.parseMediatedInvite(msg, "bob@example.com", receivedAt = 999L)
+        assertNotNull(invite)
+        assertEquals("team@conference.example.com", invite!!.roomJid)
+        assertEquals("alice@example.com", invite.fromJid)
+        assertEquals("secret", invite.password)
+        assertEquals("Please join", invite.reason)
+        assertTrue(invite.isMediated)
+        assertEquals("inv-med-1", invite.id)
+    }
+
+    @Test
+    fun xep0249_staleInviteCutoffAllowsOfflineInvitesWithin24Hours() {
+        val now = 100_000_000L
+        assertFalse(Xep0249DirectInviteManager.isStaleInviteTimestamp(null, now))
+        assertFalse(Xep0249DirectInviteManager.isStaleInviteTimestamp(now - 3_600_000L, now))
+        assertFalse(Xep0249DirectInviteManager.isStaleInviteTimestamp(now - 23 * 3_600_000L, now))
+        assertTrue(Xep0249DirectInviteManager.isStaleInviteTimestamp(now - 25 * 3_600_000L, now))
+    }
+
+    @Test
     fun xep0410_classifyMucSelfPingConditionFollowsSpec() {
         assertEquals(
             MultiUserChatManager.Companion.SelfPingOutcome.JOINED,
@@ -273,5 +322,125 @@ class XepComplianceFeaturesTest {
         assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.conflict))
         assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(StanzaError.Condition.bad_request))
         assertFalse(Xep0402BookmarksManager.isPepNodeUnsupportedCondition(null))
+    }
+
+    @Test
+    fun xep0352_resolveDesiredActiveKeepsStreamActiveInForegroundOrDuringCall() {
+        assertEquals("urn:xmpp:csi:0", Xep0352CsiManager.NS_CSI)
+        assertTrue(Xep0352CsiManager.resolveDesiredActive(isAppInForeground = true, hasActiveCall = false))
+        assertTrue(Xep0352CsiManager.resolveDesiredActive(isAppInForeground = true, hasActiveCall = true))
+        assertTrue(Xep0352CsiManager.resolveDesiredActive(isAppInForeground = false, hasActiveCall = true))
+        assertFalse(Xep0352CsiManager.resolveDesiredActive(isAppInForeground = false, hasActiveCall = false))
+    }
+
+    @Test
+    fun xep0352_shouldSendStateEnforcesSupportAuthDeduplicationAndForceSync() {
+        assertFalse(
+            Xep0352CsiManager.shouldSendState(
+                isServerSupported = false,
+                isAuthenticated = true,
+                lastSentActive = null,
+                desiredActive = false
+            )
+        )
+        assertFalse(
+            Xep0352CsiManager.shouldSendState(
+                isServerSupported = true,
+                isAuthenticated = false,
+                lastSentActive = null,
+                desiredActive = false
+            )
+        )
+        assertTrue(
+            Xep0352CsiManager.shouldSendState(
+                isServerSupported = true,
+                isAuthenticated = true,
+                lastSentActive = null,
+                desiredActive = false
+            )
+        )
+        assertFalse(
+            Xep0352CsiManager.shouldSendState(
+                isServerSupported = true,
+                isAuthenticated = true,
+                lastSentActive = false,
+                desiredActive = false
+            )
+        )
+        assertTrue(
+            Xep0352CsiManager.shouldSendState(
+                isServerSupported = true,
+                isAuthenticated = true,
+                lastSentActive = false,
+                desiredActive = true
+            )
+        )
+        assertTrue(
+            Xep0352CsiManager.shouldSendState(
+                isServerSupported = true,
+                isAuthenticated = true,
+                lastSentActive = true,
+                desiredActive = true,
+                forceSync = true
+            )
+        )
+    }
+
+    @Test
+    fun xep0352_csiManagersRemainIsolatedPerAccount() {
+        val managerA = Xep0352CsiManager(XmppConnectionManager(), "alice@example.com")
+        val managerB = Xep0352CsiManager(XmppConnectionManager(), "bob@example.org")
+
+        assertFalse(managerA.isSupported.value)
+        assertFalse(managerB.isSupported.value)
+        assertNull(managerA.currentStateActive.value)
+        assertNull(managerB.currentStateActive.value)
+
+        // Release one account manager; the other remains independently usable/resettable.
+        managerA.release()
+        managerB.reset()
+        assertFalse(managerA.syncState(desiredActive = true))
+        assertFalse(managerB.checkServerSupport())
+        assertNull(managerB.currentStateActive.value)
+    }
+
+    @Test
+    fun mucPresence_realJidShownOnlyForModeratorsAndExcludesRoomJid() {
+        val room = "lounge@conference.example.com"
+
+        assertNull(MultiUserChatManager.extractDistinctRealJid(null, room))
+        assertNull(MultiUserChatManager.extractDistinctRealJid("", room))
+        assertNull(MultiUserChatManager.extractDistinctRealJid("not-a-jid", room))
+        assertNull(MultiUserChatManager.extractDistinctRealJid("$room/andi", room))
+        assertEquals("andi@example.com/phone", MultiUserChatManager.extractDistinctRealJid("andi@example.com/phone", room))
+        assertEquals("andi@example.com", MultiUserChatManager.extractDistinctRealJid("andi@example.com", room))
+
+        assertEquals(
+            "andi (andi@example.com/phone)",
+            MultiUserChatManager.formatPresenceDisplayNick(
+                nick = "andi",
+                realJid = "andi@example.com/phone",
+                isSelfModerator = true,
+                roomBareJid = room
+            )
+        )
+        assertEquals(
+            "andi",
+            MultiUserChatManager.formatPresenceDisplayNick(
+                nick = "andi",
+                realJid = "andi@example.com/phone",
+                isSelfModerator = false,
+                roomBareJid = room
+            )
+        )
+        assertEquals(
+            "andi",
+            MultiUserChatManager.formatPresenceDisplayNick(
+                nick = "andi",
+                realJid = "$room/andi",
+                isSelfModerator = true,
+                roomBareJid = room
+            )
+        )
     }
 }

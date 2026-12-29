@@ -302,12 +302,6 @@ fun RoomDirectoryScreen(
         }
     }
 
-    BackHandler(enabled = isSearchOpen) {
-        isSearchOpen = false
-        keyboardController?.hide()
-        focusManager.clearFocus()
-    }
-
     LaunchedEffect(isSearchOpen) {
         if (isSearchOpen) {
             searchFieldValue = TextFieldValue(
@@ -346,6 +340,37 @@ fun RoomDirectoryScreen(
             onDiscoServerForAccount(target, node, acctArg)
         } else {
             onDiscoServer(target, node)
+        }
+    }
+
+    BackHandler(
+        enabled = isSearchOpen || isDiscoFilterOpen || isLocalServiceFilterOpen || discoHistoryRaw.isNotEmpty()
+    ) {
+        when {
+            isSearchOpen -> {
+                isSearchOpen = false
+                keyboardController?.hide()
+                focusManager.clearFocus()
+            }
+            isDiscoFilterOpen -> {
+                isDiscoFilterOpen = false
+                discoFilterQuery = ""
+            }
+            isLocalServiceFilterOpen -> {
+                isLocalServiceFilterOpen = false
+                localServiceFilterQuery = ""
+            }
+            discoHistoryRaw.isNotEmpty() -> {
+                val mutable = ArrayList(discoHistoryRaw)
+                val backRaw = mutable.removeAt(mutable.lastIndex)
+                discoHistoryRaw = mutable
+                val backTarget = decodeHistoryEntry(backRaw)
+                discoInput = backTarget.first
+                discoFilterQuery = ""
+                isDiscoFilterOpen = false
+                activeDiscoNode = backTarget.second
+                dispatchDiscoServer(backTarget.first, backTarget.second)
+            }
         }
     }
 

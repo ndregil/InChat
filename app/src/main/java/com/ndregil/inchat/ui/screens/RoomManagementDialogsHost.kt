@@ -22,7 +22,8 @@ internal fun RoomManagementDialogsHost(
     isConfigNicknameOnly: Boolean,
     roomConfigInfo: RoomInfo?,
     onClearConfigNicknameOnly: () -> Unit,
-    onClearRoomConfigInfo: () -> Unit
+    onClearRoomConfigInfo: () -> Unit,
+    onAdminPanelDismissed: () -> Unit = {}
 ) {
     val isRoomConfigOpen by viewModel.isRoomConfigOpen.collectAsStateWithLifecycle()
     val isAdminPanelOpen by viewModel.isAdminPanelOpen.collectAsStateWithLifecycle()
@@ -194,6 +195,7 @@ internal fun RoomManagementDialogsHost(
                 onDismiss = {
                     viewModel.isAdminPanelOpen.value = false
                     viewModel.clearTargetManagementRoom()
+                    onAdminPanelDismissed()
                 },
                 myRole = adminRoom.myRole,
                 myAffiliation = adminRoom.myAffiliation,

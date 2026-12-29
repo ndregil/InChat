@@ -222,9 +222,16 @@ object FcmPushManager {
     @Volatile
     private var isInitialized = false
 
+    private val _appInForegroundFlow = MutableStateFlow(false)
+    val appInForegroundFlow: StateFlow<Boolean> = _appInForegroundFlow.asStateFlow()
+
     // Managed by ProcessLifecycleOwner (ON_START / ON_STOP) in InChatApplication
     @Volatile
     var isAppInForeground: Boolean = false
+        set(value) {
+            field = value
+            _appInForegroundFlow.value = value
+        }
 
     fun ensureInitialized(context: Context) {
         if (isInitialized) return

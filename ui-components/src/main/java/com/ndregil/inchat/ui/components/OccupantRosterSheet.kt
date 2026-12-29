@@ -131,6 +131,7 @@ fun OccupantRosterSheet(
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     var selectedCapsOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
     var selectedActionOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
+    var returnToActionOccupant by remember { mutableStateOf<RoomOccupant?>(null) }
 
     val myOccupant = remember(occupants) { occupants.find { it.isMe } }
     val effectiveMyRole = myOccupant?.role ?: myFallbackRole
@@ -460,7 +461,13 @@ fun OccupantRosterSheet(
             targetJid = resolvedTargetJid,
             onQuerySoftwareVersion = onQuerySoftwareVersion,
             onQuerySoftwareVersionWithRefresh = onQuerySoftwareVersionWithRefresh,
-            onDismiss = { selectedCapsOccupant = null }
+            onDismiss = {
+                selectedCapsOccupant = null
+                returnToActionOccupant?.let { prev ->
+                    selectedActionOccupant = prev
+                    returnToActionOccupant = null
+                }
+            }
         )
     }
 
@@ -481,6 +488,7 @@ fun OccupantRosterSheet(
                 selectedActionOccupant = null
             },
             onViewCaps = {
+                returnToActionOccupant = occupant
                 selectedCapsOccupant = occupant
                 selectedActionOccupant = null
             },

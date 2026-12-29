@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.xmppdata.R as XmppDataR
 import com.ndregil.inchat.data.model.ConnectionStatus
+import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.ui.theme.AwayAmber
 import com.ndregil.inchat.ui.theme.DndRed
@@ -242,6 +243,8 @@ fun DrawerAccountHeader(
     modifier: Modifier = Modifier,
     accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     accountConnectionErrors: Map<String, String?> = emptyMap(),
+    accountPresences: Map<String, UserPresence> = emptyMap(),
+    accountStatusMessages: Map<String, String> = emptyMap(),
     onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onReconnectAccount: (String) -> Unit = {},
     onCreateStory: (String) -> Unit = {},
@@ -250,7 +253,9 @@ fun DrawerAccountHeader(
     onEditAccount: (String) -> Unit = {},
     getAccountAvatar: (String) -> ByteArray? = { null },
     avatarRevision: Int = 0,
-    showLogo: Boolean = true
+    showLogo: Boolean = true,
+    isAccountSwitcherExpanded: Boolean? = null,
+    onAccountSwitcherExpandedChange: ((Boolean) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val currentKey = currentAccount.jid.trim().substringBefore("/").lowercase()
@@ -273,7 +278,12 @@ fun DrawerAccountHeader(
         }
     }
 
-    var showAccountSwitcher by remember { mutableStateOf(false) }
+    var internalAccountSwitcherExpanded by remember { mutableStateOf(false) }
+    val showAccountSwitcher = isAccountSwitcherExpanded ?: internalAccountSwitcherExpanded
+    val setAccountSwitcherExpanded: (Boolean) -> Unit = { expanded ->
+        internalAccountSwitcherExpanded = expanded
+        onAccountSwitcherExpandedChange?.invoke(expanded)
+    }
     var accountToRemove by remember { mutableStateOf<XmppAccount?>(null) }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -307,7 +317,7 @@ fun DrawerAccountHeader(
                     .padding(8.dp)
             ) {
                 TextButton(
-                    onClick = { showAccountSwitcher = !showAccountSwitcher },
+                    onClick = { setAccountSwitcherExpanded(!showAccountSwitcher) },
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     colors = ButtonDefaults.textButtonColors(
@@ -401,21 +411,28 @@ fun DrawerAccountHeader(
                                     runCatching { BitmapFactory.decodeByteArray(accAvatarBytes, 0, accAvatarBytes.size) }.getOrNull()
                                 } else null
                             }
-                            val statusDotColor = when {
-                                !acc.isActive -> OfflineGray
-                                accStatus == ConnectionStatus.CONNECTED -> OnlineGreen
-                                accStatus == ConnectionStatus.CONNECTING || accStatus == ConnectionStatus.AUTHENTICATING -> AwayAmber
-                                accStatus == ConnectionStatus.ERROR -> DndRed
-                                else -> OfflineGray
+                            val accPresence = if (accountPresences.containsKey(accKey)) {
+                                accountPresences[accKey]
+                            } else {
+                                null
                             }
-                            val accStatusText = when {
-                                !acc.isActive -> strings.accountDisabledDesc
-                                accStatus == ConnectionStatus.CONNECTED -> strings.statusConnected
-                                accStatus == ConnectionStatus.CONNECTING -> strings.statusConnecting
-                                accStatus == ConnectionStatus.AUTHENTICATING -> strings.authenticating
-                                accStatus == ConnectionStatus.ERROR -> accError?.takeIf { it.isNotBlank() } ?: strings.statusError
-                                else -> strings.statusDisconnected
+                            val accRawStatusMsg = if (accountStatusMessages.containsKey(accKey)) {
+                                accountStatusMessages[accKey]
+                            } else {
+                                acc.statusMessage
                             }
+                            val statusDisplay = resolveAccountStatusDisplay(
+                                account = acc,
+                                connectionStatus = accStatus,
+                                connectionError = accError,
+                                presence = accPresence,
+                                rawStatusMessage = accRawStatusMsg,
+                                strings = strings,
+                                offlineColor = OfflineGray
+                            )
+                            val statusDotColor = statusDisplay.dotColor
+                            val accStatusText = statusDisplay.label
+                            val accStatusTextColor = statusDisplay.textColor
 
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -434,7 +451,7 @@ fun DrawerAccountHeader(
                                             .weight(1f)
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable {
-                                                showAccountSwitcher = false
+                                                setAccountSwitcherExpanded(false)
                                                 onSwitchAccount(acc.jid)
                                             }
                                             .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -501,7 +518,7 @@ fun DrawerAccountHeader(
                                             text = accStatusText,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontSize = 10.sp,
-                                            color = if (accStatus == ConnectionStatus.ERROR && acc.isActive) DndRed else statusDotColor,
+                                            color = accStatusTextColor,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -528,7 +545,7 @@ fun DrawerAccountHeader(
                                         if (showDrawerAccMenu) {
                                             showDrawerAccMenu = false
                                             if (collapseSwitcher) {
-                                                showAccountSwitcher = false
+                                                setAccountSwitcherExpanded(false)
                                             }
                                             action()
                                         }
@@ -559,7 +576,7 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    runAfterMenuDismiss(true) { onCreateStory(acc.jid) }
+                                                    runAfterMenuDismiss(false) { onCreateStory(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("drawer_create_story_${acc.jid}")
                                             )
@@ -573,7 +590,7 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    runAfterMenuDismiss(true) { onSetStatus(acc.jid) }
+                                                    runAfterMenuDismiss(false) { onSetStatus(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("drawer_set_status_${acc.jid}")
                                             )
@@ -587,7 +604,7 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    runAfterMenuDismiss(true) { onEditProfile(acc.jid) }
+                                                    runAfterMenuDismiss(false) { onEditProfile(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("drawer_edit_profile_${acc.jid}")
                                             )
@@ -601,7 +618,7 @@ fun DrawerAccountHeader(
                                                     )
                                                 },
                                                 onClick = {
-                                                    runAfterMenuDismiss(true) { onEditAccount(acc.jid) }
+                                                    runAfterMenuDismiss(false) { onEditAccount(acc.jid) }
                                                 },
                                                 modifier = Modifier.testTag("drawer_edit_account_${acc.jid}")
                                             )
@@ -655,7 +672,6 @@ fun DrawerAccountHeader(
 
                         Surface(
                             onClick = {
-                                showAccountSwitcher = false
                                 onAddAccount()
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -707,7 +723,7 @@ fun DrawerAccountHeader(
                                 onClick = {
                                     val jid = targetAcc.jid
                                     accountToRemove = null
-                                    showAccountSwitcher = false
+                                    setAccountSwitcherExpanded(false)
                                     onRemoveAccount(jid)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -728,5 +744,71 @@ fun DrawerAccountHeader(
                 }
             }
         }
+    }
+}
+
+internal data class AccountStatusDisplay(
+    val dotColor: Color,
+    val label: String,
+    val textColor: Color
+)
+
+internal fun resolveAccountStatusDisplay(
+    account: XmppAccount,
+    connectionStatus: ConnectionStatus,
+    connectionError: String?,
+    presence: UserPresence?,
+    rawStatusMessage: String?,
+    strings: com.ndregil.inchat.ui.i18n.AppStrings,
+    offlineColor: Color = OfflineGray
+): AccountStatusDisplay {
+    if (!account.isActive) {
+        return AccountStatusDisplay(offlineColor, strings.accountDisabledDesc, offlineColor)
+    }
+    return when (connectionStatus) {
+        ConnectionStatus.CONNECTED -> {
+            val effectivePresence = presence ?: UserPresence.ONLINE
+            val cleanMessage = rawStatusMessage
+                ?.trim()
+                ?.takeUnless {
+                    it.equals("Active on InChat", ignoreCase = true) ||
+                        it.equals("Aktif di InChat", ignoreCase = true)
+                }
+                .orEmpty()
+            val dotColor = when (effectivePresence) {
+                UserPresence.ONLINE -> OnlineGreen
+                UserPresence.CHAT -> Color(0xFF0D9488)
+                UserPresence.AWAY -> AwayAmber
+                UserPresence.XA -> Color(0xFFD97706)
+                UserPresence.DND -> DndRed
+                UserPresence.OFFLINE -> offlineColor
+            }
+            val presenceLabel = when (effectivePresence) {
+                UserPresence.ONLINE -> strings.presenceOnline
+                UserPresence.CHAT -> strings.presenceChat
+                UserPresence.AWAY -> strings.presenceAway
+                UserPresence.XA -> strings.presenceXa
+                UserPresence.DND -> strings.presenceDnd
+                UserPresence.OFFLINE -> strings.presenceOffline
+            }
+            val statusText = when {
+                effectivePresence != UserPresence.ONLINE && cleanMessage.isNotBlank() ->
+                    "$presenceLabel • $cleanMessage"
+                cleanMessage.isNotBlank() -> cleanMessage
+                effectivePresence != UserPresence.ONLINE -> presenceLabel
+                else -> strings.statusConnected
+            }
+            AccountStatusDisplay(dotColor, statusText, dotColor)
+        }
+        ConnectionStatus.CONNECTING ->
+            AccountStatusDisplay(AwayAmber, strings.statusConnecting, AwayAmber)
+        ConnectionStatus.AUTHENTICATING ->
+            AccountStatusDisplay(AwayAmber, strings.authenticating, AwayAmber)
+        ConnectionStatus.ERROR -> {
+            val errLabel = connectionError?.takeIf { it.isNotBlank() } ?: strings.statusError
+            AccountStatusDisplay(DndRed, errLabel, DndRed)
+        }
+        ConnectionStatus.DISCONNECTED ->
+            AccountStatusDisplay(offlineColor, strings.statusDisconnected, offlineColor)
     }
 }

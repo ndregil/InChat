@@ -16,13 +16,15 @@ import org.jivesoftware.smack.packet.MessageBuilder
 import org.jivesoftware.smack.packet.StandardExtensionElement
 import org.jivesoftware.smack.packet.XmlEnvironment
 import org.jivesoftware.smackx.delay.DelayInformationManager
+import org.jivesoftware.smackx.muc.MultiUserChatManager as SmackMultiUserChatManager
 import org.jivesoftware.smackx.muc.packet.GroupChatInvitation
+import org.jivesoftware.smackx.muc.packet.MUCUser
 import org.jxmpp.jid.impl.JidCreate
 import java.util.UUID
 
 /**
- * XEP-0249: Direct MUC Invitations (`jabber:x:conference`).
- * Sends & receives direct room invitations bypassing room mediation when desired.
+ * Handles both XEP-0249 Direct MUC Invitations (`jabber:x:conference`) and
+ * incoming XEP-0045 Mediated MUC Invitations (`http://jabber.org/protocol/muc#user`).
  */
 class Xep0249DirectInviteManager(
     private val connectionManager: XmppConnectionManager,
@@ -31,6 +33,7 @@ class Xep0249DirectInviteManager(
     companion object {
         private const val TAG = "Xep0249DirectInvite"
         const val NS_DIRECT_INVITE = "jabber:x:conference"
+        const val MAX_INVITE_AGE_MS = 24L * 60L * 60_000L
 
         private val JID_ATTR_REGEX = Regex("""\bjid=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
         private val PASSWORD_ATTR_REGEX = Regex("""\bpassword=['"]([^'"]*)['"]""", RegexOption.IGNORE_CASE)
@@ -44,6 +47,27 @@ class Xep0249DirectInviteManager(
             .replace("&gt;", ">")
             .replace("&amp;", "&")
 
+        /**
+         * Validates that [raw] represents a valid bare XMPP JID (`local@domain`).
+         */
+        fun isValidBareJid(raw: String): Boolean {
+            val cleaned = raw.trim().substringBefore("/")
+            if (cleaned.isBlank() || cleaned.any { it.isWhitespace() }) return false
+            val atIndex = cleaned.indexOf('@')
+            if (atIndex <= 0 || atIndex != cleaned.lastIndexOf('@')) return false
+            val domain = cleaned.substring(atIndex + 1)
+            if (domain.isBlank() || domain.startsWith(".") || domain.endsWith(".")) return false
+            if (!domain.contains(".") && !domain.equals("localhost", ignoreCase = true)) return false
+            return runCatching {
+                val bare = JidCreate.entityBareFrom(cleaned)
+                bare.localpart.toString().isNotBlank() && bare.domain.toString().isNotBlank()
+            }.getOrDefault(false)
+        }
+
+        fun isStaleInviteTimestamp(delayStampMs: Long?, nowMs: Long, maxAgeMs: Long = MAX_INVITE_AGE_MS): Boolean {
+            return delayStampMs != null && (nowMs - delayStampMs) > maxAgeMs
+        }
+
         fun parseExtensionXml(
             rawXml: String,
             inviterJid: String,
@@ -53,7 +77,7 @@ class Xep0249DirectInviteManager(
         ): DirectMucInvite? {
             val roomJid = JID_ATTR_REGEX.find(rawXml)?.groupValues?.getOrNull(1)
                 ?.let { unescapeXml(it).trim().substringBefore("/") }
-                ?.takeIf { it.contains("@") }
+                ?.takeIf { isValidBareJid(it) }
                 ?: return null
             val password = PASSWORD_ATTR_REGEX.find(rawXml)?.groupValues?.getOrNull(1)
                 ?.let { unescapeXml(it) }
@@ -73,7 +97,41 @@ class Xep0249DirectInviteManager(
                 reason = reason,
                 isContinue = isContinue,
                 accountJid = accountJid,
-                timestamp = receivedAt
+                timestamp = receivedAt,
+                isMediated = false
+            )
+        }
+
+        /**
+         * Parses an incoming XEP-0045 mediated MUC invitation (`<x xmlns='http://jabber.org/protocol/muc#user'><invite from='...'/></x>`).
+         */
+        fun parseMediatedInvite(
+            msg: Message,
+            accountJid: String,
+            receivedAt: Long = System.currentTimeMillis()
+        ): DirectMucInvite? {
+            val mucUser = MUCUser.from(msg) ?: return null
+            val inviteExt = mucUser.invite ?: return null
+            val roomJid = msg.from?.asBareJid()?.toString()?.trim()
+                ?.takeIf { isValidBareJid(it) }
+                ?: return null
+            val inviterJid = inviteExt.from?.asBareJid()?.toString()?.trim()
+                ?.takeIf { isValidBareJid(it) }
+                ?: return null
+            val reason = inviteExt.reason?.trim()?.takeIf { it.isNotBlank() }
+                ?: msg.body?.trim()?.takeIf { it.isNotBlank() }
+            val password = mucUser.password?.takeIf { it.isNotBlank() }
+
+            return DirectMucInvite(
+                id = msg.stanzaId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                fromJid = inviterJid,
+                roomJid = roomJid,
+                password = password,
+                reason = reason,
+                isContinue = false,
+                accountJid = accountJid,
+                timestamp = receivedAt,
+                isMediated = true
             )
         }
     }
@@ -98,60 +156,82 @@ class Xep0249DirectInviteManager(
         conn.addAsyncStanzaListener(listener, StanzaTypeFilter(Message::class.java))
         attachedConnection = conn
         stanzaListener = listener
-        Log.d(TAG, "Attached XEP-0249 Direct Invite listener")
+        Log.d(TAG, "Attached XEP-0249 & XEP-0045 MUC Invite listener")
     }
 
     private fun processIncomingInviteMessage(msg: Message) {
         try {
-            // Skip delayed history invites older than 10 minutes
             val delay = DelayInformationManager.getDelayInformation(msg)
-            if (delay != null && System.currentTimeMillis() - delay.stamp.time > 10 * 60_000L) {
+            if (isStaleInviteTimestamp(delay?.stamp?.time, System.currentTimeMillis())) {
                 return
             }
-            val ext = msg.getExtensionElement("x", NS_DIRECT_INVITE) ?: return
-            val fromJid = msg.from?.asBareJid()?.toString() ?: return
             val conn = attachedConnection ?: connectionManager.getRawConnection()
             val myBare = conn?.user?.asBareJid()?.toString()
-            if (myBare != null && fromJid.equals(myBare, ignoreCase = true)) {
-                return
-            }
-            if (isBlockedChecker?.invoke(fromJid) == true) {
-                Log.i(TAG, "Ignored XEP-0249 invite from blocked contact $fromJid")
-                return
-            }
 
-            val parsedInvite: DirectMucInvite? = if (ext is GroupChatInvitation) {
-                val rJid = ext.roomAddress?.toString()?.trim()?.substringBefore("/")
-                    ?.takeIf { it.contains("@") }
-                if (rJid != null) {
-                    DirectMucInvite(
-                        id = msg.stanzaId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
-                        fromJid = fromJid,
-                        roomJid = rJid,
-                        password = null,
-                        reason = msg.body?.trim()?.takeIf { it.isNotBlank() },
-                        isContinue = false,
-                        accountJid = accountJid
-                    )
-                } else {
-                    val xml = runCatching { ext.toXML(XmlEnvironment.EMPTY).toString() }.getOrDefault("")
-                    parseExtensionXml(xml, fromJid, accountJid)
+            // 1. Check XEP-0249 Direct Invite (jabber:x:conference)
+            val directExt = msg.getExtensionElement("x", NS_DIRECT_INVITE)
+            var candidateInvite: DirectMucInvite? = null
+            if (directExt != null) {
+                val fromJid = msg.from?.asBareJid()?.toString() ?: return
+                if (myBare != null && fromJid.equals(myBare, ignoreCase = true)) {
+                    return
                 }
-            } else {
-                val xml = runCatching { ext.toXML(XmlEnvironment.EMPTY).toString() }.getOrDefault("")
-                parseExtensionXml(
-                    rawXml = xml,
-                    inviterJid = fromJid,
-                    accountJid = accountJid,
-                    inviteId = msg.stanzaId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-                )
+                if (isBlockedChecker?.invoke(fromJid) == true) {
+                    Log.i(TAG, "Ignored XEP-0249 invite from blocked contact $fromJid")
+                    return
+                }
+
+                candidateInvite = if (directExt is GroupChatInvitation) {
+                    val rJid = directExt.roomAddress?.toString()?.trim()?.substringBefore("/")
+                        ?.takeIf { isValidBareJid(it) }
+                    if (rJid != null) {
+                        DirectMucInvite(
+                            id = msg.stanzaId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                            fromJid = fromJid,
+                            roomJid = rJid,
+                            password = null,
+                            reason = msg.body?.trim()?.takeIf { it.isNotBlank() },
+                            isContinue = false,
+                            accountJid = accountJid,
+                            isMediated = false
+                        )
+                    } else {
+                        val xml = runCatching { directExt.toXML(XmlEnvironment.EMPTY).toString() }.getOrDefault("")
+                        parseExtensionXml(
+                            rawXml = xml,
+                            inviterJid = fromJid,
+                            accountJid = accountJid,
+                            inviteId = msg.stanzaId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                        )
+                    }
+                } else {
+                    val xml = runCatching { directExt.toXML(XmlEnvironment.EMPTY).toString() }.getOrDefault("")
+                    parseExtensionXml(
+                        rawXml = xml,
+                        inviterJid = fromJid,
+                        accountJid = accountJid,
+                        inviteId = msg.stanzaId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                    )
+                }
             }
 
-            val invite = parsedInvite ?: return
-            val finalInvite = if (invite.reason.isNullOrBlank() && !msg.body.isNullOrBlank()) {
-                invite.copy(reason = msg.body.trim())
+            // 2. Check XEP-0045 Mediated Invite (http://jabber.org/protocol/muc#user)
+            if (candidateInvite == null) {
+                val mediated = parseMediatedInvite(msg, accountJid) ?: return
+                if (myBare != null && mediated.fromJid.equals(myBare, ignoreCase = true)) {
+                    return
+                }
+                if (isBlockedChecker?.invoke(mediated.fromJid) == true) {
+                    Log.i(TAG, "Ignored XEP-0045 mediated invite from blocked contact ${mediated.fromJid}")
+                    return
+                }
+                candidateInvite = mediated
+            }
+
+            val finalInvite = if (candidateInvite.reason.isNullOrBlank() && !msg.body.isNullOrBlank()) {
+                candidateInvite.copy(reason = msg.body.trim())
             } else {
-                invite
+                candidateInvite
             }
 
             _pendingInvites.update { current ->
@@ -161,9 +241,10 @@ class Xep0249DirectInviteManager(
                 }
                 deduped + finalInvite
             }
-            Log.i(TAG, "Received XEP-0249 direct MUC invite to ${finalInvite.roomJid} from $fromJid")
+            val kind = if (finalInvite.isMediated) "XEP-0045 mediated" else "XEP-0249 direct"
+            Log.i(TAG, "Received $kind MUC invite to ${finalInvite.roomJid} from ${finalInvite.fromJid}")
         } catch (e: Exception) {
-            Log.w(TAG, "Error handling XEP-0249 direct invite: ${e.message}")
+            Log.w(TAG, "Error handling incoming MUC invite: ${e.message}")
         }
     }
 
@@ -181,8 +262,12 @@ class Xep0249DirectInviteManager(
         }
         val cleanTarget = targetJid.trim().substringBefore("/")
         val cleanRoom = roomJid.trim().substringBefore("/")
-        if (!cleanTarget.contains("@") || !cleanRoom.contains("@")) {
+        if (!isValidBareJid(cleanTarget) || !isValidBareJid(cleanRoom)) {
             return@withContext Result.failure(IllegalArgumentException("JID target atau JID room tidak valid."))
+        }
+        val myBare = conn.user?.asBareJid()?.toString()
+        if (myBare != null && cleanTarget.equals(myBare, ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("Tidak dapat mengundang akun sendiri."))
         }
 
         return@withContext try {
@@ -216,6 +301,40 @@ class Xep0249DirectInviteManager(
             Log.w(TAG, "Failed sending XEP-0249 direct invite: ${e.message}")
             Result.failure(e)
         }
+    }
+
+    suspend fun sendMediatedDecline(
+        roomJid: String,
+        inviterJid: String,
+        reason: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = connectionManager.getRawConnection()
+            ?: return@withContext Result.failure(IllegalStateException("XMPP connection unavailable."))
+        if (!conn.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("XMPP session is not authenticated."))
+        }
+        val cleanRoom = roomJid.trim().substringBefore("/")
+        val cleanInviter = inviterJid.trim().substringBefore("/")
+        if (!isValidBareJid(cleanRoom) || !isValidBareJid(cleanInviter)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid room or inviter JID."))
+        }
+        return@withContext try {
+            val mucManager = SmackMultiUserChatManager.getInstanceFor(conn)
+            mucManager.decline(
+                JidCreate.entityBareFrom(cleanRoom),
+                JidCreate.entityBareFrom(cleanInviter),
+                reason?.trim()?.takeIf { it.isNotBlank() }
+            )
+            Log.i(TAG, "Sent XEP-0045 mediated decline for $cleanRoom to $cleanInviter")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed sending XEP-0045 mediated decline: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    fun getPendingInviteById(inviteId: String): DirectMucInvite? {
+        return _pendingInvites.value.firstOrNull { it.id == inviteId }
     }
 
     fun dismissInvite(inviteId: String) {
