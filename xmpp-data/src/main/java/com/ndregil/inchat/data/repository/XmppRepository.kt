@@ -10,6 +10,7 @@ import com.ndregil.inchat.data.local.entity.MessageEntity
 import com.ndregil.inchat.data.local.entity.RoomConfigEntity
 import com.ndregil.inchat.data.local.entity.RoomEntity
 import com.ndregil.inchat.data.model.CallInfo
+import com.ndregil.inchat.data.model.CallState
 import com.ndregil.inchat.data.model.ConnectionErrorType
 import com.ndregil.inchat.data.model.ConnectionStatus
 import com.ndregil.inchat.data.model.DeliveryStatus
@@ -63,6 +64,7 @@ import com.ndregil.inchat.data.network.fcm.PushMessagePayload
 import com.ndregil.inchat.data.network.OmemoEncryptionManager
 import com.ndregil.inchat.data.network.OmemoSupportResult
 import com.ndregil.inchat.data.network.OmemoUndecidedDevice
+import com.ndregil.inchat.data.network.Xep0352CsiManager
 import com.ndregil.inchat.data.network.OmemoUndecidedDevicesException
 import com.ndregil.inchat.data.network.OmemoUnsupportedContactException
 import com.ndregil.inchat.util.MentionDetector
@@ -1132,6 +1134,7 @@ class XmppRepository(
         }
         session.smackConnectionManager.onSessionStarted = { _ ->
             Log.i("XmppRepository", "[$acctKey] Session started (resumed=false, trigger=smack_session_start): resetting MUC session, roster presence, and group join status.")
+            session.csiManager.reset()
             session.smackRosterManager.clearPresenceMap()
             session.smackMucManager.resetMucSession()
             scope.launch(Dispatchers.IO) {
@@ -1219,6 +1222,11 @@ class XmppRepository(
                     session.smackCallManager.attachToConnection(conn)
                     setupReceiptListener(session, conn)
                     setupIncomingStanzaListener(session)
+                    session.csiManager.onSessionAuthenticated(
+                        conn = conn,
+                        desiredActive = resolveDesiredCsiActive(session),
+                        resumed = resumed
+                    )
 
                     session.postConnectJoinJob?.cancel()
                     if (!resumed) {
@@ -1285,6 +1293,13 @@ class XmppRepository(
                         "[$acctKey] Connected (resumed=${session.smackConnectionManager.lastAuthResumed}): attaching stanza listener & syncing blocking list."
                     )
                     setupIncomingStanzaListener(session)
+                    session.smackConnectionManager.getRawConnection()?.let { conn ->
+                        scope.launch(Dispatchers.IO) {
+                            if (!session.isReleased) {
+                                session.csiManager.syncIfNeeded(conn, resolveDesiredCsiActive(session))
+                            }
+                        }
+                    }
                     session.blockedContactsManager.syncWithServer(session.smackConnectionManager.getRawConnection())
 
                     if (session.consecutiveConflictCount > 0) {
@@ -1423,6 +1438,22 @@ class XmppRepository(
         }
         scope.launch {
             session.chatStateManager.typingUsersByRoom.collect { refreshAggregateTypingUsers() }
+        }
+        scope.launch(Dispatchers.IO) {
+            session.smackCallManager.currentCall
+                .map { it != null && it.state != CallState.ENDED }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { hasActiveCall ->
+                    if (!session.isReleased) {
+                        session.csiManager.syncState(
+                            Xep0352CsiManager.resolveDesiredActive(
+                                isAppInForeground = FcmPushManager.isAppInForeground,
+                                hasActiveCall = hasActiveCall
+                            )
+                        )
+                    }
+                }
         }
         scope.launch {
             try {
@@ -1591,6 +1622,19 @@ class XmppRepository(
                 }
         }
 
+        scope.launch(Dispatchers.IO) {
+            FcmPushManager.appInForegroundFlow
+                .drop(1)
+                .collect { isForeground ->
+                    val activeSessions = sessions.values.toList()
+                    for (s in activeSessions) {
+                        if (!s.isReleased) {
+                            s.csiManager.syncState(resolveDesiredCsiActive(s, isForeground))
+                        }
+                    }
+                }
+        }
+
         omemoEncryptionManager.onDecryptedMessageReceived = { xmppMsg, _ ->
             scope.launch(Dispatchers.IO) {
                 val acctJid = normalizeBareJid(xmppMsg.accountJid.ifBlank { _currentAccount.value.jid })
@@ -1652,9 +1696,6 @@ class XmppRepository(
 
         scope.launch(Dispatchers.IO) {
             try {
-                migratePlaintextPasswordsIfNeeded()
-                cleanupLeakedInternalMessages()
-                migratePresenceUnreadCountsIfNeeded()
                 var lastShowPresence: Boolean? = null
                 themePreferencesManager.themePreferences.collect { prefs ->
                     currentAppLanguage = prefs.appLanguage
@@ -1673,6 +1714,18 @@ class XmppRepository(
                 throw e
             } catch (e: Exception) {
                 Log.w("XmppRepository", "Theme preference observer error: ${e.message}")
+            }
+        }
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                migratePlaintextPasswordsIfNeeded()
+                cleanupLeakedInternalMessages()
+                migratePresenceUnreadCountsIfNeeded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("XmppRepository", "Startup migration error: ${e.message}")
             }
         }
 
@@ -2794,6 +2847,14 @@ class XmppRepository(
                     setupIncomingStanzaListener(session)
                     scope.launch(Dispatchers.IO) {
                         if (session.sessionEpoch.get() != myEpoch || session.isReleased) return@launch
+                        session.csiManager.onSessionAuthenticated(
+                            conn = conn,
+                            desiredActive = resolveDesiredCsiActive(session),
+                            resumed = session.smackConnectionManager.lastAuthResumed
+                        )
+                    }
+                    scope.launch(Dispatchers.IO) {
+                        if (session.sessionEpoch.get() != myEpoch || session.isReleased) return@launch
                         try {
                             omemoEncryptionManager.onConnectionReady(conn, cleanJid)
                         } catch (e: Exception) {
@@ -3529,6 +3590,18 @@ class XmppRepository(
             }
         } catch (_: Throwable) {}
         return null
+    }
+
+    private fun resolveDesiredCsiActive(
+        session: XmppAccountSession,
+        isAppInForeground: Boolean = FcmPushManager.isAppInForeground
+    ): Boolean {
+        val hasActiveCall = session.smackCallManager.currentCall.value
+            ?.let { it.state != CallState.ENDED } == true
+        return Xep0352CsiManager.resolveDesiredActive(
+            isAppInForeground = isAppInForeground,
+            hasActiveCall = hasActiveCall
+        )
     }
 
     private fun setupIncomingStanzaListener(session: XmppAccountSession) {
@@ -8333,19 +8406,46 @@ class XmppRepository(
         isContinue: Boolean = false,
         accountJid: String? = null
     ): Result<Unit> {
-        val acct = resolveAccountForRoom(roomJid, accountJid)
-        val session = resolveSession(acct, roomJid)
+        val cleanTarget = targetJid.trim().substringBefore("/")
+        val cleanRoom = roomJid.trim().substringBefore("/")
+        if (!com.ndregil.inchat.data.network.Xep0249DirectInviteManager.isValidBareJid(cleanTarget) ||
+            !com.ndregil.inchat.data.network.Xep0249DirectInviteManager.isValidBareJid(cleanRoom)
+        ) {
+            return Result.failure(IllegalArgumentException("JID target atau JID room tidak valid."))
+        }
+
+        val acct = resolveAccountForRoom(cleanRoom, accountJid)
+        val session = resolveSession(acct, cleanRoom)
         val effectivePassword = password?.takeIf { it.isNotBlank() } ?: run {
             val cfg = if (acct.isNotBlank()) {
-                database.roomConfigDao().getRoomConfigSyncForAccount(acct, roomJid)
+                database.roomConfigDao().getRoomConfigSyncForAccount(acct, cleanRoom)
             } else {
-                database.roomConfigDao().getRoomConfigSync(roomJid)
+                database.roomConfigDao().getRoomConfigSync(cleanRoom)
             }
             LocalSecretCipher.decryptNullable(cfg?.password)
         }
+
+        val isJoined = session.smackMucManager.isRoomJoined(cleanRoom)
+        val membersOnly = if (isJoined) session.smackMucManager.isRoomMembersOnly(cleanRoom) else null
+
+        // XMPP best practice:
+        // - Members-only rooms require XEP-0045 mediated invites so the room grants membership.
+        // - Open/password-protected rooms use XEP-0249 direct invites (carrying the password if set).
+        if (isJoined && (membersOnly == true || (membersOnly == null && effectivePassword.isNullOrBlank()))) {
+            val mediatedResult = session.smackMucManager.sendMediatedInvite(
+                roomJid = cleanRoom,
+                targetJid = cleanTarget,
+                reason = reason
+            )
+            if (mediatedResult.isSuccess) return mediatedResult
+            if (membersOnly == true) {
+                return mediatedResult
+            }
+        }
+
         return session.directInviteManager.sendDirectInvite(
-            targetJid = targetJid,
-            roomJid = roomJid,
+            targetJid = cleanTarget,
+            roomJid = cleanRoom,
             password = effectivePassword,
             reason = reason,
             isContinue = isContinue
@@ -8354,7 +8454,6 @@ class XmppRepository(
 
     suspend fun acceptDirectMucInvite(invite: com.ndregil.inchat.data.model.DirectMucInvite): Result<Unit> {
         val session = resolveSession(invite.accountJid, invite.roomJid)
-        session.directInviteManager.dismissInvite(invite.id)
         val defaultNick = session.accountModel.nickname
             .ifBlank { session.accountModel.username.ifBlank { session.accountJid.substringBefore("@") } }
         return joinRoom(
@@ -8364,14 +8463,28 @@ class XmppRepository(
             password = invite.password.orEmpty(),
             isAutoRejoin = false,
             accountJid = session.accountJid
-        ).map { Unit }
+        ).onSuccess {
+            session.directInviteManager.dismissInvite(invite.id)
+        }.map { Unit }
     }
 
     fun declineDirectMucInvite(inviteId: String, accountJid: String? = null) {
-        if (!accountJid.isNullOrBlank()) {
-            getSession(accountJid)?.directInviteManager?.dismissInvite(inviteId)
+        val targetSessions = if (!accountJid.isNullOrBlank()) {
+            listOfNotNull(getSession(accountJid))
         } else {
-            sessions.values.forEach { it.directInviteManager.dismissInvite(inviteId) }
+            sessions.values.toList()
+        }
+        targetSessions.forEach { session ->
+            val pending = session.directInviteManager.getPendingInviteById(inviteId)
+            session.directInviteManager.dismissInvite(inviteId)
+            if (pending != null && pending.isMediated) {
+                scope.launch(Dispatchers.IO) {
+                    session.directInviteManager.sendMediatedDecline(
+                        roomJid = pending.roomJid,
+                        inviterJid = pending.fromJid
+                    )
+                }
+            }
         }
     }
 

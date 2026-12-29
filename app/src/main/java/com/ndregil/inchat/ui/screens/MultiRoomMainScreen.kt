@@ -270,6 +270,7 @@ fun MultiRoomMainScreen(
     viewModel: XmppViewModel,
     initialNavIndex: Int = 5,
     initialAccountTab: Int = 1,
+    onExitOnboarding: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var activeNavIndex by rememberSaveable { mutableIntStateOf(initialNavIndex) } // 0 = Rooms Chat, 1 = Direct Chat, 2 = Contacts, 3 = Directory, 4 = Settings
@@ -296,6 +297,8 @@ fun MultiRoomMainScreen(
     val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
     val accountConnectionStatuses by viewModel.accountConnectionStatuses.collectAsStateWithLifecycle()
     val accountConnectionErrors by viewModel.accountConnectionErrors.collectAsStateWithLifecycle()
+    val accountPresences by viewModel.accountPresences.collectAsStateWithLifecycle()
+    val accountStatusMessages by viewModel.accountStatusMessages.collectAsStateWithLifecycle()
     val blockedJidsByAccount by viewModel.blockedJidsByAccount.collectAsStateWithLifecycle()
     val focusedConnectionStatus = remember(
         currentAccount.jid,
@@ -361,6 +364,8 @@ fun MultiRoomMainScreen(
     var inviteTargetAccountJid by rememberSaveable { mutableStateOf("") }
     var inviteRecipientJid by rememberSaveable { mutableStateOf("") }
     var inviteReasonText by rememberSaveable { mutableStateOf("") }
+    var isSendingInvite by rememberSaveable { mutableStateOf(false) }
+    var inviteErrorText by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isOmemoActiveFor: (String, String?) -> Boolean = remember(omemoEnabledCompositeKeys, omemoEnabledJids, currentAccount.jid, activeRoom?.accountJid) {
         { targetJid, accountJid ->
@@ -411,6 +416,13 @@ fun MultiRoomMainScreen(
     LaunchedEffect(isInsideRoomConversation, isDirectActive) {
         if (isInsideRoomConversation || isDirectActive) {
             isSearchExpanded = false
+        }
+    }
+
+    LaunchedEffect(activeNavIndex) {
+        if (activeNavIndex != 0 && activeNavIndex != 1) {
+            isSearchExpanded = false
+            isDirectConversationOpen = false
         }
     }
 
@@ -679,16 +691,24 @@ fun MultiRoomMainScreen(
         }
     }
 
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var isDrawerAccountSwitcherExpanded by rememberSaveable { mutableStateOf(false) }
+
     // Redirect user to Contacts menu after successful login or registration
     val navigateToContactsToken by viewModel.navigateToContactsToken.collectAsStateWithLifecycle()
     LaunchedEffect(navigateToContactsToken) {
         if (navigateToContactsToken > 0L) {
             activeNavIndex = 2
             overlayState.showAddAccountDialog = false
+            overlayState.returnToDrawerFromEditAccount = false
+            isDrawerAccountSwitcherExpanded = false
             showAccountSettingsDirectly = false
             showBookmarksScreen = false
             showCustomThemeScreen = false
             isDirectConversationOpen = false
+            if (drawerState.isOpen) {
+                drawerState.close()
+            }
             viewModel.resetRegistrationState()
             viewModel.refreshRoster()
             viewModel.consumeNavigateToContactsToken()
@@ -717,7 +737,6 @@ fun MultiRoomMainScreen(
 
     val roomConfigs by viewModel.roomConfigs.collectAsStateWithLifecycle()
 
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var isFeedOverlayOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(activeNavIndex) {
         if (activeNavIndex != 5) isFeedOverlayOpen = false
@@ -734,6 +753,10 @@ fun MultiRoomMainScreen(
             showRoomMenu = false
             overlayState.showTopicDetailDialog = false
             overlayState.selectedOccupantForMenu = null
+            overlayState.returnToOccupantMenu = null
+            overlayState.returnToRosterAfterAdmin = false
+            overlayState.returnToDrawerFromEditAccount = false
+            isDrawerAccountSwitcherExpanded = false
             overlayState.selectedProfileOccupant = null
             overlayState.selectedCapsOccupant = null
             viewModel.isRosterSheetOpen.value = false
@@ -767,6 +790,77 @@ fun MultiRoomMainScreen(
                 }
             }
     ) {
+    // Registered BEFORE ModalNavigationDrawer so Compose LIFO BackHandler dispatch
+    // lets inner screens/overlays (Settings sub-menus, search bars, emoji picker,
+    // Feed overlays, expanded whisper bubbles) handle Back first.
+    val hasActiveSubScreenOnSettings = activeNavIndex == 4 &&
+        (showBookmarksScreen || showCustomThemeScreen || showAccountSettingsDirectly)
+    val isSearchBarVisible = isSearchExpanded &&
+        ((activeNavIndex == 0 && !isInsideRoomConversation) || (activeNavIndex == 1 && !isDirectActive))
+    val isDirectBackActive = (activeNavIndex == 0 || activeNavIndex == 1) && isDirectActive
+    val canHandleNavigationBack = isSearchBarVisible ||
+        hasActiveSubScreenOnSettings ||
+        (activeNavIndex == 0 && roomPagerState.currentPage > 0) ||
+        isDirectBackActive ||
+        ((activeNavIndex == 0 || activeNavIndex == 1) && activeRoom != null) ||
+        (activeNavIndex != 0 && !(activeNavIndex == 5 && isFeedOverlayOpen)) ||
+        (activeNavIndex == 0 && onExitOnboarding != null)
+
+    BackHandler(enabled = canHandleNavigationBack) {
+        coroutineScope.launch {
+            when {
+                isSearchBarVisible -> {
+                    viewModel.updateSearchQuery("")
+                    isSearchExpanded = false
+                }
+                activeNavIndex == 4 && showBookmarksScreen -> {
+                    showBookmarksScreen = false
+                    if (!bookmarksOpenedFromSettings) {
+                        activeNavIndex = 0
+                    }
+                    bookmarksOpenedFromSettings = false
+                }
+                activeNavIndex == 4 && showCustomThemeScreen -> showCustomThemeScreen = false
+                activeNavIndex == 4 && showAccountSettingsDirectly -> {
+                    if (onExitOnboarding != null) {
+                        onExitOnboarding()
+                    } else if (overlayState.returnToDrawerFromEditAccount) {
+                        overlayState.returnToDrawerFromEditAccount = false
+                        showAccountSettingsDirectly = false
+                        activeNavIndex = overlayState.navIndexBeforeDrawerEditAccount
+                        isDrawerAccountSwitcherExpanded = true
+                        drawerState.open()
+                    } else {
+                        showAccountSettingsDirectly = false
+                    }
+                }
+                activeNavIndex == 0 && roomPagerState.currentPage > 0 -> {
+                    val hadActiveRoom = activeRoom != null
+                    viewModel.clearSelectedRoom()
+                    if (!hadActiveRoom && roomPagerState.currentPage > 0) {
+                        roomPagerState.scrollToPage(0)
+                    }
+                }
+                isDirectBackActive -> {
+                    isDirectConversationOpen = false
+                    viewModel.clearSelectedRoom()
+                }
+                (activeNavIndex == 0 || activeNavIndex == 1) && activeRoom != null -> {
+                    isDirectConversationOpen = false
+                    viewModel.clearSelectedRoom()
+                }
+                activeNavIndex != 0 -> {
+                    if (activeNavIndex == 4 && onExitOnboarding != null) {
+                        onExitOnboarding()
+                    } else {
+                        activeNavIndex = 0
+                    }
+                }
+                onExitOnboarding != null -> onExitOnboarding()
+            }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !hasActiveCall,
@@ -1145,7 +1239,6 @@ fun MultiRoomMainScreen(
                         onAddAccount = {
                             viewModel.resetRegistrationState()
                             overlayState.showAddAccountDialog = true
-                            coroutineScope.launch { drawerState.close() }
                         },
                         onRemoveAccount = { jid ->
                             coroutineScope.launch { drawerState.close() }
@@ -1153,6 +1246,8 @@ fun MultiRoomMainScreen(
                         },
                         accountConnectionStatuses = accountConnectionStatuses,
                         accountConnectionErrors = accountConnectionErrors,
+                        accountPresences = accountPresences,
+                        accountStatusMessages = accountStatusMessages,
                         onSetAccountEnabled = { jid, enabled ->
                             viewModel.setAccountEnabled(jid, enabled)
                         },
@@ -1161,18 +1256,18 @@ fun MultiRoomMainScreen(
                         },
                         onCreateStory = { jid ->
                             overlayState.createStoryAccountJid = jid
-                            coroutineScope.launch { drawerState.close() }
                         },
                         onSetStatus = { jid ->
                             overlayState.setStatusAccountJid = jid
-                            coroutineScope.launch { drawerState.close() }
                         },
                         onEditProfile = { jid ->
                             overlayState.editVCardAccountJid = jid
-                            coroutineScope.launch { drawerState.close() }
                         },
                         onEditAccount = { jid ->
+                            val previousNav = activeNavIndex
                             viewModel.focusAccount(jid) {
+                                overlayState.returnToDrawerFromEditAccount = true
+                                overlayState.navIndexBeforeDrawerEditAccount = previousNav
                                 activeNavIndex = 4
                                 showBookmarksScreen = false
                                 showCustomThemeScreen = false
@@ -1185,7 +1280,9 @@ fun MultiRoomMainScreen(
                             viewModel.getAccountAvatar(jid)
                         },
                         avatarRevision = drawerAvatarRev,
-                        showLogo = false
+                        showLogo = false,
+                        isAccountSwitcherExpanded = isDrawerAccountSwitcherExpanded,
+                        onAccountSwitcherExpandedChange = { isDrawerAccountSwitcherExpanded = it }
                     )
                 }
             }
@@ -1550,7 +1647,7 @@ fun MultiRoomMainScreen(
                                         } else {
                                             null
                                         }
-                                        val menuRoom = activeRoom?.takeIf { it.isGroupChat } ?: pageRoom
+                                        val menuRoom = pageRoom ?: activeRoom?.takeIf { it.isGroupChat }
                                         val isInsideGroupRoomPage = menuRoom?.isGroupChat == true && roomPagerState.currentPage > 0
 
                                         if (!isInsideGroupRoomPage && !isSearchExpanded) {
@@ -1631,6 +1728,8 @@ fun MultiRoomMainScreen(
                                                         inviteTargetAccountJid = menuRoom.accountJid
                                                         inviteRecipientJid = ""
                                                         inviteReasonText = ""
+                                                        inviteErrorText = null
+                                                        isSendingInvite = false
                                                         showInviteToRoomDialog = true
                                                     }
                                                 )
@@ -1948,13 +2047,13 @@ fun MultiRoomMainScreen(
                                             "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
                                         }
                                     }
-                                    val groupedRooms = remember(uniqueDisplayedRooms, savedAccounts, currentAccount.jid, searchQuery) {
+                                    val groupedRooms = remember(uniqueDisplayedRooms, savedAccounts, currentAccount.jid) {
                                         groupItemsByAccountJid(
                                             items = uniqueDisplayedRooms,
                                             accountJidSelector = { it.accountJid },
                                             savedAccounts = savedAccounts,
                                             fallbackAccountJid = currentAccount.jid,
-                                            includeEmptySavedAccounts = searchQuery.isBlank() && savedAccounts.size > 1,
+                                            includeEmptySavedAccounts = false,
                                             defaultGroupLabel = strings.activeAccountBadge
                                         )
                                     }
@@ -2556,13 +2655,13 @@ fun MultiRoomMainScreen(
                                             "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
                                         }
                                     }
-                                    val groupedDirects = remember(uniqueDisplayedDirects, savedAccounts, currentAccount.jid, showOnlySavedDirects, searchQuery) {
+                                    val groupedDirects = remember(uniqueDisplayedDirects, savedAccounts, currentAccount.jid) {
                                         groupItemsByAccountJid(
                                             items = uniqueDisplayedDirects,
                                             accountJidSelector = { it.accountJid },
                                             savedAccounts = savedAccounts,
                                             fallbackAccountJid = currentAccount.jid,
-                                            includeEmptySavedAccounts = !showOnlySavedDirects && searchQuery.isBlank() && savedAccounts.size > 1,
+                                            includeEmptySavedAccounts = false,
                                             defaultGroupLabel = strings.activeAccountBadge
                                         )
                                     }
@@ -3809,9 +3908,12 @@ fun MultiRoomMainScreen(
                             onRemoveAccount = { jid -> viewModel.removeSavedAccount(jid) },
                             accountConnectionStatuses = accountConnectionStatuses,
                             accountConnectionErrors = accountConnectionErrors,
+                            accountPresences = accountPresences,
+                            accountStatusMessages = accountStatusMessages,
                             onSetAccountEnabled = { jid, enabled -> viewModel.setAccountEnabled(jid, enabled) },
                             onReconnectAccount = { jid -> viewModel.reconnectAccount(jid) },
                             onEditAccount = { jid ->
+                                overlayState.returnToDrawerFromEditAccount = false
                                 viewModel.focusAccount(jid)
                                 activeNavIndex = 4
                                 showBookmarksScreen = false
@@ -3852,7 +3954,19 @@ fun MultiRoomMainScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     IconButton(
-                                        onClick = { showAccountSettingsDirectly = false },
+                                        onClick = {
+                                            if (onExitOnboarding != null) {
+                                                onExitOnboarding()
+                                            } else if (overlayState.returnToDrawerFromEditAccount) {
+                                                overlayState.returnToDrawerFromEditAccount = false
+                                                showAccountSettingsDirectly = false
+                                                activeNavIndex = overlayState.navIndexBeforeDrawerEditAccount
+                                                isDrawerAccountSwitcherExpanded = true
+                                                coroutineScope.launch { drawerState.open() }
+                                            } else {
+                                                showAccountSettingsDirectly = false
+                                            }
+                                        },
                                         modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     ) {
                                         Icon(
@@ -3937,48 +4051,13 @@ fun MultiRoomMainScreen(
     }
 }
 
-    val hasActiveSubScreenOnSettings = activeNavIndex == 4 &&
-        (showBookmarksScreen || showCustomThemeScreen || showAccountSettingsDirectly)
-    val canHandleBack = drawerState.isOpen ||
-        isSearchExpanded ||
-        hasActiveSubScreenOnSettings ||
-        (activeNavIndex == 0 && roomPagerState.currentPage > 0) ||
-        ((activeNavIndex == 0 || activeNavIndex == 1) && isDirectConversationOpen) ||
-        ((activeNavIndex == 0 || activeNavIndex == 1) && activeRoom != null) ||
-        (activeNavIndex != 0 && !(activeNavIndex == 5 && isFeedOverlayOpen))
-
-    BackHandler(enabled = canHandleBack) {
-        coroutineScope.launch {
-            when {
-                drawerState.isOpen -> drawerState.close()
-                isSearchExpanded -> {
-                    viewModel.updateSearchQuery("")
-                    isSearchExpanded = false
-                }
-                activeNavIndex == 4 && showBookmarksScreen -> {
-                    showBookmarksScreen = false
-                    if (!bookmarksOpenedFromSettings) {
-                        activeNavIndex = 0
-                    }
-                    bookmarksOpenedFromSettings = false
-                }
-                activeNavIndex == 4 && showCustomThemeScreen -> showCustomThemeScreen = false
-                activeNavIndex == 4 && showAccountSettingsDirectly -> showAccountSettingsDirectly = false
-                activeNavIndex == 0 && roomPagerState.currentPage > 0 -> {
-                    roomPagerState.scrollToPage(0)
-                    viewModel.clearSelectedRoom()
-                }
-                (activeNavIndex == 0 || activeNavIndex == 1) && isDirectConversationOpen -> {
-                    isDirectConversationOpen = false
-                    viewModel.clearSelectedRoom()
-                }
-                (activeNavIndex == 0 || activeNavIndex == 1) && activeRoom != null -> {
-                    viewModel.clearSelectedRoom()
-                }
-                activeNavIndex != 0 -> {
-                    activeNavIndex = 0
-                }
-            }
+    // Registered AFTER ModalNavigationDrawer so closing an open drawer takes priority
+    // over inner screens, while dialogs/story composer/calls below stay even higher.
+    BackHandler(enabled = drawerState.isOpen) {
+        if (isDrawerAccountSwitcherExpanded) {
+            isDrawerAccountSwitcherExpanded = false
+        } else {
+            coroutineScope.launch { drawerState.close() }
         }
     }
 
@@ -3992,6 +4071,13 @@ fun MultiRoomMainScreen(
         focusedConnectionStatus = focusedConnectionStatus,
         selectedOccupantForMenu = overlayState.selectedOccupantForMenu,
         onClearSelectedOccupantForMenu = { overlayState.selectedOccupantForMenu = null },
+        onSaveReturnToOccupantMenu = { overlayState.returnToOccupantMenu = it },
+        onRestoreOccupantMenuIfPending = {
+            overlayState.returnToOccupantMenu?.let { prev ->
+                overlayState.selectedOccupantForMenu = prev
+                overlayState.returnToOccupantMenu = null
+            }
+        },
         onSetCapsOccupant = { overlayState.selectedCapsOccupant = it },
         isLoadingProfile = overlayState.isLoadingProfile,
         onSetLoadingProfile = { overlayState.isLoadingProfile = it },
@@ -4011,7 +4097,12 @@ fun MultiRoomMainScreen(
         setStatusAccountJid = overlayState.setStatusAccountJid,
         onClearSetStatusAccountJid = { overlayState.setStatusAccountJid = null },
         editVCardAccountJid = overlayState.editVCardAccountJid,
-        onClearEditVCardAccountJid = { overlayState.editVCardAccountJid = null }
+        onClearEditVCardAccountJid = { overlayState.editVCardAccountJid = null },
+        onClosingForStoryAction = {
+            if (drawerState.isOpen) {
+                coroutineScope.launch { drawerState.close() }
+            }
+        }
     )
 
     RoomManagementDialogsHost(
@@ -4021,7 +4112,13 @@ fun MultiRoomMainScreen(
         isConfigNicknameOnly = overlayState.isConfigNicknameOnly,
         roomConfigInfo = overlayState.roomConfigInfo,
         onClearConfigNicknameOnly = { overlayState.isConfigNicknameOnly = false },
-        onClearRoomConfigInfo = { overlayState.roomConfigInfo = null }
+        onClearRoomConfigInfo = { overlayState.roomConfigInfo = null },
+        onAdminPanelDismissed = {
+            if (overlayState.returnToRosterAfterAdmin) {
+                overlayState.returnToRosterAfterAdmin = false
+                viewModel.isRosterSheetOpen.value = true
+            }
+        }
     )
 
     SecondaryDialogsHost(
@@ -4044,7 +4141,13 @@ fun MultiRoomMainScreen(
         currentInput = currentInput,
         onClearPendingAttachment = { overlayState.pendingAttachment = null },
         selectedCapsOccupant = overlayState.selectedCapsOccupant,
-        onClearCapsOccupant = { overlayState.selectedCapsOccupant = null },
+        onClearCapsOccupant = {
+            overlayState.selectedCapsOccupant = null
+            overlayState.returnToOccupantMenu?.let { prev ->
+                overlayState.selectedOccupantForMenu = prev
+                overlayState.returnToOccupantMenu = null
+            }
+        },
         showTopicDetailDialog = overlayState.showTopicDetailDialog,
         onDismissTopicDetailDialog = { overlayState.showTopicDetailDialog = false },
         editTopicText = overlayState.editTopicText,
@@ -4073,6 +4176,7 @@ fun MultiRoomMainScreen(
             overlayState.omemoSecurityTargetAccountJid = null
         },
         onViewOccupantProfile = { occ ->
+            overlayState.returnToOccupantMenu = null
             val roomSnapshot = activeRoom
             val targets = resolveProfileLookupTargets(
                 occupantJid = occ.jid,
@@ -4099,32 +4203,85 @@ fun MultiRoomMainScreen(
             } else {
                 overlayState.selectedProfileOccupant = Pair(occ, null)
             }
+        },
+        onMarkReturnToRosterAfterAdmin = {
+            overlayState.returnToRosterAfterAdmin = true
         }
     )
 
     StoryComposerOverlay(viewModel = viewModel)
     PanggilanOverlay(viewModel = viewModel)
 
-    // XEP-0249 Invite to MUC Room Dialog
+    // XEP-0045 / XEP-0249 Invite to MUC Room Dialog
     if (showInviteToRoomDialog && inviteTargetRoomJid.isNotBlank()) {
+        val targetAcctNorm = inviteTargetAccountJid.trim().substringBefore("/").lowercase()
+            .ifBlank { currentAccount.jid.trim().substringBefore("/").lowercase() }
+        val filteredInviteContacts = remember(rosterContactsList, targetAcctNorm, inviteRecipientJid) {
+            val query = inviteRecipientJid.trim().lowercase()
+            val seenBare = HashSet<String>()
+            rosterContactsList.filter { contact ->
+                val contactAcct = contact.accountJid.trim().substringBefore("/").lowercase()
+                val matchesAccount = targetAcctNorm.isBlank() || contactAcct.isBlank() || contactAcct == targetAcctNorm
+                val bare = contact.jid.trim().substringBefore("/").lowercase()
+                val matchesSelf = targetAcctNorm.isNotBlank() && bare == targetAcctNorm
+                val matchesQuery = query.isEmpty() ||
+                    bare.contains(query) ||
+                    contact.displayName.lowercase().contains(query)
+                matchesAccount && !matchesSelf && matchesQuery && seenBare.add(bare)
+            }.take(20)
+        }
+        val isRecipientValid = remember(inviteRecipientJid) {
+            com.ndregil.inchat.data.network.Xep0249DirectInviteManager.isValidBareJid(inviteRecipientJid)
+        }
         ClayAlertDialog(
-            onDismissRequest = { showInviteToRoomDialog = false },
+            onDismissRequest = {
+                if (!isSendingInvite) {
+                    showInviteToRoomDialog = false
+                    inviteErrorText = null
+                }
+            },
             title = { Text(strings.inviteToRoomDialogTitle, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = inviteTargetRoomJid,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     OutlinedTextField(
                         value = inviteRecipientJid,
-                        onValueChange = { inviteRecipientJid = it },
+                        onValueChange = {
+                            inviteRecipientJid = it
+                            inviteErrorText = null
+                        },
+                        enabled = !isSendingInvite,
+                        isError = inviteErrorText != null,
                         label = { Text(strings.inviteJidOrContactLabel) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("invite_recipient_jid_input")
                     )
-                    if (rosterContactsList.isNotEmpty()) {
+                    if (filteredInviteContacts.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(rosterContactsList.take(8), key = { it.jid }) { contact ->
+                            items(
+                                items = filteredInviteContacts,
+                                key = { "${it.accountJid.lowercase()}|${it.jid.trim().substringBefore("/").lowercase()}" }
+                            ) { contact ->
                                 AssistChip(
-                                    onClick = { inviteRecipientJid = contact.jid },
-                                    label = { Text(contact.name.ifBlank { contact.jid }, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    enabled = !isSendingInvite,
+                                    onClick = {
+                                        inviteRecipientJid = contact.jid.trim().substringBefore("/")
+                                        inviteErrorText = null
+                                    },
+                                    label = {
+                                        Text(
+                                            text = contact.displayName.ifBlank { contact.jid },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                 )
                             }
                         }
@@ -4132,42 +4289,68 @@ fun MultiRoomMainScreen(
                     OutlinedTextField(
                         value = inviteReasonText,
                         onValueChange = { inviteReasonText = it },
+                        enabled = !isSendingInvite,
                         label = { Text(strings.inviteReasonOptionalLabel) },
                         maxLines = 2,
                         modifier = Modifier.fillMaxWidth().testTag("invite_reason_input")
                     )
+                    inviteErrorText?.let { err ->
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = inviteRecipientJid.contains("@"),
+                    enabled = isRecipientValid && !isSendingInvite,
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_send_muc_invite"),
                     onClick = {
-                        val target = inviteRecipientJid.trim()
+                        val target = inviteRecipientJid.trim().substringBefore("/")
                         val room = inviteTargetRoomJid
                         val acct = inviteTargetAccountJid.ifBlank { null }
                         val reason = inviteReasonText.trim().ifBlank { null }
-                        showInviteToRoomDialog = false
+                        isSendingInvite = true
+                        inviteErrorText = null
                         viewModel.sendDirectMucInvite(
                             targetJid = target,
                             roomJid = room,
                             reason = reason,
                             accountJid = acct
                         ) { success, errMsg ->
-                            Toast.makeText(
-                                context,
-                                if (success) strings.inviteSentToast else (errMsg ?: strings.unknownErrorDefault),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            isSendingInvite = false
+                            if (success) {
+                                showInviteToRoomDialog = false
+                                inviteErrorText = null
+                                Toast.makeText(context, strings.inviteSentToast, Toast.LENGTH_SHORT).show()
+                            } else {
+                                val message = errMsg ?: strings.unknownErrorDefault
+                                inviteErrorText = message
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 ) {
-                    Text(strings.sendInviteBtn)
+                    if (isSendingInvite) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text(strings.sendInviteBtn)
+                    }
                 }
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showInviteToRoomDialog = false },
+                    enabled = !isSendingInvite,
+                    onClick = {
+                        showInviteToRoomDialog = false
+                        inviteErrorText = null
+                    },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text(strings.cancel)
@@ -4176,10 +4359,15 @@ fun MultiRoomMainScreen(
         )
     }
 
-    // XEP-0249 Incoming Direct MUC Invitation Dialog
+    // XEP-0249 / XEP-0045 Incoming MUC Invitation Dialog
     pendingDirectMucInvites.firstOrNull()?.let { invite ->
+        var isAcceptingInvite by remember(invite.id) { mutableStateOf(false) }
         ClayAlertDialog(
-            onDismissRequest = { viewModel.declineDirectMucInvite(invite) },
+            onDismissRequest = {
+                if (!isAcceptingInvite) {
+                    viewModel.declineDirectMucInvite(invite)
+                }
+            },
             title = { Text(strings.incomingMucInviteTitle, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4187,6 +4375,13 @@ fun MultiRoomMainScreen(
                         text = String.format(strings.incomingMucInviteBodyFormat, invite.fromJid, invite.roomJid),
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    if (invite.accountJid.isNotBlank()) {
+                        Text(
+                            text = invite.accountJid,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (!invite.reason.isNullOrBlank()) {
                         Text(
                             text = "${strings.reasonPrefix} ${invite.reason}",
@@ -4198,18 +4393,35 @@ fun MultiRoomMainScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = !isAcceptingInvite,
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_accept_muc_invite"),
                     onClick = {
-                        viewModel.acceptDirectMucInvite(invite)
-                        isDirectConversationOpen = false
-                        activeNavIndex = 0
+                        isAcceptingInvite = true
+                        viewModel.acceptDirectMucInvite(invite) { success, errMsg ->
+                            isAcceptingInvite = false
+                            if (success) {
+                                isDirectConversationOpen = false
+                                activeNavIndex = 0
+                            } else if (!errMsg.isNullOrBlank()) {
+                                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 ) {
-                    Text(strings.acceptInviteBtn)
+                    if (isAcceptingInvite) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text(strings.acceptInviteBtn)
+                    }
                 }
             },
             dismissButton = {
                 TextButton(
+                    enabled = !isAcceptingInvite,
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("btn_decline_muc_invite"),
                     onClick = { viewModel.declineDirectMucInvite(invite) }
                 ) {

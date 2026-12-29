@@ -13,6 +13,7 @@ import com.ndregil.inchat.data.network.ServiceDiscoveryManager
 import com.ndregil.inchat.data.network.Xep0049PrivateStorageManager
 import com.ndregil.inchat.data.network.Xep0085ChatStateManager
 import com.ndregil.inchat.data.network.Xep0249DirectInviteManager
+import com.ndregil.inchat.data.network.Xep0352CsiManager
 import com.ndregil.inchat.data.network.XmppAvatarManager
 import com.ndregil.inchat.data.network.XmppConnectionManager
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ class XmppAccountSession(
     val privateStorageManager = Xep0049PrivateStorageManager(smackConnectionManager)
     val chatStateManager = Xep0085ChatStateManager(smackConnectionManager, smackMucManager, scope)
     val directInviteManager = Xep0249DirectInviteManager(smackConnectionManager, accountJid)
+    val csiManager = Xep0352CsiManager(smackConnectionManager, accountJid)
     val blockedContactsManager = BlockedContactsManager(context, smackConnectionManager).apply {
         setActiveAccount(this@XmppAccountSession.accountJid)
     }
@@ -181,6 +183,7 @@ class XmppAccountSession(
             lastAttachedConnection = null
             lastAttachedReceiptConnection = null
         }
+        runCatching { csiManager.reset() }
     }
 
     suspend fun cancelInFlightConnect() {
@@ -222,6 +225,7 @@ class XmppAccountSession(
         runCatching { smackRosterManager.release() }
         runCatching { chatStateManager.release() }
         runCatching { directInviteManager.release() }
+        runCatching { csiManager.release() }
         runCatching { jingleFileTransferManager.release() }
         runCatching { smackCallManager.release() }
         runCatching { smackConnectionManager.disconnect() }

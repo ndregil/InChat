@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ndregil.inchat.data.model.ConnectionStatus
+import com.ndregil.inchat.data.model.UserPresence
 import com.ndregil.inchat.data.model.XmppAccount
 import com.ndregil.inchat.data.network.fcm.FcmPushManager
 import com.ndregil.inchat.data.network.fcm.FeedNotificationType
@@ -213,6 +214,8 @@ fun SettingsScreen(
     onRemoveAccount: (String) -> Unit = {},
     accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     accountConnectionErrors: Map<String, String?> = emptyMap(),
+    accountPresences: Map<String, UserPresence> = emptyMap(),
+    accountStatusMessages: Map<String, String> = emptyMap(),
     onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onReconnectAccount: (String) -> Unit = {},
     onEditAccount: (String) -> Unit = {},
@@ -259,6 +262,8 @@ fun SettingsScreen(
                 onExitApp = onExitApp,
                 onOpenDrawer = onOpenDrawer,
                 accountConnectionStatuses = accountConnectionStatuses,
+                accountPresences = accountPresences,
+                accountStatusMessages = accountStatusMessages,
                 modifier = modifier
             )
         } else {
@@ -319,6 +324,8 @@ fun SettingsScreen(
                 onRemoveAccount = onRemoveAccount,
                 accountConnectionStatuses = accountConnectionStatuses,
                 accountConnectionErrors = accountConnectionErrors,
+                accountPresences = accountPresences,
+                accountStatusMessages = accountStatusMessages,
                 onSetAccountEnabled = onSetAccountEnabled,
                 onReconnectAccount = onReconnectAccount,
                 onEditAccount = onEditAccount,
@@ -348,6 +355,8 @@ fun MainSubSettingsMenu(
     onExitApp: () -> Unit = {},
     onOpenDrawer: (() -> Unit)? = null,
     accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
+    accountPresences: Map<String, UserPresence> = emptyMap(),
+    accountStatusMessages: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val focusedStatus = remember(currentAccount.jid, accountConnectionStatuses, connectionStatus) {
@@ -422,7 +431,9 @@ fun MainSubSettingsMenu(
                     onManageAccountClick = { onSelectCategory(SubSettingCategory.ACCOUNT) },
                     onUpdateAvatarClick = {
                         avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
+                    },
+                    accountPresences = accountPresences,
+                    accountStatusMessages = accountStatusMessages
                 )
             }
 
@@ -729,6 +740,8 @@ fun SubSettingDetailScreen(
     onRemoveAccount: (String) -> Unit = {},
     accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     accountConnectionErrors: Map<String, String?> = emptyMap(),
+    accountPresences: Map<String, UserPresence> = emptyMap(),
+    accountStatusMessages: Map<String, String> = emptyMap(),
     onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onReconnectAccount: (String) -> Unit = {},
     onEditAccount: (String) -> Unit = {},
@@ -822,6 +835,8 @@ fun SubSettingDetailScreen(
                     onRemoveAccount = onRemoveAccount,
                     accountConnectionStatuses = accountConnectionStatuses,
                     accountConnectionErrors = accountConnectionErrors,
+                    accountPresences = accountPresences,
+                    accountStatusMessages = accountStatusMessages,
                     onSetAccountEnabled = onSetAccountEnabled,
                     onReconnectAccount = onReconnectAccount,
                     onEditAccount = onEditAccount,
@@ -1240,6 +1255,8 @@ fun AccountSubSettings(
     onRemoveAccount: (String) -> Unit = {},
     accountConnectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     accountConnectionErrors: Map<String, String?> = emptyMap(),
+    accountPresences: Map<String, UserPresence> = emptyMap(),
+    accountStatusMessages: Map<String, String> = emptyMap(),
     onSetAccountEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onReconnectAccount: (String) -> Unit = {},
     onEditAccount: (String) -> Unit = {},
@@ -1393,21 +1410,28 @@ fun AccountSubSettings(
                                 runCatching { BitmapFactory.decodeByteArray(accAvatarBytes, 0, accAvatarBytes.size)?.asImageBitmap() }.getOrNull()
                             } else null
                         }
-                        val statusDotColor = when {
-                            !acc.isActive -> MaterialTheme.colorScheme.outline
-                            accStatus == ConnectionStatus.CONNECTED -> OnlineGreen
-                            accStatus == ConnectionStatus.CONNECTING || accStatus == ConnectionStatus.AUTHENTICATING -> AwayAmber
-                            accStatus == ConnectionStatus.ERROR -> DndRed
-                            else -> MaterialTheme.colorScheme.outline
+                        val accPresence = if (accountPresences.containsKey(accKey)) {
+                            accountPresences[accKey]
+                        } else {
+                            null
                         }
-                        val accStatusText = when {
-                            !acc.isActive -> strings.accountDisabledDesc
-                            accStatus == ConnectionStatus.CONNECTED -> strings.statusConnected
-                            accStatus == ConnectionStatus.CONNECTING -> strings.statusConnecting
-                            accStatus == ConnectionStatus.AUTHENTICATING -> strings.authenticating
-                            accStatus == ConnectionStatus.ERROR -> accError?.takeIf { it.isNotBlank() } ?: strings.statusError
-                            else -> strings.statusDisconnected
+                        val accRawStatusMsg = if (accountStatusMessages.containsKey(accKey)) {
+                            accountStatusMessages[accKey]
+                        } else {
+                            acc.statusMessage
                         }
+                        val statusDisplay = resolveAccountStatusDisplay(
+                            account = acc,
+                            connectionStatus = accStatus,
+                            connectionError = accError,
+                            presence = accPresence,
+                            rawStatusMessage = accRawStatusMsg,
+                            strings = strings,
+                            offlineColor = MaterialTheme.colorScheme.outline
+                        )
+                        val statusDotColor = statusDisplay.dotColor
+                        val accStatusText = statusDisplay.label
+                        val accStatusTextColor = statusDisplay.textColor
 
                         Surface(
                             onClick = { onSwitchAccount(acc.jid) },
@@ -1486,7 +1510,7 @@ fun AccountSubSettings(
                                     Text(
                                         text = accStatusText,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (accStatus == ConnectionStatus.ERROR && acc.isActive) DndRed else statusDotColor,
+                                        color = accStatusTextColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -2452,12 +2476,24 @@ fun AccountConnectionCard(
     connectionStatus: ConnectionStatus,
     myAvatar: ByteArray?,
     onManageAccountClick: () -> Unit,
-    onUpdateAvatarClick: () -> Unit = {}
+    onUpdateAvatarClick: () -> Unit = {},
+    accountPresences: Map<String, UserPresence> = emptyMap(),
+    accountStatusMessages: Map<String, String> = emptyMap()
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val currentKey = currentAccount.jid.trim().substringBefore("/").lowercase()
+    val statusDisplay = resolveAccountStatusDisplay(
+        account = currentAccount,
+        connectionStatus = connectionStatus,
+        connectionError = null,
+        presence = if (accountPresences.containsKey(currentKey)) accountPresences[currentKey] else null,
+        rawStatusMessage = if (accountStatusMessages.containsKey(currentKey)) accountStatusMessages[currentKey] else currentAccount.statusMessage,
+        strings = strings,
+        offlineColor = MaterialTheme.colorScheme.onSurfaceVariant
+    )
     val statusGlow = when (connectionStatus) {
-        ConnectionStatus.CONNECTED -> OnlineGreen
+        ConnectionStatus.CONNECTED -> statusDisplay.dotColor
         ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
         ConnectionStatus.ERROR -> DndRed
         ConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.primary
@@ -2559,24 +2595,15 @@ fun AccountConnectionCard(
                     Surface(
                         modifier = Modifier.size(8.dp),
                         shape = CircleShape,
-                        color = when (connectionStatus) {
-                            ConnectionStatus.CONNECTED -> OnlineGreen
-                            ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> AwayAmber
-                            ConnectionStatus.ERROR -> DndRed
-                            ConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        color = statusDisplay.dotColor
                     ) {}
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = when (connectionStatus) {
-                            ConnectionStatus.CONNECTED -> strings.statusConnected
-                            ConnectionStatus.CONNECTING -> strings.statusConnecting
-                            ConnectionStatus.AUTHENTICATING -> strings.authenticating
-                            ConnectionStatus.ERROR -> strings.statusError
-                            ConnectionStatus.DISCONNECTED -> strings.statusDisconnected
-                        },
+                        text = statusDisplay.label,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (connectionStatus == ConnectionStatus.CONNECTED) statusDisplay.textColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

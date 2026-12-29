@@ -2176,12 +2176,18 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun acceptDirectMucInvite(invite: com.ndregil.inchat.data.model.DirectMucInvite) {
+    fun acceptDirectMucInvite(
+        invite: com.ndregil.inchat.data.model.DirectMucInvite,
+        onComplete: ((Boolean, String?) -> Unit)? = null
+    ) {
         viewModelScope.launch {
             repository.acceptDirectMucInvite(invite).onSuccess {
                 selectRoom(invite.roomJid, invite.accountJid.ifBlank { null })
+                onComplete?.invoke(true, null)
             }.onFailure { err ->
-                autoJoinToastStatus.value = err.localizedMessage ?: "Gagal bergabung ke room undangan."
+                val msg = err.localizedMessage ?: "Gagal bergabung ke room undangan."
+                autoJoinToastStatus.value = msg
+                onComplete?.invoke(false, msg)
             }
         }
     }

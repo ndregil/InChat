@@ -114,7 +114,8 @@ internal fun SecondaryDialogsHost(
     omemoSecurityTargetAccountJid: String?,
     isOmemoActiveFor: (String, String?) -> Boolean,
     onDismissOmemoSecurityDialog: () -> Unit,
-    onViewOccupantProfile: ((RoomOccupant) -> Unit)? = null
+    onViewOccupantProfile: ((RoomOccupant) -> Unit)? = null,
+    onMarkReturnToRosterAfterAdmin: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -152,6 +153,7 @@ internal fun SecondaryDialogsHost(
                 viewModel.isRosterSheetOpen.value = false
             },
             onOpenAdminPanel = {
+                onMarkReturnToRosterAfterAdmin()
                 activeRoom?.let { viewModel.openAdminPanel(it.jid, it.accountJid.ifBlank { null }) }
             },
             onQuerySoftwareVersion = { jid, callback -> viewModel.querySoftwareVersion(jid, callback) },

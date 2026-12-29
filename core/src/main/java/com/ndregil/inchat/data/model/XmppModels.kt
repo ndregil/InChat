@@ -403,7 +403,8 @@ data class DirectMucInvite(
     val reason: String? = null,
     val isContinue: Boolean = false,
     val accountJid: String = "",
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val isMediated: Boolean = false
 )
 
 enum class JingleTransferDirection {

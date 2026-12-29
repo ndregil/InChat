@@ -105,8 +105,12 @@ fun AddOrRegisterAccountDialog(
 
     Dialog(
         onDismissRequest = {
-            onResetRegistrationState()
-            onDismiss()
+            if (registrationState is RegistrationState.CaptchaChallengeRequired) {
+                onResetRegistrationState()
+            } else {
+                onResetRegistrationState()
+                onDismiss()
+            }
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {

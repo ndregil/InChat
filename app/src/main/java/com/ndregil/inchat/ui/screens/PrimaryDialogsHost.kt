@@ -84,6 +84,8 @@ internal fun PrimaryDialogsHost(
     focusedConnectionStatus: ConnectionStatus,
     selectedOccupantForMenu: RoomOccupant?,
     onClearSelectedOccupantForMenu: () -> Unit,
+    onSaveReturnToOccupantMenu: (RoomOccupant) -> Unit = {},
+    onRestoreOccupantMenuIfPending: () -> Unit = {},
     onSetCapsOccupant: (RoomOccupant) -> Unit,
     isLoadingProfile: Boolean,
     onSetLoadingProfile: (Boolean) -> Unit,
@@ -100,7 +102,8 @@ internal fun PrimaryDialogsHost(
     setStatusAccountJid: String?,
     onClearSetStatusAccountJid: () -> Unit,
     editVCardAccountJid: String?,
-    onClearEditVCardAccountJid: () -> Unit
+    onClearEditVCardAccountJid: () -> Unit,
+    onClosingForStoryAction: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val coroutineScope = rememberCoroutineScope()
@@ -135,6 +138,7 @@ internal fun PrimaryDialogsHost(
                 val populatedOcc = if (liveOccupant.fullJid.isBlank() && roomSnapshot != null && liveOccupant.nickname.isNotBlank()) {
                     liveOccupant.copy(fullJid = "${roomSnapshot.jid}/${liveOccupant.nickname}")
                 } else liveOccupant
+                onSaveReturnToOccupantMenu(liveOccupant)
                 onSetCapsOccupant(populatedOcc)
                 onClearSelectedOccupantForMenu()
             },
@@ -147,6 +151,7 @@ internal fun PrimaryDialogsHost(
                     isMe = liveOccupant.isMe,
                     ownAccountJid = roomSnapshot?.accountJid?.ifBlank { currentAccount.jid } ?: currentAccount.jid
                 )
+                onSaveReturnToOccupantMenu(liveOccupant)
                 onClearSelectedOccupantForMenu()
                 if (targets.isNotEmpty()) {
                     onSetLoadingProfile(true)
@@ -203,7 +208,10 @@ internal fun PrimaryDialogsHost(
 
     if (isLoadingProfile) {
         ClayAlertDialog(
-            onDismissRequest = { onSetLoadingProfile(false) },
+            onDismissRequest = {
+                onSetLoadingProfile(false)
+                onRestoreOccupantMenuIfPending()
+            },
             title = { Text(strings.loadingProfileTitle) },
             text = {
                 Row(
@@ -355,6 +363,7 @@ internal fun PrimaryDialogsHost(
                         testTag = "create_story_text_option",
                         onClick = {
                             onSetCreateStoryAccountJid(null)
+                            onClosingForStoryAction()
                             viewModel.openTextStoryComposer(targetJid)
                         }
                     )
@@ -365,6 +374,7 @@ internal fun PrimaryDialogsHost(
                         testTag = "create_story_photo_option",
                         onClick = {
                             onSetCreateStoryAccountJid(null)
+                            onClosingForStoryAction()
                             onLaunchStoryMediaPicker(
                                 targetJid,
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -378,6 +388,7 @@ internal fun PrimaryDialogsHost(
                         testTag = "create_story_video_option",
                         onClick = {
                             onSetCreateStoryAccountJid(null)
+                            onClosingForStoryAction()
                             onLaunchStoryMediaPicker(
                                 targetJid,
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -391,6 +402,7 @@ internal fun PrimaryDialogsHost(
                         testTag = "create_story_camera_photo_option",
                         onClick = {
                             onSetCreateStoryAccountJid(null)
+                            onClosingForStoryAction()
                             onRequestStoryCamera("PHOTO", targetJid)
                         }
                     )
@@ -401,6 +413,7 @@ internal fun PrimaryDialogsHost(
                         testTag = "create_story_camera_video_option",
                         onClick = {
                             onSetCreateStoryAccountJid(null)
+                            onClosingForStoryAction()
                             onRequestStoryCamera("VIDEO", targetJid)
                         }
                     )
@@ -527,7 +540,10 @@ internal fun PrimaryDialogsHost(
         var showFullPhoto by remember { mutableStateOf(false) }
 
         ClayAlertDialog(
-            onDismissRequest = { onSetSelectedProfileOccupant(null) },
+            onDismissRequest = {
+                onSetSelectedProfileOccupant(null)
+                onRestoreOccupantMenuIfPending()
+            },
             title = {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -601,7 +617,10 @@ internal fun PrimaryDialogsHost(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { onSetSelectedProfileOccupant(null) }) {
+                TextButton(onClick = {
+                    onSetSelectedProfileOccupant(null)
+                    onRestoreOccupantMenuIfPending()
+                }) {
                     Text(strings.close)
                 }
             },
