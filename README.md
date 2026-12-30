@@ -1,19 +1,18 @@
 # InChat
 is a full featured XMPP Client for Android.
 # Screenshots
-![Navigation Drawer](screenshots/navigation_drawer.jpg)
+![Navigation Drawer](screenshots/navigation_drawer_3D.png)
 
-![Chat Rooms](screenshots/rooms.jpg)
+![Chat Rooms](screenshots/rooms_3D.png)
 
-![Private message](screenshots/private_message.jpg)
+![Private message](screenshots/private_message_3D.png)
 
-![groupchat](screenshots/groupchat.jpg)
+![groupchat](screenshots/active_room.png)
 
-![InChat Feed](screenshots/feed_explorer.jpg)
+![InChat Feed](screenshots/feed_explorer_3D.png)
 
-![Comments and like](screenshots/comment_like.jpg)
+![Comments and like](screenshots/comment_like_3D.png)
 
-![InChat Settings](screenshots/settings.jpg)
 
 An XMPP chat app for Android (Kotlin, Jetpack Compose, Room, Firebase).
 
