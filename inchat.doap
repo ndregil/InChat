@@ -64,7 +64,7 @@
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0433.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0461.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0402.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
-    <!-- Fitur baru -->
+    <!-- New -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0049.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0085.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0223.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
@@ -77,5 +77,10 @@
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0410.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
     <!-- Mobile Support -->
     <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0352.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <!-- Video Call -->
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0293.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0294.html"/><xmpp:status>complete</xmpp:status></xmpp:SupportedXep></implements>
+    <implements><xmpp:SupportedXep><xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0329.html"/><xmpp:status>partial</xmpp:status></xmpp:SupportedXep></implements>
+
   </Project>
 </rdf:RDF>
