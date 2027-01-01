@@ -97,7 +97,10 @@ fun JoinCreateRoomDialog(
         )
     }
     val chosenAccount = remember(availableAccounts, chosenAccountJid) {
-        availableAccounts.find { it.jid.equals(chosenAccountJid, ignoreCase = true) }
+        val normChosen = chosenAccountJid.trim().substringBefore("/").lowercase()
+        availableAccounts.find {
+            it.jid.trim().substringBefore("/").equals(normChosen, ignoreCase = true)
+        }
     }
     val effectiveDefaultNick = chosenAccount?.nickname?.ifBlank { chosenAccount.username } ?: defaultNickname
     val effectiveMucDomain = chosenAccount?.domain?.trim()?.takeIf { it.isNotBlank() }?.let { "conference.$it" }
@@ -230,64 +233,16 @@ fun JoinCreateRoomDialog(
                     }
                 }
 
-                // Account Selector when multiple accounts exist
-                if (availableAccounts.size > 1) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = strings.selectAccountLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            availableAccounts.forEach { acc ->
-                                val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
-                                val isChosen = acc.jid.equals(chosenAccountJid, ignoreCase = true) ||
-                                    cleanJid.equals(chosenAccountJid.trim().substringBefore("/"), ignoreCase = true)
-                                val connStatus = accountConnectionStatuses[cleanJid]
-                                    ?: com.ndregil.inchat.data.model.ConnectionStatus.DISCONNECTED
-                                val dotColor = when {
-                                    !acc.isActive -> com.ndregil.inchat.ui.theme.OfflineGray
-                                    connStatus == com.ndregil.inchat.data.model.ConnectionStatus.CONNECTED -> com.ndregil.inchat.ui.theme.OnlineGreen
-                                    connStatus == com.ndregil.inchat.data.model.ConnectionStatus.CONNECTING ||
-                                        connStatus == com.ndregil.inchat.data.model.ConnectionStatus.AUTHENTICATING -> com.ndregil.inchat.ui.theme.AwayAmber
-                                    connStatus == com.ndregil.inchat.data.model.ConnectionStatus.ERROR -> com.ndregil.inchat.ui.theme.DndRed
-                                    else -> com.ndregil.inchat.ui.theme.OfflineGray
-                                }
-                                FilterChip(
-                                    selected = isChosen,
-                                    onClick = { chosenAccountJid = acc.jid },
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(dotColor)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = acc.jid,
-                                            fontSize = 11.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("chip_join_account_${acc.jid}")
-                                )
-                            }
-                        }
-                    }
-                }
+                // Account Selector dropdown when multiple accounts exist
+                AccountDropdownSelector(
+                    label = strings.selectAccountLabel,
+                    accounts = availableAccounts,
+                    selectedAccountJid = chosenAccountJid,
+                    onSelectAccountJid = { chosenAccountJid = it },
+                    accountConnectionStatuses = accountConnectionStatuses,
+                    testTagPrefix = "join_create_account_dropdown",
+                    compact = true
+                )
 
                 // Tab Content (Compact spacing)
                 Column(
@@ -476,7 +431,7 @@ fun JoinCreateRoomDialog(
                         onClick = {
                             if (roomJid.isNotBlank()) {
                                 val finalName = if (roomName.isNotBlank()) roomName else "# " + roomJid.substringBefore("@")
-                                val targetAcct = chosenAccountJid.ifBlank { null }
+                                val targetAcct = (chosenAccount?.jid ?: chosenAccountJid).ifBlank { null }
                                 if (onJoinOrCreateWithAccount != null) {
                                     onJoinOrCreateWithAccount(roomJid.trim(), finalName.trim(), nickname.trim(), topic.trim(), password.trim(), saveToBookmarks, targetAcct)
                                 } else {

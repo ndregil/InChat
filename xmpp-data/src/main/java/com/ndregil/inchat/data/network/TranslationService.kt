@@ -204,11 +204,22 @@ class TranslationService(
         }
     }
 
+    data class TranslationResult(
+        val text: String,
+        val detectedSourceLang: String?
+    )
+
     suspend fun translateText(
         text: String,
         targetLangCode: String = getDefaultSystemLanguageCode(),
         skipHeuristics: Boolean = false
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = translateTextWithResult(text, targetLangCode, skipHeuristics)?.text
+
+    suspend fun translateTextWithResult(
+        text: String,
+        targetLangCode: String = getDefaultSystemLanguageCode(),
+        skipHeuristics: Boolean = false
+    ): TranslationResult? = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return@withContext null
 
@@ -216,13 +227,25 @@ class TranslationService(
             return@withContext null
         }
 
-        val cleanTarget = targetLangCode.trim().ifBlank { getDefaultSystemLanguageCode() }
+        val rawTarget = targetLangCode.trim()
+        val resolvedTarget = if (rawTarget.isBlank() || rawTarget.equals("system", ignoreCase = true)) {
+            getDefaultSystemLanguageCode()
+        } else {
+            rawTarget
+        }
+        val cleanTarget = when (resolvedTarget.lowercase(Locale.ROOT)) {
+            "in" -> "id"
+            "iw" -> "he"
+            "ji" -> "yi"
+            else -> resolvedTarget
+        }
 
         // Translate in chunks if very long so there is no character/URL length cap
         val googleChunks = splitTextIntoChunks(cleanText, GOOGLE_CHUNK_MAX_CHARS)
         val translatedGoogleParts = ArrayList<String>(googleChunks.size)
         var allChunksSucceeded = true
         var allDetectedSameLanguage = true
+        var primaryDetectedLang: String? = null
 
         for (chunk in googleChunks) {
             val result = translateChunkWithGoogle(chunk, cleanTarget)
@@ -231,6 +254,9 @@ class TranslationService(
                 break
             }
             val (partTranslated, detectedLang) = result
+            if (primaryDetectedLang.isNullOrBlank() && !detectedLang.isNullOrBlank()) {
+                primaryDetectedLang = detectedLang
+            }
             val sameBaseLang = detectedLang != null &&
                 normalizeBaseLangCode(detectedLang) == normalizeBaseLangCode(cleanTarget)
             if (!sameBaseLang) {
@@ -251,7 +277,7 @@ class TranslationService(
                     return@withContext null
                 }
                 if (skipHeuristics || !combined.equals(cleanText, ignoreCase = true)) {
-                    return@withContext combined
+                    return@withContext TranslationResult(combined, primaryDetectedLang)
                 }
                 return@withContext null
             }
@@ -283,7 +309,7 @@ class TranslationService(
                 !isInvalidTranslationText(combined) &&
                 (skipHeuristics || !combined.equals(cleanText, ignoreCase = true))
             ) {
-                return@withContext combined
+                return@withContext TranslationResult(combined, null)
             }
         }
 

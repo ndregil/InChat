@@ -189,4 +189,34 @@ class TranslationServiceTest {
         assertFalse(TranslationService.getLanguageName("pt").equals("pt", ignoreCase = true))
         assertEquals("XY", TranslationService.getLanguageName("xy"))
     }
+
+    @Test
+    fun `translateTextWithResult exposes detectedSourceLang and normalizes legacy or system target`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requestedUrls.add(req.url.toString())
+                val json = """[[["Selamat pagi", "Good morning", null, null, 1]], null, "en"]"""
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val service = TranslationService(client)
+        val result = service.translateTextWithResult("Good morning", "in", skipHeuristics = true)
+        assertNotNull(result)
+        assertEquals("Selamat pagi", result!!.text)
+        assertEquals("en", result.detectedSourceLang)
+        assertTrue(requestedUrls.first().contains("tl=id"))
+
+        val sysResult = service.translateTextWithResult("Good morning", "system", skipHeuristics = true)
+        assertNotNull(sysResult)
+        assertFalse(requestedUrls.last().contains("tl=system"))
+    }
 }

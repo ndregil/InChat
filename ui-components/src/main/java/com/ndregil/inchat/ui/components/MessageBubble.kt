@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.ndregil.inchat.core.AvatarCacheRegistry
 import com.ndregil.inchat.core.OmemoPlaceholderHelper
 import com.ndregil.inchat.core.Xep0245SlashMeHelper
@@ -236,6 +238,7 @@ fun MessageBubble(
     onQuerySoftwareVersion: ((targetJid: String, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onQuerySoftwareVersionWithRefresh: ((targetJid: String, forceRefresh: Boolean, onResult: (Result<com.ndregil.inchat.data.model.ClientCaps>) -> Unit) -> Unit)? = null,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
+    isTranslating: Boolean = false,
     onEditClick: ((XmppMessage) -> Unit)? = null,
     bubbleTheme: String = "dregil-theme",
     isDark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
@@ -246,6 +249,7 @@ fun MessageBubble(
     var showAvatarMenu by remember { mutableStateOf(false) }
     var showVCardDialog by remember { mutableStateOf(false) }
     var showActionMenu by remember { mutableStateOf(false) }
+    var showOriginal by remember(message.id, message.translatedBody, message.translationLanguage) { mutableStateOf(false) }
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
 
     if (message.messageType == MessageType.SYSTEM_JOIN ||
@@ -558,7 +562,6 @@ fun MessageBubble(
                                         accentColor = effectiveAccentColor
                                     )
                                 } else {
-                                    var showOriginal by remember(message.id) { mutableStateOf(false) }
                                     val isTranslated = !message.translatedBody.isNullOrBlank()
 
                                     Column {
@@ -811,7 +814,7 @@ fun MessageBubble(
                 // Sender name & Client Caps
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier.padding(bottom = 1.dp, start = if (!isMine) 4.dp else 0.dp, end = if (isMine) 4.dp else 0.dp)
                 ) {
                     if (isWhisper) {
@@ -880,91 +883,122 @@ fun MessageBubble(
                         )
                     }
 
-                    // Reply Button (Icon only)
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    // Reply Button (Icon only with 48dp touch target)
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(20.dp)
+                            .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable { onReplyClick(message) }
                             .testTag("btn_reply_msg_${message.id}")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Reply,
-                                contentDescription = strings.replyMessageAction,
-                                modifier = Modifier.size(12.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
-                    // Quote Button (Icon only)
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .clickable { onQuoteClick(message) }
-                            .testTag("btn_quote_msg_${message.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.FormatQuote,
-                                contentDescription = strings.quoteMessageAction,
-                                modifier = Modifier.size(12.dp),
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-                    }
-
-                    // Translate Button (Icon only)
-                    if (message.body.isNotBlank() &&
-                        !OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body) &&
-                        message.messageType != MessageType.FILE &&
-                        message.messageType != MessageType.VOICE
-                    ) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .clickable { onTranslateClick?.invoke(message) }
-                                .testTag("btn_translate_msg_${message.id}")
+                            modifier = Modifier.size(22.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.Translate,
-                                    contentDescription = strings.translateMessageAction,
-                                    modifier = Modifier.size(11.dp),
-                                    tint = MaterialTheme.colorScheme.tertiary
+                                    imageVector = Icons.Default.Reply,
+                                    contentDescription = strings.replyMessageAction,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
                     }
 
-                    // Private Message / Whisper Button (Icon only, Chat icon instead of Lock)
-                    if (!isMine && !isWhisper) {
+                    // Quote Button (Icon only with 48dp touch target)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { onQuoteClick(message) }
+                            .testTag("btn_quote_msg_${message.id}")
+                    ) {
                         Surface(
                             shape = CircleShape,
-                            color = Color(0xFF8B5CF6).copy(alpha = 0.18f),
-                            border = BorderStroke(0.6.dp, Color(0xFF8B5CF6).copy(alpha = 0.4f)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.FormatQuote,
+                                    contentDescription = strings.quoteMessageAction,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                        }
+                    }
+
+                    // Translate Button (Icon only with 48dp touch target & loading state)
+                    if (message.body.isNotBlank() &&
+                        !OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body) &&
+                        message.messageType != MessageType.FILE &&
+                        message.messageType != MessageType.VOICE
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(20.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(enabled = !isTranslating) {
+                                    showOriginal = false
+                                    onTranslateClick?.invoke(message)
+                                }
+                                .testTag("btn_translate_msg_${message.id}")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isTranslating) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Translate,
+                                            contentDescription = strings.translateMessageAction,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Private Message / Whisper Button (Icon only with 48dp touch target)
+                    if (!isMine && !isWhisper) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable { onWhisperClick(message) }
                                 .testTag("btn_whisper_msg_${message.id}")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Chat,
-                                    contentDescription = strings.privateMessageDesc,
-                                    modifier = Modifier.size(11.dp),
-                                    tint = Color(0xFFA855F7)
-                                )
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF8B5CF6).copy(alpha = 0.18f),
+                                border = BorderStroke(0.6.dp, Color(0xFF8B5CF6).copy(alpha = 0.4f)),
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Chat,
+                                        contentDescription = strings.privateMessageDesc,
+                                        modifier = Modifier.size(11.dp),
+                                        tint = Color(0xFFA855F7)
+                                    )
+                                }
                             }
                         }
                     }
@@ -987,65 +1021,69 @@ fun MessageBubble(
                 bubbleBox()
             }
         } else {
-            // Own standard message: sender label ("Saya") above bubble, Translate & Quote icons vertically on the left side of the bubble (bottom-aligned)
+            // Own standard message: Translate & Quote icons + sender label ("Saya") in header row above bubble
             Column(
                 horizontalAlignment = Alignment.End,
                 modifier = Modifier.widthIn(max = maxBubbleWidth)
             ) {
-                Text(
-                    text = strings.meSenderLabel,
-                    fontSize = (themePrefs.contactFontSizeSp - 1f).coerceAtLeast(10f).sp,
-                    fontWeight = FontWeight.Bold,
-                    color = senderColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(bottom = 1.dp, end = 4.dp)
-                        .clickable { openAvatarAction() }
-                        .testTag("outgoing_sender_name_${message.id}")
-                )
-
                 Row(
-                    verticalAlignment = Alignment.Bottom,
-                    modifier = Modifier.widthIn(max = maxBubbleWidth)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    modifier = Modifier.padding(bottom = 1.dp, end = 4.dp)
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    if (message.body.isNotBlank() &&
+                        !OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body) &&
+                        message.messageType != MessageType.FILE &&
+                        message.messageType != MessageType.VOICE
                     ) {
-                        if (message.body.isNotBlank() &&
-                            !OmemoPlaceholderHelper.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body) &&
-                            message.messageType != MessageType.FILE &&
-                            message.messageType != MessageType.VOICE
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(enabled = !isTranslating) {
+                                    showOriginal = false
+                                    onTranslateClick?.invoke(message)
+                                }
+                                .testTag("btn_translate_msg_${message.id}")
                         ) {
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onTranslateClick?.invoke(message) }
-                                    .testTag("btn_translate_msg_${message.id}")
+                                modifier = Modifier.size(22.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Translate,
-                                        contentDescription = strings.translateMessageAction,
-                                        modifier = Modifier.size(11.dp),
-                                        tint = MaterialTheme.colorScheme.tertiary
-                                    )
+                                    if (isTranslating) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Translate,
+                                            contentDescription = strings.translateMessageAction,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
 
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { onQuoteClick(message) }
+                            .testTag("btn_quote_msg_${message.id}")
+                    ) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .clickable { onQuoteClick(message) }
-                                .testTag("btn_quote_msg_${message.id}")
+                            modifier = Modifier.size(22.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -1060,12 +1098,24 @@ fun MessageBubble(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        modifier = Modifier.widthIn(max = (maxBubbleWidth - 24.dp).coerceAtLeast(120.dp))
-                    ) {
-                        bubbleBox()
-                    }
+                    Text(
+                        text = strings.meSenderLabel,
+                        fontSize = (themePrefs.contactFontSizeSp - 1f).coerceAtLeast(10f).sp,
+                        fontWeight = FontWeight.Bold,
+                        color = senderColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clickable { openAvatarAction() }
+                            .testTag("outgoing_sender_name_${message.id}")
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.widthIn(max = maxBubbleWidth)
+                ) {
+                    bubbleBox()
                 }
             }
         }
