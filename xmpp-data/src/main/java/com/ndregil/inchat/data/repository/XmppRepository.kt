@@ -644,12 +644,36 @@ class XmppRepository(
         themePreferencesManager.updateThemePreferences(prefs)
     }
 
-    val translationPreferences: Flow<com.ndregil.inchat.data.model.TranslationPreferences> = translationPreferencesManager.translationPreferences
+    private fun resolveAppTargetLanguageCode(appLang: String): String {
+        val raw = if (appLang.isBlank() || appLang.equals("system", ignoreCase = true)) {
+            com.ndregil.inchat.data.network.TranslationLanguages.getDefaultSystemLanguageCode()
+        } else {
+            appLang.trim()
+        }
+        return when (raw.lowercase(java.util.Locale.ROOT)) {
+            "in" -> "id"
+            "iw" -> "he"
+            "ji" -> "yi"
+            else -> raw
+        }
+    }
+
+    val translationPreferences: Flow<com.ndregil.inchat.data.model.TranslationPreferences> = combine(
+        translationPreferencesManager.translationPreferences,
+        themePreferencesManager.themePreferences.map { it.appLanguage }.distinctUntilChanged()
+    ) { prefs, appLang ->
+        if (prefs.isTargetLanguageExplicit) {
+            prefs
+        } else {
+            prefs.copy(targetLanguageCode = resolveAppTargetLanguageCode(appLang))
+        }
+    }
+
     suspend fun updateTranslationPreferences(prefs: com.ndregil.inchat.data.model.TranslationPreferences) {
         translationPreferencesManager.updatePreferences(prefs)
     }
 
-    suspend fun translateMessage(messageId: String, targetLanguage: String = "id", accountJid: String? = null): String? {
+    suspend fun translateMessage(messageId: String, targetLanguage: String = "", accountJid: String? = null): String? {
         val cleanAcct = normalizeBareJid(accountJid)
         val message = if (cleanAcct.isNotBlank()) {
             database.messageDao().getMessageByIdSyncForAccount(cleanAcct, messageId)
@@ -659,16 +683,49 @@ class XmppRepository(
         if (message.body.isBlank() ||
             OmemoEncryptionManager.isOmemoDecryptFailedOrLegacyPlaceholder(message.messageType, message.body)
         ) return null
-        val translated = translationService.translateText(
+
+        val prefs = translationPreferences.first()
+        val appLangCode = resolveAppTargetLanguageCode(themePreferencesManager.themePreferences.first().appLanguage)
+        val initialTarget = when {
+            !prefs.isTargetLanguageExplicit -> appLangCode
+            targetLanguage.isNotBlank() -> targetLanguage.trim()
+            else -> prefs.targetLanguageCode.trim().ifBlank { appLangCode }
+        }
+
+        val initialResult = translationService.translateTextWithResult(
             text = message.body,
-            targetLangCode = targetLanguage,
+            targetLangCode = initialTarget,
             skipHeuristics = true
         )
-        if (!translated.isNullOrBlank()) {
-            database.messageDao().updateMessageTranslationForAccount(message.accountJid, messageId, translated, targetLanguage)
-            translationAttempted["${message.accountJid}|$messageId"] = targetLanguage
+
+        var finalText = initialResult?.text
+        var finalTarget = initialTarget
+
+        val sameAsOriginal = finalText == null ||
+            finalText.trim().equals(message.body.trim(), ignoreCase = true)
+        val detectedSameAsInitialTarget = initialResult?.detectedSourceLang != null &&
+            com.ndregil.inchat.data.network.TranslationLanguages.normalizeBaseLangCode(initialResult.detectedSourceLang) ==
+            com.ndregil.inchat.data.network.TranslationLanguages.normalizeBaseLangCode(initialTarget)
+        val appDiffersFromInitial = com.ndregil.inchat.data.network.TranslationLanguages.normalizeBaseLangCode(appLangCode) !=
+            com.ndregil.inchat.data.network.TranslationLanguages.normalizeBaseLangCode(initialTarget)
+
+        if ((sameAsOriginal || detectedSameAsInitialTarget) && appDiffersFromInitial) {
+            val fallbackResult = translationService.translateTextWithResult(
+                text = message.body,
+                targetLangCode = appLangCode,
+                skipHeuristics = true
+            )
+            if (!fallbackResult?.text.isNullOrBlank()) {
+                finalText = fallbackResult!!.text
+                finalTarget = appLangCode
+            }
         }
-        return translated
+
+        if (!finalText.isNullOrBlank()) {
+            database.messageDao().updateMessageTranslationForAccount(message.accountJid, messageId, finalText, finalTarget)
+            translationAttempted["${message.accountJid}|$messageId"] = finalTarget
+        }
+        return finalText
     }
 
     private val _connectionStatus = MutableStateFlow(ConnectionStatus.DISCONNECTED)
@@ -2464,7 +2521,7 @@ class XmppRepository(
         }
         return combine(
             roomFlow,
-            translationPreferencesManager.translationPreferences.distinctUntilChanged(),
+            translationPreferences.distinctUntilChanged(),
             debouncedCapsRevision
         ) { entities, prefs, _ ->
             val list = entities ?: emptyList()
@@ -4921,7 +4978,7 @@ class XmppRepository(
                 ) {
                     scope.launch(Dispatchers.IO) {
                         try {
-                            val prefs = translationPreferencesManager.translationPreferences.first()
+                            val prefs = translationPreferences.first()
                             val isGroup = isMucJid(finalMsg.roomJid, acct)
                             val shouldTranslate = prefs.isAutoTranslateEnabled &&
                                 if (isGroup) prefs.translateRooms else prefs.translateContacts
@@ -5290,7 +5347,8 @@ class XmppRepository(
         password: String = "",
         isAutoRejoin: Boolean = false,
         accountJid: String? = null,
-        saveToBookmarks: Boolean = false
+        saveToBookmarks: Boolean = false,
+        autoJoin: Boolean? = null
     ): Result<Unit> {
         val normRoom = normalizeBareJid(roomJid)
         if (normRoom.isBlank()) {
@@ -5313,7 +5371,7 @@ class XmppRepository(
         val canonicalRoomJid = existing?.jid ?: existingConfig?.roomJid ?: normRoom
         val (detectedMuc, mucDetectSource) = detectMucJidWithSource(canonicalRoomJid, accountJid = acct)
         val initialIsGroup = existing?.isGroupChat ?: existingConfig?.isGroupChat ?: detectedMuc
-        val resolvedAutoJoin = when {
+        val resolvedAutoJoin = autoJoin ?: when {
             existingConfig != null && existing != null -> existingConfig.isAutoJoin && existing.isAutoJoin
             existingConfig != null -> existingConfig.isAutoJoin
             existing != null -> existing.isAutoJoin
@@ -8019,17 +8077,18 @@ class XmppRepository(
         var textToSend = cleanBodyForStorage
         var targetLangCode: String? = null
         try {
-            val prefs = translationPreferencesManager.translationPreferences.first()
+            val prefs = translationPreferences.first()
             if (!isStandaloneUrl && prefs.translateOutgoing) {
+                val outgoingTarget = prefs.outgoingLanguageCode?.takeIf { it.isNotBlank() } ?: prefs.targetLanguageCode
                 val translated = translationService.translateText(
                     text = text,
-                    targetLangCode = prefs.targetLanguageCode,
+                    targetLangCode = outgoingTarget,
                     skipHeuristics = true
                 )
-                translationAttempted["${acct}|$stanzaId"] = prefs.targetLanguageCode
+                translationAttempted["${acct}|$stanzaId"] = outgoingTarget
                 if (!translated.isNullOrBlank()) {
                     textToSend = translated
-                    targetLangCode = prefs.targetLanguageCode
+                    targetLangCode = outgoingTarget
                 }
             }
         } catch (e: Exception) {
@@ -8699,16 +8758,17 @@ class XmppRepository(
         var textToSend = text
         var targetLangCode: String? = null
         try {
-            val prefs = translationPreferencesManager.translationPreferences.first()
+            val prefs = translationPreferences.first()
             if (prefs.translateOutgoing && !com.ndregil.inchat.data.network.TranslationService.isStandaloneNonTranslatableLink(text)) {
+                val outgoingTarget = prefs.outgoingLanguageCode?.takeIf { it.isNotBlank() } ?: prefs.targetLanguageCode
                 val translated = translationService.translateText(
                     text = text,
-                    targetLangCode = prefs.targetLanguageCode,
+                    targetLangCode = outgoingTarget,
                     skipHeuristics = true
                 )
                 if (!translated.isNullOrBlank()) {
                     textToSend = translated
-                    targetLangCode = prefs.targetLanguageCode
+                    targetLangCode = outgoingTarget
                 }
             }
         } catch (e: Exception) {

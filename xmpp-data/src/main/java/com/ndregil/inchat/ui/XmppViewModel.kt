@@ -281,12 +281,21 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun translateMessage(messageId: String) {
+    private val _translatingMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    val translatingMessageIds: StateFlow<Set<String>> = _translatingMessageIds.asStateFlow()
+
+    fun translateMessage(messageId: String, accountJid: String? = null) {
+        if (_translatingMessageIds.value.contains(messageId)) return
+        _translatingMessageIds.value = _translatingMessageIds.value + messageId
         viewModelScope.launch {
-            val targetLang = translationPreferences.value.targetLanguageCode
-            val result = repository.translateMessage(messageId, targetLang)
-            if (result.isNullOrBlank()) {
-                autoJoinToastStatus.value = "Tidak dapat menerjemahkan pesan ini. Periksa koneksi internet."
+            try {
+                val targetLang = repository.translationPreferences.first().targetLanguageCode
+                val result = repository.translateMessage(messageId, targetLang, accountJid)
+                if (result.isNullOrBlank()) {
+                    autoJoinToastStatus.value = activeStrings().vmTranslateFailedToast
+                }
+            } finally {
+                _translatingMessageIds.value = _translatingMessageIds.value - messageId
             }
         }
     }
@@ -2699,6 +2708,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         topic: String = "",
         password: String = "",
         saveToBookmarks: Boolean = true,
+        autoJoin: Boolean? = null,
         selectOnSuccess: Boolean = true,
         accountJid: String? = null,
         onResult: ((Result<Unit>) -> Unit)? = null
@@ -2747,7 +2757,8 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                 topic = topic.trim(),
                 password = cleanPassword,
                 accountJid = acctArg,
-                saveToBookmarks = saveToBookmarks
+                saveToBookmarks = saveToBookmarks,
+                autoJoin = autoJoin
             )
 
             result.fold(
@@ -2760,6 +2771,7 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
                             topic = topic.trim(),
                             password = cleanPassword.ifBlank { null },
                             accountJid = acctArg,
+                            isAutoJoin = autoJoin,
                             assumeGroupChat = true
                         )
                         if (saveRes.isFailure) {

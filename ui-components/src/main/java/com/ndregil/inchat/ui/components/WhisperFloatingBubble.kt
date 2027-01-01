@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -211,6 +212,7 @@ fun WhisperFloatingBubbleOverlay(
     onCloseAll: () -> Unit,
     onSendWhisper: (source: WhisperBubbleSource, text: String) -> Unit,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
+    translatingMessageIds: Set<String> = emptySet(),
     onAttachClick: (() -> Unit)? = null,
     onAttachFile: ((WhisperBubbleSource, android.net.Uri, String, Long, String, String) -> Unit)? = null,
     onAttachPhoto: ((WhisperBubbleSource, android.net.Uri, String, Long) -> Unit)? = null,
@@ -302,6 +304,7 @@ fun WhisperFloatingBubbleOverlay(
                 onCloseAll = onCloseAll,
                 onSendWhisper = onSendWhisper,
                 onTranslateClick = onTranslateClick,
+                translatingMessageIds = translatingMessageIds,
                 onAttachClick = onAttachClick,
                 onAttachFile = onAttachFile,
                 onAttachPhoto = onAttachPhoto,
@@ -596,6 +599,7 @@ private fun WhisperExpandedCard(
     onCloseAll: () -> Unit,
     onSendWhisper: (source: WhisperBubbleSource, text: String) -> Unit,
     onTranslateClick: ((XmppMessage) -> Unit)? = null,
+    translatingMessageIds: Set<String> = emptySet(),
     onAttachClick: (() -> Unit)? = null,
     onAttachFile: ((WhisperBubbleSource, android.net.Uri, String, Long, String, String) -> Unit)? = null,
     onAttachPhoto: ((WhisperBubbleSource, android.net.Uri, String, Long) -> Unit)? = null,
@@ -1318,6 +1322,7 @@ private fun WhisperExpandedCard(
                             WhisperMiniAirBubble(
                                 msg = msg,
                                 isDark = isDark,
+                                isTranslating = translatingMessageIds.contains(msg.id),
                                 onTranslateClick = onTranslateClick
                             )
                         }
@@ -1338,7 +1343,8 @@ private fun WhisperExpandedCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val activeLangName = TranslationLanguages.getLanguageName(translationPreferences.targetLanguageCode)
+                        val outgoingLangCode = translationPreferences.outgoingLanguageCode?.takeIf { it.isNotBlank() } ?: translationPreferences.targetLanguageCode
+                        val activeLangName = TranslationLanguages.getLanguageName(outgoingLangCode)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Translate,
@@ -1348,7 +1354,7 @@ private fun WhisperExpandedCard(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "${strings.translateOutgoingLabel}: $activeLangName (${translationPreferences.targetLanguageCode.uppercase(Locale.getDefault())})",
+                                text = "${strings.translateOutgoingLabel}: $activeLangName (${outgoingLangCode.uppercase(Locale.getDefault())})",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -1584,8 +1590,9 @@ private fun WhisperExpandedCard(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                 )
 
+                                val outgoingLangCode = translationPreferences.outgoingLanguageCode?.takeIf { it.isNotBlank() } ?: translationPreferences.targetLanguageCode
                                 TranslationLanguages.SUPPORTED_LANGUAGES.forEach { lang ->
-                                    val isSelected = lang.code.equals(translationPreferences.targetLanguageCode, ignoreCase = true)
+                                    val isSelected = lang.code.equals(outgoingLangCode, ignoreCase = true)
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -1610,7 +1617,7 @@ private fun WhisperExpandedCard(
                                                 translationPrefsManager.updatePreferences(
                                                     translationPreferences.copy(
                                                         translateOutgoing = true,
-                                                        targetLanguageCode = lang.code
+                                                        outgoingLanguageCode = lang.code
                                                     )
                                                 )
                                             }
@@ -1974,10 +1981,11 @@ private fun VoiceRecordingActiveBar(
 private fun WhisperMiniAirBubble(
     msg: XmppMessage,
     isDark: Boolean,
+    isTranslating: Boolean = false,
     onTranslateClick: ((XmppMessage) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    var showOriginal by remember(msg.id) { mutableStateOf(false) }
+    var showOriginal by remember(msg.id, msg.translatedBody, msg.translationLanguage) { mutableStateOf(false) }
     val isTranslated = !msg.translatedBody.isNullOrBlank()
 
     val timeText = remember(msg.timestamp) {
@@ -2083,15 +2091,32 @@ private fun WhisperMiniAirBubble(
                     modifier = Modifier.align(Alignment.End)
                 ) {
                     if (onTranslateClick != null && msg.body.isNotBlank()) {
-                        Icon(
-                            imageVector = Icons.Default.Translate,
-                            contentDescription = strings.translateMessageAction,
-                            tint = textColor.copy(alpha = 0.82f),
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onTranslateClick(msg) }
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(enabled = !isTranslating) {
+                                    showOriginal = false
+                                    onTranslateClick(msg)
+                                }
                                 .testTag("btn_translate_whisper_${msg.id}")
-                        )
+                        ) {
+                            if (isTranslating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = textColor.copy(alpha = 0.85f)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Translate,
+                                    contentDescription = strings.translateMessageAction,
+                                    tint = textColor.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = timeText,

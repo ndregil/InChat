@@ -1130,7 +1130,8 @@ fun ChatInputBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val activeLangName = com.ndregil.inchat.data.network.TranslationService.getLanguageName(translationPreferences.targetLanguageCode)
+                    val outgoingLangCode = translationPreferences.outgoingLanguageCode?.takeIf { it.isNotBlank() } ?: translationPreferences.targetLanguageCode
+                    val activeLangName = com.ndregil.inchat.data.network.TranslationService.getLanguageName(outgoingLangCode)
                     Surface(
                         onClick = { showTranslationMenu = true },
                         shape = RoundedCornerShape(12.dp),
@@ -1149,7 +1150,7 @@ fun ChatInputBar(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${strings.translateOutgoingLabel}: $activeLangName (${translationPreferences.targetLanguageCode.uppercase()})",
+                                text = "${strings.translateOutgoingLabel}: $activeLangName (${outgoingLangCode.uppercase()})",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -1612,8 +1613,9 @@ fun ChatInputBar(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                         )
 
+                        val outgoingLangCode = translationPreferences.outgoingLanguageCode?.takeIf { it.isNotBlank() } ?: translationPreferences.targetLanguageCode
                         com.ndregil.inchat.data.network.TranslationService.SUPPORTED_LANGUAGES.forEach { lang ->
-                            val isSelected = lang.code.equals(translationPreferences.targetLanguageCode, ignoreCase = true)
+                            val isSelected = lang.code.equals(outgoingLangCode, ignoreCase = true)
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -1637,7 +1639,7 @@ fun ChatInputBar(
                                     onUpdateTranslationPreferences?.invoke(
                                         translationPreferences.copy(
                                             translateOutgoing = true,
-                                            targetLanguageCode = lang.code
+                                            outgoingLanguageCode = lang.code
                                         )
                                     )
                                     showTranslationMenu = false

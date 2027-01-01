@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
@@ -67,6 +68,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -198,7 +200,9 @@ fun RoomDirectoryScreen(
     onRefreshPage: ((String, Int) -> Unit)? = null,
     directoryError: String? = null,
     localServicesError: String? = null,
-    onOpenCreateRoomForService: ((String, String?) -> Unit)? = null
+    onOpenCreateRoomForService: ((String, String?) -> Unit)? = null,
+    onJoinRoomWithOptions: ((PublicDirectoryRoom, String?, Boolean, Boolean) -> Unit)? = null,
+    onJoinDiscoveredRoomWithOptions: ((DiscoveredRoom, String?, Boolean, Boolean) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
     val context = LocalContext.current
@@ -382,18 +386,30 @@ fun RoomDirectoryScreen(
         }
     }
 
-    fun executeJoinDirectoryForAccount(room: PublicDirectoryRoom, targetAcct: String?) {
-        if (onJoinRoomWithAccount != null) {
-            onJoinRoomWithAccount(room, targetAcct)
-        } else {
-            onJoinRoom(room)
+    fun executeJoinDirectoryForAccount(
+        room: PublicDirectoryRoom,
+        targetAcct: String?,
+        saveToBookmarks: Boolean = false,
+        autoJoin: Boolean = false
+    ) {
+        when {
+            onJoinRoomWithOptions != null -> onJoinRoomWithOptions(room, targetAcct, saveToBookmarks, autoJoin)
+            onJoinRoomWithAccount != null -> onJoinRoomWithAccount(room, targetAcct)
+            else -> onJoinRoom(room)
         }
     }
 
-    fun executeJoinDiscoveredForAccount(room: DiscoveredRoom, targetAcct: String?) {
+    fun executeJoinDiscoveredForAccount(
+        room: DiscoveredRoom,
+        targetAcct: String?,
+        saveToBookmarks: Boolean = false,
+        autoJoin: Boolean = false
+    ) {
         when {
+            onJoinDiscoveredRoomWithOptions != null -> onJoinDiscoveredRoomWithOptions(room, targetAcct, saveToBookmarks, autoJoin)
             onJoinDiscoveredRoomWithAccount != null -> onJoinDiscoveredRoomWithAccount(room, targetAcct)
             onJoinDiscoveredRoom != null -> onJoinDiscoveredRoom(room)
+            onJoinRoomWithOptions != null -> onJoinRoomWithOptions(room.toPublicDirectoryRoom(), targetAcct, saveToBookmarks, autoJoin)
             onJoinRoomWithAccount != null -> onJoinRoomWithAccount(room.toPublicDirectoryRoom(), targetAcct)
             else -> onJoinRoom(room.toPublicDirectoryRoom())
         }
@@ -586,12 +602,22 @@ fun RoomDirectoryScreen(
             joinedRooms = joinedRooms,
             accountConnectionStatuses = accountConnectionStatuses,
             onDismiss = { pendingAccountAction = null },
-            onConfirm = { chosenAccountJid ->
+            onConfirm = { chosenAccountJid, saveToBookmarks, autoJoin ->
                 val targetAcct = chosenAccountJid.ifBlank { null }
                 when (action) {
                     is PendingDiscoverAccountAction.SaveDirectoryRoom -> executeSaveForAccount(action.room, targetAcct)
-                    is PendingDiscoverAccountAction.JoinDirectoryRoom -> executeJoinDirectoryForAccount(action.room, targetAcct)
-                    is PendingDiscoverAccountAction.JoinDiscoveredRoom -> executeJoinDiscoveredForAccount(action.room, targetAcct)
+                    is PendingDiscoverAccountAction.JoinDirectoryRoom -> executeJoinDirectoryForAccount(
+                        room = action.room,
+                        targetAcct = targetAcct,
+                        saveToBookmarks = saveToBookmarks,
+                        autoJoin = autoJoin
+                    )
+                    is PendingDiscoverAccountAction.JoinDiscoveredRoom -> executeJoinDiscoveredForAccount(
+                        room = action.room,
+                        targetAcct = targetAcct,
+                        saveToBookmarks = saveToBookmarks,
+                        autoJoin = autoJoin
+                    )
                     is PendingDiscoverAccountAction.OpenRoom -> executeOpenRoomForAccount(action.roomJid, targetAcct)
                 }
                 pendingAccountAction = null
@@ -1321,11 +1347,7 @@ fun RoomDirectoryScreen(
                                     }
                                 },
                                 onJoinRoom = { dirRoom ->
-                                    if (hasMultiAccount) {
-                                        pendingAccountAction = PendingDiscoverAccountAction.JoinDirectoryRoom(dirRoom)
-                                    } else {
-                                        executeJoinDirectoryForAccount(dirRoom, effectiveSelectedAcct.ifBlank { null })
-                                    }
+                                    pendingAccountAction = PendingDiscoverAccountAction.JoinDirectoryRoom(dirRoom)
                                 },
                                 onSaveRoom = if (onSaveRoomWithAccount != null || onSaveRoom != null) {
                                     { dirRoom ->
@@ -1788,11 +1810,7 @@ fun RoomDirectoryScreen(
                                         joinedAccountJids = if (hasMultiAccount) joinedAccountJids else emptyList(),
                                         avatarBytes = avatarBytes,
                                         onJoin = {
-                                            if (hasMultiAccount) {
-                                                pendingAccountAction = PendingDiscoverAccountAction.JoinDiscoveredRoom(room)
-                                            } else {
-                                                executeJoinDiscoveredForAccount(room, effectiveSelectedAcct.ifBlank { null })
-                                            }
+                                            pendingAccountAction = PendingDiscoverAccountAction.JoinDiscoveredRoom(room)
                                         },
                                         onOpen = {
                                             if (hasMultiAccount) {
@@ -2406,9 +2424,13 @@ private fun DiscoverActionAccountPickerDialog(
     joinedRooms: List<XmppRoom>,
     accountConnectionStatuses: Map<String, ConnectionStatus>,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (chosenAccountJid: String, saveToBookmarks: Boolean, autoJoin: Boolean) -> Unit
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
+    val isJoinAction = action is PendingDiscoverAccountAction.JoinDirectoryRoom ||
+        action is PendingDiscoverAccountAction.JoinDiscoveredRoom
+    val showAccountPicker = availableAccounts.size > 1
+
     val joinedAccountsSet = remember(joinedRooms, action.roomJid) {
         joinedRooms
             .filter { it.jid.equals(action.roomJid, ignoreCase = true) && it.isJoined }
@@ -2418,6 +2440,12 @@ private fun DiscoverActionAccountPickerDialog(
     val bookmarkedAccountsSet = remember(joinedRooms, action.roomJid) {
         joinedRooms
             .filter { it.jid.equals(action.roomJid, ignoreCase = true) && it.isBookmarked }
+            .mapNotNull { normalizeDiscoverBareJid(it.accountJid).takeIf { j -> j.isNotBlank() } }
+            .toSet()
+    }
+    val autoJoinAccountsSet = remember(joinedRooms, action.roomJid) {
+        joinedRooms
+            .filter { it.jid.equals(action.roomJid, ignoreCase = true) && it.isAutoJoin }
             .mapNotNull { normalizeDiscoverBareJid(it.accountJid).takeIf { j -> j.isNotBlank() } }
             .toSet()
     }
@@ -2443,6 +2471,14 @@ private fun DiscoverActionAccountPickerDialog(
 
     var chosenAccountJid by remember(action, initialChoice) {
         mutableStateOf(initialChoice)
+    }
+
+    val chosenNorm = normalizeDiscoverBareJid(chosenAccountJid)
+    var saveToBookmarks by remember(action, chosenNorm) {
+        mutableStateOf(bookmarkedAccountsSet.contains(chosenNorm))
+    }
+    var autoJoin by remember(action, chosenNorm) {
+        mutableStateOf(autoJoinAccountsSet.contains(chosenNorm))
     }
 
     val titleIcon = when (action) {
@@ -2482,7 +2518,7 @@ private fun DiscoverActionAccountPickerDialog(
         title = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "$titleText • ${strings.selectAccountLabel}",
+                    text = if (showAccountPicker) "$titleText • ${strings.selectAccountLabel}" else titleText,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
@@ -2513,112 +2549,194 @@ private fun DiscoverActionAccountPickerDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                availableAccounts.forEach { acc ->
-                    val cleanJid = normalizeDiscoverBareJid(acc.jid)
-                    val isSelected = chosenAccountJid.equals(cleanJid, ignoreCase = true)
-                    val status = accountConnectionStatuses[cleanJid] ?: ConnectionStatus.DISCONNECTED
-                    val dotColor = when {
-                        !acc.isActive -> OfflineGray
-                        status == ConnectionStatus.CONNECTED -> OnlineGreen
-                        status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> AwayAmber
-                        status == ConnectionStatus.ERROR -> DndRed
-                        else -> OfflineGray
-                    }
-                    val statusText = when {
-                        !acc.isActive -> strings.accountDisabledDesc
-                        status == ConnectionStatus.CONNECTED -> strings.statusConnected
-                        status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> strings.statusConnecting
-                        else -> strings.statusDisconnected
-                    }
-                    val isAccJoined = joinedAccountsSet.contains(cleanJid)
-                    val isAccBookmarked = bookmarkedAccountsSet.contains(cleanJid)
-                    val nickLabel = acc.nickname.ifBlank { acc.username.ifBlank { cleanJid.substringBefore("@") } }
+                if (showAccountPicker) {
+                    availableAccounts.forEach { acc ->
+                        val cleanJid = normalizeDiscoverBareJid(acc.jid)
+                        val isSelected = chosenAccountJid.equals(cleanJid, ignoreCase = true)
+                        val status = accountConnectionStatuses[cleanJid] ?: ConnectionStatus.DISCONNECTED
+                        val dotColor = when {
+                            !acc.isActive -> OfflineGray
+                            status == ConnectionStatus.CONNECTED -> OnlineGreen
+                            status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> AwayAmber
+                            status == ConnectionStatus.ERROR -> DndRed
+                            else -> OfflineGray
+                        }
+                        val statusText = when {
+                            !acc.isActive -> strings.accountDisabledDesc
+                            status == ConnectionStatus.CONNECTED -> strings.statusConnected
+                            status == ConnectionStatus.CONNECTING || status == ConnectionStatus.AUTHENTICATING -> strings.statusConnecting
+                            else -> strings.statusDisconnected
+                        }
+                        val isAccJoined = joinedAccountsSet.contains(cleanJid)
+                        val isAccBookmarked = bookmarkedAccountsSet.contains(cleanJid)
+                        val nickLabel = acc.nickname.ifBlank { acc.username.ifBlank { cleanJid.substringBefore("@") } }
 
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { chosenAccountJid = cleanJid }
+                                .testTag("discover_picker_account_$cleanJid")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = { chosenAccountJid = cleanJid }
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cleanJid,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$nickLabel • $statusText",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (action is PendingDiscoverAccountAction.SaveDirectoryRoom && isAccBookmarked) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = strings.savedBadge,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else if (action !is PendingDiscoverAccountAction.SaveDirectoryRoom && isAccJoined) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = OnlineGreen.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = strings.alreadyJoinedBadge,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = OnlineGreen,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isJoinAction) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        },
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                            }
-                        ),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { chosenAccountJid = cleanJid }
-                            .testTag("discover_picker_account_$cleanJid")
+                            .clickable { saveToBookmarks = !saveToBookmarks }
+                            .testTag("discover_join_bookmark_row")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { chosenAccountJid = cleanJid }
+                            Icon(
+                                imageVector = if (saveToBookmarks) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = null,
+                                tint = if (saveToBookmarks) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = strings.saveToFavoritesSwitch,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = cleanJid,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "$nickLabel • $statusText",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (action is PendingDiscoverAccountAction.SaveDirectoryRoom && isAccBookmarked) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = strings.savedBadge,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            } else if (action !is PendingDiscoverAccountAction.SaveDirectoryRoom && isAccJoined) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = OnlineGreen.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = strings.alreadyJoinedBadge,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = OnlineGreen,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+                            Switch(
+                                checked = saveToBookmarks,
+                                onCheckedChange = { saveToBookmarks = it },
+                                modifier = Modifier.testTag("discover_join_bookmark_switch")
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { autoJoin = !autoJoin }
+                            .testTag("discover_join_autojoin_row")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Autorenew,
+                                contentDescription = null,
+                                tint = if (autoJoin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = strings.autoJoinOnConnect,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = autoJoin,
+                                onCheckedChange = { autoJoin = it },
+                                modifier = Modifier.testTag("discover_join_autojoin_switch")
+                            )
                         }
                     }
                 }
@@ -2626,8 +2744,8 @@ private fun DiscoverActionAccountPickerDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(chosenAccountJid) },
-                enabled = chosenAccountJid.isNotBlank(),
+                onClick = { onConfirm(chosenAccountJid, saveToBookmarks, autoJoin) },
+                enabled = chosenAccountJid.isNotBlank() || availableAccounts.isEmpty(),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)

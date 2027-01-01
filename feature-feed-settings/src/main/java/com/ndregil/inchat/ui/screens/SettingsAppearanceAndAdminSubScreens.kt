@@ -277,7 +277,12 @@ fun TranslationSubSettings(
                             val isSelected = lang.code.equals(translationPreferences.targetLanguageCode, ignoreCase = true)
                             Surface(
                                 onClick = {
-                                    onUpdateTranslationPreferences(translationPreferences.copy(targetLanguageCode = lang.code))
+                                    onUpdateTranslationPreferences(
+                                        translationPreferences.copy(
+                                            targetLanguageCode = lang.code,
+                                            isTargetLanguageExplicit = true
+                                        )
+                                    )
                                     showLanguagePicker = false
                                 },
                                 shape = RoundedCornerShape(8.dp),
@@ -306,7 +311,12 @@ fun TranslationSubSettings(
                             item {
                                 Surface(
                                     onClick = {
-                                        onUpdateTranslationPreferences(translationPreferences.copy(targetLanguageCode = customCodeCandidate))
+                                        onUpdateTranslationPreferences(
+                                            translationPreferences.copy(
+                                                targetLanguageCode = customCodeCandidate,
+                                                isTargetLanguageExplicit = true
+                                            )
+                                        )
                                         showLanguagePicker = false
                                     },
                                     shape = RoundedCornerShape(8.dp),

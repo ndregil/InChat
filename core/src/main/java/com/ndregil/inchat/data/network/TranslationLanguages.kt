@@ -63,7 +63,13 @@ object TranslationLanguages {
     )
 
     fun getDefaultSystemLanguageCode(): String {
-        val lang = Locale.getDefault().language.lowercase()
+        val raw = Locale.getDefault().language.lowercase(Locale.ROOT)
+        val lang = when (raw) {
+            "in" -> "id"
+            "iw" -> "he"
+            "ji" -> "yi"
+            else -> raw
+        }
         return if (SUPPORTED_LANGUAGES.any { it.code.equals(lang, ignoreCase = true) }) lang else "id"
     }
 
@@ -75,6 +81,12 @@ object TranslationLanguages {
     }
 
     fun normalizeBaseLangCode(code: String): String {
-        return code.trim().lowercase(Locale.ROOT).substringBefore("-").substringBefore("_")
+        val base = code.trim().lowercase(Locale.ROOT).substringBefore("-").substringBefore("_")
+        return when (base) {
+            "in" -> "id"
+            "iw" -> "he"
+            "ji" -> "yi"
+            else -> base
+        }
     }
 }

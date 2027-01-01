@@ -601,7 +601,9 @@ data class TranslationPreferences(
     val targetLanguageCode: String = com.ndregil.inchat.data.network.TranslationLanguages.getDefaultSystemLanguageCode(),
     val translateRooms: Boolean = false,
     val translateContacts: Boolean = false,
-    val translateOutgoing: Boolean = false
+    val translateOutgoing: Boolean = false,
+    val isTargetLanguageExplicit: Boolean = false,
+    val outgoingLanguageCode: String? = null
 )
 
 data class XmppVCardProfile(

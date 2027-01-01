@@ -33,6 +33,7 @@ internal fun GlobalWhisperFloatingBubblesHost(
     val activeWhisperSessionKey by viewModel.activeWhisperSessionKey.collectAsStateWithLifecycle()
     val isWhisperBubbleExpanded by viewModel.isWhisperBubbleExpanded.collectAsStateWithLifecycle()
     val whisperMessagesByRoom by viewModel.whisperMessagesByRoom.collectAsStateWithLifecycle()
+    val translatingMessageIds by viewModel.translatingMessageIds.collectAsStateWithLifecycle()
     val allRoomOccupantsMap by viewModel.allRoomOccupants.collectAsStateWithLifecycle()
     val allRooms by viewModel.allRooms.collectAsStateWithLifecycle()
 
@@ -202,8 +203,12 @@ internal fun GlobalWhisperFloatingBubblesHost(
             )
         },
         onTranslateClick = { translateMsg ->
-            viewModel.translateMessage(translateMsg.id)
+            val resolvedAccount = translateMsg.accountJid.ifBlank {
+                bubbleSources.firstOrNull { it.sessionKey == effectiveActiveKey }?.accountJid.orEmpty()
+            }
+            viewModel.translateMessage(translateMsg.id, resolvedAccount)
         },
+        translatingMessageIds = translatingMessageIds,
         onAttachFile = { source, uri, fileName, fileSize, mimeType, desc ->
             viewModel.sendWhisperFile(
                 targetNickname = source.occupant.nickname,

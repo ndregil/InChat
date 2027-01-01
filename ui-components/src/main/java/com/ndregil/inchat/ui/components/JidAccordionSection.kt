@@ -427,6 +427,10 @@ fun <T> LazyListScope.jidAccordionSections(
     defaultExpanded: Boolean = false,
     emptySectionText: String,
     itemKey: (JidAccordionGroup<T>, T) -> Any,
+    groupHeaderExtraContent: (@Composable LazyItemScope.(JidAccordionGroup<T>) -> Unit)? = null,
+    showGroupHeaderExtra: (JidAccordionGroup<T>) -> Boolean = { true },
+    groupItemsSelector: ((JidAccordionGroup<T>) -> List<T>)? = null,
+    groupEmptyTextSelector: ((JidAccordionGroup<T>) -> String)? = null,
     itemContent: @Composable LazyItemScope.(T) -> Unit
 ) {
     groups.forEachIndexed { groupIndex, group ->
@@ -456,17 +460,32 @@ fun <T> LazyListScope.jidAccordionSections(
         }
 
         if (isExpanded) {
-            if (group.items.isEmpty()) {
+            if (groupHeaderExtraContent != null && showGroupHeaderExtra(group)) {
+                item(key = "${sectionTagPrefix}_acc_subheader_$borderColorKey") {
+                    val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                    val bodyColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.14f)
+                    JidAccordionBodyFrame(
+                        borderColor = borderColor,
+                        backgroundColor = bodyColor
+                    ) {
+                        groupHeaderExtraContent(group)
+                    }
+                }
+            }
+
+            val displayItems = groupItemsSelector?.invoke(group) ?: group.items
+            if (displayItems.isEmpty()) {
                 item(key = "${sectionTagPrefix}_acc_empty_$borderColorKey") {
                     val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
                     val bodyColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.14f)
+                    val emptyText = groupEmptyTextSelector?.invoke(group) ?: emptySectionText
                     JidAccordionBodyFrame(
                         borderColor = borderColor,
                         backgroundColor = bodyColor,
                         modifier = Modifier.animateItem()
                     ) {
                         Text(
-                            text = emptySectionText,
+                            text = emptyText,
                             style = MaterialTheme.typography.bodySmall,
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -476,7 +495,7 @@ fun <T> LazyListScope.jidAccordionSections(
                 }
             } else {
                 itemsIndexed(
-                    items = group.items,
+                    items = displayItems,
                     key = { _, item -> "${sectionTagPrefix}_acc_item_${group.accountKey}_${itemKey(group, item)}" }
                 ) { _, item ->
                     val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)

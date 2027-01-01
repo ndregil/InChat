@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -134,12 +135,25 @@ import com.ndregil.inchat.ui.theme.claySurface
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-private data class ContactPresenceCounts(
-    val online: Int = 0,
-    val away: Int = 0,
-    val dnd: Int = 0,
-    val offline: Int = 0
-)
+private fun isContactOnlineCategory(presence: UserPresence): Boolean =
+    presence != UserPresence.OFFLINE
+
+private fun normalizeContactCompositeKey(accountJid: String, jid: String): String =
+    "${accountJid.trim().substringBefore("/").lowercase()}|${jid.trim().substringBefore("/").lowercase()}"
+
+private fun resolveContactPresenceTab(
+    explicitTab: String?,
+    onlineCount: Int,
+    offlineCount: Int,
+    isSearching: Boolean
+): String {
+    val base = explicitTab ?: if (onlineCount > 0 || offlineCount == 0) "ONLINE" else "OFFLINE"
+    if (isSearching) {
+        if (base != "OFFLINE" && onlineCount == 0 && offlineCount > 0) return "OFFLINE"
+        if (base == "OFFLINE" && offlineCount == 0 && onlineCount > 0) return "ONLINE"
+    }
+    return base
+}
 
 private fun parseHexColorOrDefault(hex: String, fallback: Color): Color {
     return runCatching { Color(android.graphics.Color.parseColor(hex)) }
@@ -170,6 +184,9 @@ fun RosterContactsScreen(
     val blockedJidsByAccount by viewModel.blockedJidsByAccount.collectAsStateWithLifecycle()
     val pendingSubscriptionRequests by viewModel.pendingSubscriptionRequests.collectAsStateWithLifecycle()
     val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
+    val distinctSavedAccounts = remember(savedAccounts) {
+        savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }
+    }
     val isRosterLoading by viewModel.isRosterLoading.collectAsStateWithLifecycle()
     val isAddingContact by viewModel.isAddingContact.collectAsStateWithLifecycle()
     val addContactError by viewModel.addContactError.collectAsStateWithLifecycle()
@@ -229,11 +246,10 @@ fun RosterContactsScreen(
 
     var isSearchVisible by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    BackHandler(enabled = isSearchVisible) {
+    BackHandler(enabled = isSearchVisible && selectedSubTab == 1) {
         isSearchVisible = false
         searchQuery = ""
     }
-    var selectedFilter by rememberSaveable { mutableStateOf("ALL") } // ALL, ONLINE, OFFLINE
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var contactToRename by remember { mutableStateOf<RosterContact?>(null) }
     var contactToDelete by remember { mutableStateOf<RosterContact?>(null) }
@@ -241,30 +257,14 @@ fun RosterContactsScreen(
     var selectedCapsContactKey by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedCapsContact = remember(selectedCapsContactKey, contacts) {
         selectedCapsContactKey?.let { key ->
-            contacts.find { "${it.accountJid.lowercase()}|${it.jid.lowercase()}" == key }
+            contacts.find { normalizeContactCompositeKey(it.accountJid, it.jid) == key }
         }
-    }
-
-    val presenceCounts = remember(contacts) {
-        var online = 0
-        var away = 0
-        var dnd = 0
-        var offline = 0
-        contacts.forEach { contact ->
-            when (contact.presence) {
-                UserPresence.ONLINE, UserPresence.CHAT -> online++
-                UserPresence.AWAY, UserPresence.XA -> away++
-                UserPresence.DND -> dnd++
-                UserPresence.OFFLINE -> offline++
-            }
-        }
-        ContactPresenceCounts(online = online, away = away, dnd = dnd, offline = offline)
     }
 
     val isContactBlockedForAccount: (RosterContact) -> Boolean = remember(blockedJids, blockedJidsByAccount) {
         { contact ->
             val bare = contact.jid.trim().substringBefore("/").lowercase()
-            val acctKey = contact.accountJid.trim().lowercase()
+            val acctKey = contact.accountJid.trim().substringBefore("/").lowercase()
             if (acctKey.isNotBlank() && blockedJidsByAccount.containsKey(acctKey)) {
                 blockedJidsByAccount[acctKey]?.contains(bare) == true
             } else {
@@ -273,41 +273,26 @@ fun RosterContactsScreen(
         }
     }
 
-    val blockedCount = remember(contacts, blockedJids, blockedJidsByAccount) {
-        contacts.count { isContactBlockedForAccount(it) }
-    }
-
-    // Filter contacts based on search and granular presence status
-    val filteredContacts = remember(contacts, searchQuery, selectedFilter, blockedJids, blockedJidsByAccount) {
+    // Filter contacts based on search query and deduplicate per account+bare JID to guarantee unique LazyColumn keys
+    val filteredContacts = remember(contacts, searchQuery) {
         contacts.filter { contact ->
-            val matchesQuery = searchQuery.isBlank() ||
+            searchQuery.isBlank() ||
                 contact.name.contains(searchQuery, ignoreCase = true) ||
                 contact.jid.contains(searchQuery, ignoreCase = true) ||
                 contact.accountJid.contains(searchQuery, ignoreCase = true) ||
                 contact.groups.any { it.contains(searchQuery, ignoreCase = true) }
-
-            val isBlocked = isContactBlockedForAccount(contact)
-            val matchesFilter = when (selectedFilter) {
-                "ONLINE" -> contact.presence == UserPresence.ONLINE || contact.presence == UserPresence.CHAT
-                "AWAY" -> contact.presence == UserPresence.AWAY || contact.presence == UserPresence.XA
-                "DND" -> contact.presence == UserPresence.DND
-                "OFFLINE" -> contact.presence == UserPresence.OFFLINE
-                "BLOCKED" -> isBlocked
-                else -> true
-            }
-
-            matchesQuery && matchesFilter
-        }
+        }.distinctBy { normalizeContactCompositeKey(it.accountJid, it.jid) }
     }
 
     var expandedContactAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
-    val groupedContacts = remember(filteredContacts, savedAccounts, currentAccount.jid, searchQuery, selectedFilter) {
+    var contactPresenceTabByAccount by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
+    val groupedContacts = remember(filteredContacts, distinctSavedAccounts, currentAccount.jid, searchQuery) {
         groupItemsByAccountJid(
             items = filteredContacts,
             accountJidSelector = { it.accountJid },
-            savedAccounts = savedAccounts,
+            savedAccounts = distinctSavedAccounts,
             fallbackAccountJid = currentAccount.jid,
-            includeEmptySavedAccounts = searchQuery.isBlank() && selectedFilter == "ALL" && savedAccounts.size > 1,
+            includeEmptySavedAccounts = searchQuery.isBlank() && distinctSavedAccounts.size > 1,
             defaultGroupLabel = strings.activeAccountBadge
         )
     }
@@ -434,7 +419,14 @@ fun RosterContactsScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { isSearchVisible = !isSearchVisible },
+                                    onClick = {
+                                        if (isSearchVisible) {
+                                            isSearchVisible = false
+                                            searchQuery = ""
+                                        } else {
+                                            isSearchVisible = true
+                                        }
+                                    },
                                     modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
@@ -570,159 +562,11 @@ fun RosterContactsScreen(
                             .padding(paddingValues)
                             .padding(horizontal = 10.dp)
                     ) {
-                        // Granular Presence Filter Chips
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            item {
-                                FilterChip(
-                                    selected = selectedFilter == "ALL",
-                                    onClick = { selectedFilter = "ALL" },
-                                    label = { Text("${strings.allRooms} (${contacts.size})") },
-                                    modifier = Modifier.testTag("filter_all_contacts")
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = selectedFilter == "ONLINE",
-                                    onClick = { selectedFilter = "ONLINE" },
-                                    label = { Text("${strings.presenceOnline} (${presenceCounts.online})") },
-                                    modifier = Modifier.testTag("filter_online_contacts")
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = selectedFilter == "AWAY",
-                                    onClick = { selectedFilter = "AWAY" },
-                                    label = { Text("${strings.presenceAway} (${presenceCounts.away})") },
-                                    modifier = Modifier.testTag("filter_away_contacts")
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = selectedFilter == "DND",
-                                    onClick = { selectedFilter = "DND" },
-                                    label = { Text("${strings.presenceDnd} (${presenceCounts.dnd})") },
-                                    modifier = Modifier.testTag("filter_dnd_contacts")
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = selectedFilter == "OFFLINE",
-                                    onClick = { selectedFilter = "OFFLINE" },
-                                    label = { Text("${strings.presenceOffline} (${presenceCounts.offline})") },
-                                    modifier = Modifier.testTag("filter_offline_contacts")
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = selectedFilter == "BLOCKED",
-                                    onClick = { selectedFilter = "BLOCKED" },
-                                    label = { Text("${strings.blockedStatusLabel} ($blockedCount)") },
-                                    modifier = Modifier.testTag("filter_blocked_contacts")
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.height(6.dp))
 
-                        if (pendingRequestsList.isNotEmpty()) {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
-                                    .clayCard(
-                                        cornerRadius = 16.dp,
-                                        tintColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        elevation = 5.dp,
-                                        accentGlow = MaterialTheme.colorScheme.secondary
-                                    )
-                                    .testTag("pending_subscription_requests_card"),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "${strings.pendingRequestsTitle} (${pendingRequestsList.size})",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                    pendingRequestsList.forEach { (acctJid, requesterJid) ->
-                                        val reqAcct = acctJid.ifBlank { null }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = requesterJid,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (savedAccounts.size > 1 && acctJid.isNotBlank()) {
-                                                    Text(
-                                                        text = String.format(strings.viaAccountPrefix, acctJid),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    viewModel.rejectSubscriptionRequest(requesterJid, reqAcct) { res ->
-                                                        val msg = if (res.isSuccess) {
-                                                            strings.subscriptionRejectedToast
-                                                        } else {
-                                                            res.exceptionOrNull()?.localizedMessage ?: strings.rejectRequestBtn
-                                                        }
-                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier
-                                                    .height(48.dp)
-                                                    .testTag("btn_reject_sub_$requesterJid")
-                                            ) {
-                                                Text(strings.rejectRequestBtn, fontSize = 12.sp)
-                                            }
-                                            Button(
-                                                onClick = {
-                                                    viewModel.acceptSubscriptionRequest(requesterJid, reqAcct) { res ->
-                                                        val msg = if (res.isSuccess) {
-                                                            strings.subscriptionAcceptedToast
-                                                        } else {
-                                                            res.exceptionOrNull()?.localizedMessage ?: strings.acceptRequestBtn
-                                                        }
-                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                                modifier = Modifier
-                                                    .height(48.dp)
-                                                    .testTag("btn_accept_sub_$requesterJid")
-                                            ) {
-                                                Text(strings.acceptRequestBtn, fontSize = 12.sp)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Contact List or Empty State
-                        if (filteredContacts.isEmpty()) {
+                        // Contact List (with scrollable pending requests) or Empty State
+                        if (filteredContacts.isEmpty() && pendingRequestsList.isEmpty()) {
                             val hasSearch = searchQuery.isNotBlank()
-                            val hasFilter = selectedFilter != "ALL"
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -741,25 +585,19 @@ fun RosterContactsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(12.dp))
                                     Text(
-                                        text = when {
-                                            hasSearch -> strings.contactNotFound
-                                            hasFilter -> strings.noContactsMatchFilter
-                                            else -> strings.noContactsYet
-                                        },
+                                        text = if (hasSearch) strings.contactNotFound else strings.noContactsYet,
                                         fontWeight = FontWeight.SemiBold,
                                         style = MaterialTheme.typography.titleMedium,
                                         textAlign = TextAlign.Center
                                     )
-                                    if (hasSearch || !hasFilter) {
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = if (hasSearch) strings.tryAnotherKeyword else strings.noContactsDesc,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                    if (!hasSearch && !hasFilter) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = if (hasSearch) strings.tryAnotherKeyword else strings.noContactsDesc,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    if (!hasSearch) {
                                         Spacer(modifier = Modifier.height(16.dp))
                                         Button(
                                             onClick = {
@@ -780,75 +618,352 @@ fun RosterContactsScreen(
                                     .fillMaxSize()
                                     .weight(1f)
                                     .testTag("roster_contact_list"),
-                                contentPadding = PaddingValues(top = 4.dp, bottom = 76.dp),
+                                contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp),
                                 verticalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
-                                jidAccordionSections(
-                                    groups = groupedContacts,
-                                    expandedKeys = expandedContactAccounts,
-                                    onToggleGroup = { key, expanded ->
-                                        expandedContactAccounts = expandedContactAccounts + (key to expanded)
-                                    },
-                                    sectionTagPrefix = "contacts",
-                                    accountConnectionStatuses = accountConnectionStatuses,
-                                    getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
-                                    avatarRevision = avatarRevision,
-                                    subtitleForGroup = { g ->
-                                        val onlineCount = g.items.count {
-                                            it.presence == UserPresence.ONLINE || it.presence == UserPresence.CHAT
-                                        }
-                                        if (onlineCount > 0) "$onlineCount ${strings.presenceOnline.lowercase()}" else null
-                                    },
-                                    forceExpandMatching = searchQuery.isNotBlank() || selectedFilter != "ALL",
-                                    emptySectionText = strings.emptyAccountSectionLabel,
-                                    itemKey = { _, contact -> "${contact.accountJid.lowercase()}|${contact.jid.lowercase()}" }
-                                ) { contact ->
-                                    val isBlocked = isContactBlockedForAccount(contact)
-                                    val contactAcct = contact.accountJid.ifBlank { null }
-                                    RosterContactListItem(
-                                        contact = contact,
-                                        isBlocked = isBlocked,
-                                        showAccountBadge = false,
-                                        onChatClick = {
-                                            if (onStartDirectChatWithAccount != null) {
-                                                onStartDirectChatWithAccount(contact.jid, contact.displayName, contactAcct)
-                                            } else if (onStartDirectChat != null) {
-                                                viewModel.focusAccount(contactAcct ?: currentAccount.jid)
-                                                onStartDirectChat(contact.jid, contact.displayName)
-                                            } else {
-                                                viewModel.startDirectChat(contact.jid, contact.displayName, contactAcct)
-                                            }
-                                        },
-                                        onRenameClick = { contactToRename = contact },
-                                        onDeleteClick = { contactToDelete = contact },
-                                        onToggleBlockClick = {
-                                            if (isBlocked) {
-                                                viewModel.unblockContact(contact.jid, contactAcct) { res ->
-                                                    val msg = if (res.isSuccess) {
-                                                        strings.contactUnblockedToast
-                                                    } else {
-                                                        val err = res.exceptionOrNull()?.localizedMessage ?: ""
-                                                        if (err.isNotBlank()) "${strings.contactUnblockFailedPrefix} $err" else strings.contactUnblockFailedPrefix
+                                if (pendingRequestsList.isNotEmpty()) {
+                                    item(key = "pending_subscription_requests_section") {
+                                        Card(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 8.dp)
+                                                .clayCard(
+                                                    cornerRadius = 16.dp,
+                                                    tintColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                    elevation = 5.dp,
+                                                    accentGlow = MaterialTheme.colorScheme.secondary
+                                                )
+                                                .testTag("pending_subscription_requests_card"),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${strings.pendingRequestsTitle} (${pendingRequestsList.size})",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                )
+                                                pendingRequestsList.forEach { (acctJid, requesterJid) ->
+                                                    val reqAcct = acctJid.ifBlank { null }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = requesterJid,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            if (distinctSavedAccounts.size > 1 && acctJid.isNotBlank()) {
+                                                                Text(
+                                                                    text = String.format(strings.viaAccountPrefix, acctJid),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                viewModel.rejectSubscriptionRequest(requesterJid, reqAcct) { res ->
+                                                                    val msg = if (res.isSuccess) {
+                                                                        strings.subscriptionRejectedToast
+                                                                    } else {
+                                                                        res.exceptionOrNull()?.localizedMessage ?: strings.rejectRequestBtn
+                                                                    }
+                                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                            modifier = Modifier
+                                                                .height(48.dp)
+                                                                .testTag("btn_reject_sub_$requesterJid")
+                                                        ) {
+                                                            Text(strings.rejectRequestBtn, fontSize = 12.sp)
+                                                        }
+                                                        Button(
+                                                            onClick = {
+                                                                viewModel.acceptSubscriptionRequest(requesterJid, reqAcct) { res ->
+                                                                    val msg = if (res.isSuccess) {
+                                                                        strings.subscriptionAcceptedToast
+                                                                    } else {
+                                                                        res.exceptionOrNull()?.localizedMessage ?: strings.acceptRequestBtn
+                                                                    }
+                                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                            modifier = Modifier
+                                                                .height(48.dp)
+                                                                .testTag("btn_accept_sub_$requesterJid")
+                                                        ) {
+                                                            Text(strings.acceptRequestBtn, fontSize = 12.sp)
+                                                        }
                                                     }
-                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                                 }
-                                            } else {
-                                                contactToBlock = contact
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (filteredContacts.isEmpty()) {
+                                    item(key = "empty_contacts_with_pending") {
+                                        val hasSearch = searchQuery.isNotBlank()
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Person,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(48.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            )
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Text(
+                                                text = if (hasSearch) strings.contactNotFound else strings.noContactsYet,
+                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = if (hasSearch) strings.tryAnotherKeyword else strings.noContactsDesc,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    jidAccordionSections(
+                                        groups = groupedContacts,
+                                        expandedKeys = expandedContactAccounts,
+                                        onToggleGroup = { key, expanded ->
+                                            expandedContactAccounts = expandedContactAccounts + (key to expanded)
+                                        },
+                                        sectionTagPrefix = "contacts",
+                                        accountConnectionStatuses = accountConnectionStatuses,
+                                        getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
+                                        avatarRevision = avatarRevision,
+                                        subtitleForGroup = { g ->
+                                            val onlineCount = g.items.count { isContactOnlineCategory(it.presence) }
+                                            if (onlineCount > 0) "$onlineCount ${strings.presenceOnlineBadge.lowercase()}" else null
+                                        },
+                                        forceExpandMatching = searchQuery.isNotBlank(),
+                                        defaultExpanded = distinctSavedAccounts.size <= 1,
+                                        emptySectionText = strings.emptyAccountSectionLabel,
+                                        itemKey = { _, contact -> normalizeContactCompositeKey(contact.accountJid, contact.jid) },
+                                        showGroupHeaderExtra = { it.items.isNotEmpty() },
+                                        groupHeaderExtraContent = { g ->
+                                            val onlineCount = g.items.count { isContactOnlineCategory(it.presence) }
+                                            val offlineCount = g.items.size - onlineCount
+                                            val effectiveTab = resolveContactPresenceTab(
+                                                explicitTab = contactPresenceTabByAccount[g.accountKey],
+                                                onlineCount = onlineCount,
+                                                offlineCount = offlineCount,
+                                                isSearching = searchQuery.isNotBlank()
+                                            )
+                                            val isOnlineSelected = effectiveTab != "OFFLINE"
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 2.dp, bottom = 4.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(3.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                            .clip(RoundedCornerShape(9.dp))
+                                                            .background(
+                                                                if (isOnlineSelected) MaterialTheme.colorScheme.surface
+                                                                else Color.Transparent
+                                                            )
+                                                            .then(
+                                                                if (isOnlineSelected) {
+                                                                    Modifier.border(
+                                                                        1.dp,
+                                                                        OnlineGreen.copy(alpha = 0.45f),
+                                                                        RoundedCornerShape(9.dp)
+                                                                    )
+                                                                } else {
+                                                                    Modifier
+                                                                }
+                                                            )
+                                                            .clickable {
+                                                                contactPresenceTabByAccount =
+                                                                    contactPresenceTabByAccount + (g.accountKey to "ONLINE")
+                                                            }
+                                                            .testTag("contacts_tab_online_${g.accountKey}"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(8.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(OnlineGreen)
+                                                            )
+                                                            Text(
+                                                                text = "${strings.presenceOnlineBadge} ($onlineCount)",
+                                                                fontSize = 12.5.sp,
+                                                                fontWeight = if (isOnlineSelected) FontWeight.Bold else FontWeight.Medium,
+                                                                color = if (isOnlineSelected) {
+                                                                    MaterialTheme.colorScheme.onSurface
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                                },
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                            .clip(RoundedCornerShape(9.dp))
+                                                            .background(
+                                                                if (!isOnlineSelected) MaterialTheme.colorScheme.surface
+                                                                else Color.Transparent
+                                                            )
+                                                            .then(
+                                                                if (!isOnlineSelected) {
+                                                                    Modifier.border(
+                                                                        1.dp,
+                                                                        OfflineGray.copy(alpha = 0.45f),
+                                                                        RoundedCornerShape(9.dp)
+                                                                    )
+                                                                } else {
+                                                                    Modifier
+                                                                }
+                                                            )
+                                                            .clickable {
+                                                                contactPresenceTabByAccount =
+                                                                    contactPresenceTabByAccount + (g.accountKey to "OFFLINE")
+                                                            }
+                                                            .testTag("contacts_tab_offline_${g.accountKey}"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(8.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(OfflineGray)
+                                                            )
+                                                            Text(
+                                                                text = "${strings.presenceOffline} ($offlineCount)",
+                                                                fontSize = 12.5.sp,
+                                                                fontWeight = if (!isOnlineSelected) FontWeight.Bold else FontWeight.Medium,
+                                                                color = if (!isOnlineSelected) {
+                                                                    MaterialTheme.colorScheme.onSurface
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                                },
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         },
-                                        onCapsClick = {
-                                            selectedCapsContactKey = "${contact.accountJid.lowercase()}|${contact.jid.lowercase()}"
+                                        groupItemsSelector = { g ->
+                                            val onlineCount = g.items.count { isContactOnlineCategory(it.presence) }
+                                            val offlineCount = g.items.size - onlineCount
+                                            val effectiveTab = resolveContactPresenceTab(
+                                                explicitTab = contactPresenceTabByAccount[g.accountKey],
+                                                onlineCount = onlineCount,
+                                                offlineCount = offlineCount,
+                                                isSearching = searchQuery.isNotBlank()
+                                            )
+                                            val wantOnline = effectiveTab != "OFFLINE"
+                                            g.items.filter { isContactOnlineCategory(it.presence) == wantOnline }
                                         },
-                                        onCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Audio", contactAcct) },
-                                        onVideoCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Video", contactAcct) },
-                                        onSendFileClick = {
-                                            selectedFileTargetJid = contact.jid
-                                            selectedFileTargetAccountJid = contactAcct
-                                            filePickerLauncher.launch(arrayOf("*/*"))
-                                        },
-                                        onResendSubscribeClick = { viewModel.resendSubscriptionRequest(contact.jid, contactAcct) },
-                                        themePrefs = themePrefs
-                                    )
+                                        groupEmptyTextSelector = { g ->
+                                            if (g.items.isEmpty()) strings.emptyAccountSectionLabel
+                                            else strings.noContactsMatchFilter
+                                        }
+                                    ) { contact ->
+                                        val isBlocked = isContactBlockedForAccount(contact)
+                                        val contactAcct = contact.accountJid.ifBlank { null }
+                                        RosterContactListItem(
+                                            contact = contact,
+                                            isBlocked = isBlocked,
+                                            showAccountBadge = false,
+                                            onChatClick = {
+                                                if (onStartDirectChatWithAccount != null) {
+                                                    onStartDirectChatWithAccount(contact.jid, contact.displayName, contactAcct)
+                                                } else if (onStartDirectChat != null) {
+                                                    viewModel.focusAccount(contactAcct ?: currentAccount.jid)
+                                                    onStartDirectChat(contact.jid, contact.displayName)
+                                                } else {
+                                                    viewModel.startDirectChat(contact.jid, contact.displayName, contactAcct)
+                                                }
+                                            },
+                                            onRenameClick = { contactToRename = contact },
+                                            onDeleteClick = { contactToDelete = contact },
+                                            onToggleBlockClick = {
+                                                if (isBlocked) {
+                                                    viewModel.unblockContact(contact.jid, contactAcct) { res ->
+                                                        val msg = if (res.isSuccess) {
+                                                            strings.contactUnblockedToast
+                                                        } else {
+                                                            val err = res.exceptionOrNull()?.localizedMessage ?: ""
+                                                            if (err.isNotBlank()) "${strings.contactUnblockFailedPrefix} $err" else strings.contactUnblockFailedPrefix
+                                                        }
+                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } else {
+                                                    contactToBlock = contact
+                                                }
+                                            },
+                                            onCapsClick = {
+                                                selectedCapsContactKey = normalizeContactCompositeKey(contact.accountJid, contact.jid)
+                                            },
+                                            onCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Audio", contactAcct) },
+                                            onVideoCallClick = { viewModel.initiate1on1Call(contact.jid, contact.displayName, "Video", contactAcct) },
+                                            onSendFileClick = {
+                                                selectedFileTargetJid = contact.jid
+                                                selectedFileTargetAccountJid = contactAcct
+                                                filePickerLauncher.launch(arrayOf("*/*"))
+                                            },
+                                            onResendSubscribeClick = { viewModel.resendSubscriptionRequest(contact.jid, contactAcct) },
+                                            themePrefs = themePrefs
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -892,7 +1007,7 @@ fun RosterContactsScreen(
                     showAddDialog = false
                 }
             },
-            availableAccounts = savedAccounts,
+            availableAccounts = distinctSavedAccounts,
             selectedAccountJid = currentAccount.jid,
             accountConnectionStatuses = accountConnectionStatuses,
             onConfirmWithAccount = { jid, name, group, acct ->
@@ -1520,17 +1635,22 @@ fun AddContactDialog(
     onConfirmWithAccount: ((jid: String, name: String, group: String?, accountJid: String?) -> Unit)? = null
 ) {
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    var chosenAccountJid by rememberSaveable(selectedAccountJid) {
-        mutableStateOf(
-            selectedAccountJid.ifBlank {
-                availableAccounts.firstOrNull { it.isActive }?.jid
-                    ?: availableAccounts.firstOrNull()?.jid.orEmpty()
-            }
-        )
+    val distinctAvailableAccounts = remember(availableAccounts) {
+        availableAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }
     }
-    val effectiveDomain = remember(chosenAccountJid, availableAccounts, myDomain) {
-        availableAccounts.find { it.jid.equals(chosenAccountJid, ignoreCase = true) }
-            ?.let { it.domain.ifBlank { it.jid.substringAfter("@", "") } }
+    val initialChosenAccountJid = remember(selectedAccountJid, distinctAvailableAccounts) {
+        selectedAccountJid.trim().substringBefore("/").lowercase().ifBlank {
+            distinctAvailableAccounts.firstOrNull { it.isActive }?.jid?.trim()?.substringBefore("/")?.lowercase()
+                ?: distinctAvailableAccounts.firstOrNull()?.jid?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+        }
+    }
+    var chosenAccountJid by rememberSaveable(initialChosenAccountJid) {
+        mutableStateOf(initialChosenAccountJid)
+    }
+    val effectiveDomain = remember(chosenAccountJid, distinctAvailableAccounts, myDomain) {
+        distinctAvailableAccounts.find {
+            it.jid.trim().substringBefore("/").equals(chosenAccountJid, ignoreCase = true)
+        }?.let { it.domain.ifBlank { it.jid.trim().substringBefore("/").substringAfter("@", "") } }
             ?: myDomain
     }
     var jidInput by rememberSaveable { mutableStateOf("") }
@@ -1550,10 +1670,10 @@ fun AddContactDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (availableAccounts.size > 1) {
+                if (distinctAvailableAccounts.size > 1) {
                     com.ndregil.inchat.ui.components.AccountDropdownSelector(
                         label = strings.selectAccountLabel,
-                        accounts = availableAccounts,
+                        accounts = distinctAvailableAccounts,
                         selectedAccountJid = chosenAccountJid,
                         onSelectAccountJid = {
                             chosenAccountJid = it
@@ -1767,14 +1887,17 @@ fun UserPresenceControlCard(
     val focusedCleanJid = remember(currentAccount.jid) {
         currentAccount.jid.trim().substringBefore("/").lowercase()
     }
+    val distinctSavedAccounts = remember(savedAccounts) {
+        savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }
+    }
     var selectedTargetJid by rememberSaveable {
         mutableStateOf<String?>(focusedCleanJid.takeIf { it.isNotBlank() })
     }
-    val hasMultiAccount = savedAccounts.size > 1
-    LaunchedEffect(savedAccounts, focusedCleanJid) {
+    val hasMultiAccount = distinctSavedAccounts.size > 1
+    LaunchedEffect(distinctSavedAccounts, focusedCleanJid) {
         if (!hasMultiAccount) {
             selectedTargetJid = null
-        } else if (selectedTargetJid != null && savedAccounts.none {
+        } else if (selectedTargetJid != null && distinctSavedAccounts.none {
                 it.jid.trim().substringBefore("/").equals(selectedTargetJid, ignoreCase = true)
             }
         ) {
@@ -1782,9 +1905,9 @@ fun UserPresenceControlCard(
         }
     }
     val effectiveTargetJid = if (hasMultiAccount) selectedTargetJid else null
-    val targetAccount = remember(effectiveTargetJid, savedAccounts, currentAccount) {
+    val targetAccount = remember(effectiveTargetJid, distinctSavedAccounts, currentAccount) {
         effectiveTargetJid?.let { tj ->
-            savedAccounts.find { it.jid.trim().substringBefore("/").equals(tj, ignoreCase = true) }
+            distinctSavedAccounts.find { it.jid.trim().substringBefore("/").equals(tj, ignoreCase = true) }
         } ?: currentAccount
     }
     val displayedPresence = if (effectiveTargetJid != null) {

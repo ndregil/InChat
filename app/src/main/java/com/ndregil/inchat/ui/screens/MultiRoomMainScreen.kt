@@ -149,8 +149,7 @@ import com.ndregil.inchat.R
 import com.ndregil.inchat.data.model.OccupantRole
 import com.ndregil.inchat.data.model.OccupantAffiliation
 import com.ndregil.inchat.data.model.XmppMessage
-import com.ndregil.inchat.ui.components.groupItemsByAccountJid
-import com.ndregil.inchat.ui.components.jidAccordionSections
+import com.ndregil.inchat.ui.components.AccountDropdownSelector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.AssistChip
@@ -326,8 +325,25 @@ fun MultiRoomMainScreen(
     val savedRooms by viewModel.savedRooms.collectAsStateWithLifecycle()
     val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
     val strings = com.ndregil.inchat.ui.i18n.LocalAppStrings.current
-    var expandedRoomAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
-    var expandedDirectAccounts by rememberSaveable { mutableStateOf(mapOf<String, Boolean>()) }
+    val distinctSavedAccounts = remember(savedAccounts) {
+        savedAccounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }
+    }
+    var selectedRoomAccountFilter by rememberSaveable { mutableStateOf("") }
+    var selectedDirectAccountFilter by rememberSaveable { mutableStateOf("") }
+    val effectiveRoomAccountFilter = remember(selectedRoomAccountFilter, distinctSavedAccounts) {
+        val clean = selectedRoomAccountFilter.trim().substringBefore("/").lowercase()
+        if (clean.isNotBlank() && distinctSavedAccounts.any {
+                it.jid.trim().substringBefore("/").equals(clean, ignoreCase = true)
+            }
+        ) clean else ""
+    }
+    val effectiveDirectAccountFilter = remember(selectedDirectAccountFilter, distinctSavedAccounts) {
+        val clean = selectedDirectAccountFilter.trim().substringBefore("/").lowercase()
+        if (clean.isNotBlank() && distinctSavedAccounts.any {
+                it.jid.trim().substringBefore("/").equals(clean, ignoreCase = true)
+            }
+        ) clean else ""
+    }
     val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
     val messages by viewModel.activeRoomMessages.collectAsStateWithLifecycle()
     val directoryRooms by viewModel.directoryRooms.collectAsStateWithLifecycle()
@@ -349,6 +365,7 @@ fun MultiRoomMainScreen(
     var joinCreatePreferredMucDomain by rememberSaveable { mutableStateOf("") }
     val isLoadingOlder by viewModel.isLoadingOlderMessages.collectAsStateWithLifecycle()
     val translationPrefs by viewModel.translationPreferences.collectAsStateWithLifecycle()
+    val translatingMessageIds by viewModel.translatingMessageIds.collectAsStateWithLifecycle()
     val omemoEnabledJids by viewModel.omemoEnabledJids.collectAsStateWithLifecycle()
     val omemoEnabledCompositeKeys by viewModel.omemoEnabledCompositeKeys.collectAsStateWithLifecycle()
     val contactOmemoSupport by viewModel.contactOmemoSupport.collectAsStateWithLifecycle()
@@ -1659,7 +1676,10 @@ fun MultiRoomMainScreen(
                                             }
 
                                             IconButton(
-                                                onClick = { viewModel.isJoinCreateDialogOpen.value = true },
+                                                onClick = {
+                                                    joinCreatePreferredAccountJid = effectiveRoomAccountFilter
+                                                    viewModel.isJoinCreateDialogOpen.value = true
+                                                },
                                                 modifier = Modifier
                                                     .size(width = 32.dp, height = 44.dp)
                                                     .testTag("btn_join_create_room_top")
@@ -1698,6 +1718,7 @@ fun MultiRoomMainScreen(
                                                 leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
                                                 onClick = {
                                                     showRoomMenu = false
+                                                    joinCreatePreferredAccountJid = menuRoom?.accountJid.orEmpty()
                                                     viewModel.isJoinCreateDialogOpen.value = true
                                                 }
                                             )
@@ -2022,139 +2043,187 @@ fun MultiRoomMainScreen(
                         ) { page ->
                             if (page == 0) {
                                 // Page 0: Active Group Chat List (Daftar Ruangan Aktif)
+                                val roomUnreadByAccount = remember(displayedRooms) {
+                                    displayedRooms
+                                        .groupBy { it.accountJid.trim().substringBefore("/").lowercase() }
+                                        .mapValues { (_, list) -> list.sumOf { it.unreadCount } }
+                                }
+                                val filteredAccountRooms = remember(displayedRooms, effectiveRoomAccountFilter) {
+                                    val base = if (effectiveRoomAccountFilter.isBlank()) {
+                                        displayedRooms
+                                    } else {
+                                        displayedRooms.filter {
+                                            it.accountJid.trim().substringBefore("/")
+                                                .equals(effectiveRoomAccountFilter, ignoreCase = true)
+                                        }
+                                    }
+                                    base.distinctBy {
+                                        "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
+                                    }
+                                }
                                 Column(modifier = Modifier.fillMaxSize()) {
-                                if (displayedRooms.isEmpty()) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize().padding(32.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Icon(Icons.Default.Forum, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-                                        Spacer(modifier = Modifier.height(16.dp))
-                                        Text(strings.noRoomsYetTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                        Text(strings.noRoomsYetDesc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                        Spacer(modifier = Modifier.height(24.dp))
-                                        Button(onClick = { viewModel.isJoinCreateDialogOpen.value = true }) {
-                                            Icon(Icons.Default.Add, null)
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(strings.joinOrCreateRoom)
-                                        }
-                                    }
-                                } else {
-                                    val roomListAvatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
-                                    val uniqueDisplayedRooms = remember(displayedRooms) {
-                                        displayedRooms.distinctBy {
-                                            "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
-                                        }
-                                    }
-                                    val groupedRooms = remember(uniqueDisplayedRooms, savedAccounts, currentAccount.jid) {
-                                        groupItemsByAccountJid(
-                                            items = uniqueDisplayedRooms,
-                                            accountJidSelector = { it.accountJid },
-                                            savedAccounts = savedAccounts,
-                                            fallbackAccountJid = currentAccount.jid,
-                                            includeEmptySavedAccounts = false,
-                                            defaultGroupLabel = strings.activeAccountBadge
-                                        )
-                                    }
-                                    LazyColumn(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        jidAccordionSections(
-                                            groups = groupedRooms,
-                                            expandedKeys = expandedRoomAccounts,
-                                            onToggleGroup = { key, expanded ->
-                                                expandedRoomAccounts = expandedRoomAccounts + (key to expanded)
-                                            },
-                                            sectionTagPrefix = "rooms",
-                                            accountConnectionStatuses = accountConnectionStatuses,
-                                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
-                                            avatarRevision = roomListAvatarRevision,
-                                            unreadCountForGroup = { g -> g.items.sumOf { it.unreadCount } },
-                                            forceExpandMatching = searchQuery.isNotBlank(),
-                                            emptySectionText = strings.emptyAccountSectionLabel,
-                                            itemKey = { _, room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
-                                        ) { room ->
-                                            val roomAvatar = remember(room.jid, room.accountJid, roomListAvatarRevision) {
-                                                viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
-                                            }
-                                            val roomLongPressKey = "${room.accountJid.trim().substringBefore("/").lowercase()}|${room.jid.lowercase()}"
-                                            val isSelectedRoom = activeRoom?.jid.equals(room.jid, ignoreCase = true) &&
-                                                (activeRoom?.accountJid.isNullOrBlank() || room.accountJid.isBlank() || activeRoom?.accountJid.equals(room.accountJid, ignoreCase = true))
-                                            Box(modifier = Modifier.fillMaxWidth()) {
-                                                RoomItemCard(
-                                                    room = room,
-                                                    isSelected = isSelectedRoom,
-                                                    onClick = {
-                                                        viewModel.selectRoom(room.jid, room.accountJid.ifBlank { null })
-                                                    },
-                                                    onLongClick = {
-                                                        overlayState.roomLongPressMenuKey = roomLongPressKey
-                                                    },
-                                                    roomAvatar = roomAvatar,
-                                                    themePrefs = themePrefs,
-                                                    showAccountBadge = false
+                                    if (distinctSavedAccounts.size > 1) {
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDarkMode) 0.72f else 0.90f),
+                                            shadowElevation = 1.dp
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = strings.accountsButtonLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
-                                                DropdownMenu(
-                                                    expanded = overlayState.roomLongPressMenuKey == roomLongPressKey,
-                                                    onDismissRequest = { overlayState.roomLongPressMenuKey = null },
-                                                    modifier = Modifier.testTag("room_long_press_menu_${room.jid}")
-                                                ) {
-                                                    DropdownMenuItem(
-                                                        text = { Text(stringResource(R.string.room_action_clear_history)) },
-                                                        leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null) },
+                                                AccountDropdownSelector(
+                                                    label = "",
+                                                    accounts = distinctSavedAccounts,
+                                                    selectedAccountJid = effectiveRoomAccountFilter,
+                                                    onSelectAccountJid = { selectedRoomAccountFilter = it },
+                                                    accountConnectionStatuses = accountConnectionStatuses,
+                                                    testTagPrefix = "rooms_account_filter",
+                                                    includeAllOption = true,
+                                                    allOptionLabel = strings.allAccountsOption,
+                                                    unreadCountByAccount = roomUnreadByAccount,
+                                                    compact = true,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (filteredAccountRooms.isEmpty()) {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize().padding(32.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(Icons.Default.Forum, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                                            Spacer(modifier = Modifier.height(16.dp))
+                                            Text(
+                                                text = if (effectiveRoomAccountFilter.isNotBlank() && displayedRooms.isNotEmpty()) {
+                                                    strings.emptyAccountSectionLabel
+                                                } else {
+                                                    strings.noRoomsYetTitle
+                                                },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                            )
+                                            if (effectiveRoomAccountFilter.isBlank() || displayedRooms.isEmpty()) {
+                                                Text(
+                                                    text = strings.noRoomsYetDesc,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(24.dp))
+                                            Button(onClick = {
+                                                joinCreatePreferredAccountJid = effectiveRoomAccountFilter
+                                                viewModel.isJoinCreateDialogOpen.value = true
+                                            }) {
+                                                Icon(Icons.Default.Add, null)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(strings.joinOrCreateRoom)
+                                            }
+                                        }
+                                    } else {
+                                        val roomListAvatarRevision by viewModel.avatarRevision.collectAsStateWithLifecycle()
+                                        val showAccountBadges = effectiveRoomAccountFilter.isBlank() && distinctSavedAccounts.size > 1
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            items(
+                                                items = filteredAccountRooms,
+                                                key = { room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
+                                            ) { room ->
+                                                val roomAvatar = remember(room.jid, room.accountJid, roomListAvatarRevision) {
+                                                    viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
+                                                }
+                                                val roomLongPressKey = "${room.accountJid.trim().substringBefore("/").lowercase()}|${room.jid.lowercase()}"
+                                                val isSelectedRoom = activeRoom?.jid.equals(room.jid, ignoreCase = true) &&
+                                                    (activeRoom?.accountJid.isNullOrBlank() || room.accountJid.isBlank() || activeRoom?.accountJid.equals(room.accountJid, ignoreCase = true))
+                                                Box(modifier = Modifier.fillMaxWidth()) {
+                                                    RoomItemCard(
+                                                        room = room,
+                                                        isSelected = isSelectedRoom,
                                                         onClick = {
-                                                            overlayState.roomLongPressMenuKey = null
-                                                            pendingConfirmActionType = RoomActionConfirmationType.CLEAR_CHAT_HISTORY.name
-                                                            pendingConfirmRoomJid = room.jid
-                                                            pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
-                                                            pendingConfirmRoomName = room.name
-                                                            pendingConfirmRoomIsGroup = room.isGroupChat
+                                                            viewModel.selectRoom(room.jid, room.accountJid.ifBlank { null })
                                                         },
-                                                        modifier = Modifier.testTag("room_menu_clear_history_${room.jid}")
+                                                        onLongClick = {
+                                                            overlayState.roomLongPressMenuKey = roomLongPressKey
+                                                        },
+                                                        roomAvatar = roomAvatar,
+                                                        themePrefs = themePrefs,
+                                                        showAccountBadge = showAccountBadges
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text(stringResource(R.string.room_action_change_nick)) },
-                                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                                        onClick = {
-                                                            overlayState.roomLongPressMenuKey = null
-                                                            overlayState.changeNickTargetRoom = room
-                                                        },
-                                                        modifier = Modifier.testTag("room_menu_change_nick_${room.jid}")
-                                                    )
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(
-                                                                text = stringResource(R.string.room_action_leave_room),
-                                                                color = MaterialTheme.colorScheme.error
-                                                            )
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(
-                                                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                                                                contentDescription = null,
-                                                                tint = MaterialTheme.colorScheme.error
-                                                            )
-                                                        },
-                                                        onClick = {
-                                                            overlayState.roomLongPressMenuKey = null
-                                                            pendingConfirmActionType = RoomActionConfirmationType.LEAVE_ROOM.name
-                                                            pendingConfirmRoomJid = room.jid
-                                                            pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
-                                                            pendingConfirmRoomName = room.name
-                                                            pendingConfirmRoomIsGroup = room.isGroupChat
-                                                        },
-                                                        modifier = Modifier.testTag("room_menu_leave_room_${room.jid}")
-                                                    )
+                                                    DropdownMenu(
+                                                        expanded = overlayState.roomLongPressMenuKey == roomLongPressKey,
+                                                        onDismissRequest = { overlayState.roomLongPressMenuKey = null },
+                                                        modifier = Modifier.testTag("room_long_press_menu_${room.jid}")
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text(stringResource(R.string.room_action_clear_history)) },
+                                                            leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null) },
+                                                            onClick = {
+                                                                overlayState.roomLongPressMenuKey = null
+                                                                pendingConfirmActionType = RoomActionConfirmationType.CLEAR_CHAT_HISTORY.name
+                                                                pendingConfirmRoomJid = room.jid
+                                                                pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
+                                                                pendingConfirmRoomName = room.name
+                                                                pendingConfirmRoomIsGroup = room.isGroupChat
+                                                            },
+                                                            modifier = Modifier.testTag("room_menu_clear_history_${room.jid}")
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text(stringResource(R.string.room_action_change_nick)) },
+                                                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                                            onClick = {
+                                                                overlayState.roomLongPressMenuKey = null
+                                                                overlayState.changeNickTargetRoom = room
+                                                            },
+                                                            modifier = Modifier.testTag("room_menu_change_nick_${room.jid}")
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(
+                                                                    text = stringResource(R.string.room_action_leave_room),
+                                                                    color = MaterialTheme.colorScheme.error
+                                                                )
+                                                            },
+                                                            leadingIcon = {
+                                                                Icon(
+                                                                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.error
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                overlayState.roomLongPressMenuKey = null
+                                                                pendingConfirmActionType = RoomActionConfirmationType.LEAVE_ROOM.name
+                                                                pendingConfirmRoomJid = room.jid
+                                                                pendingConfirmRoomAccountJid = room.accountJid.ifBlank { null }
+                                                                pendingConfirmRoomName = room.name
+                                                                pendingConfirmRoomIsGroup = room.isGroupChat
+                                                            },
+                                                            modifier = Modifier.testTag("room_menu_leave_room_${room.jid}")
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        } else {
+                            } else {
                             // Page 1..N: Individual Chat Room Content
                             val room = activeWindows.getOrNull(page - 1)
                             if (room != null) {
@@ -2275,7 +2344,13 @@ fun MultiRoomMainScreen(
                                                             viewModel.setWhisperTarget(found, roomJid = room.jid, accountJid = room.accountJid)
                                                         },
                                                         onMentionClick = { nick -> viewModel.insertMention(nick) },
-                                                        onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
+                                                        onTranslateClick = { translateMsg ->
+                                                            viewModel.translateMessage(
+                                                                messageId = translateMsg.id,
+                                                                accountJid = translateMsg.accountJid.ifBlank { room.accountJid }
+                                                            )
+                                                        },
+                                                        isTranslating = translatingMessageIds.contains(msg.id),
                                                         onEditClick = { editMsg -> viewModel.startEditingMessage(editMsg) },
                                                         onAvatarClick = { clickedMsg ->
                                                             val targetNick = clickedMsg.senderNickname
@@ -2560,45 +2635,99 @@ fun MultiRoomMainScreen(
                                     .fillMaxSize()
                                     .background(MaterialTheme.colorScheme.background)
                             ) {
+                            val baseDirectList = if (showOnlySavedDirects) filteredSavedDirects else directChats
+                            val directUnreadByAccount = remember(baseDirectList) {
+                                baseDirectList
+                                    .groupBy { it.accountJid.trim().substringBefore("/").lowercase() }
+                                    .mapValues { (_, list) -> list.sumOf { it.unreadCount } }
+                            }
+                            val displayedList = remember(baseDirectList, effectiveDirectAccountFilter) {
+                                if (effectiveDirectAccountFilter.isBlank()) {
+                                    baseDirectList
+                                } else {
+                                    baseDirectList.filter {
+                                        it.accountJid.trim().substringBefore("/")
+                                            .equals(effectiveDirectAccountFilter, ignoreCase = true)
+                                    }
+                                }
+                            }
                             Column(
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                // Filter Chips Bar for Direct Chats List
+                                // Filter Chips + Compact Account Dropdown Bar for Direct Chats List
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth(),
                                     color = MaterialTheme.colorScheme.surface,
                                     shadowElevation = 1.dp
                                 ) {
-                                    Row(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        FilterChip(
-                                            selected = !showOnlySavedDirects,
-                                            onClick = { showOnlySavedDirects = false },
-                                            label = { Text("${strings.allChats} (${directChats.size})", fontSize = 12.sp) }
-                                        )
-                                        FilterChip(
-                                            selected = showOnlySavedDirects,
-                                            onClick = { showOnlySavedDirects = true },
-                                            label = { Text("${strings.favoriteRooms} (${filteredSavedDirects.size})", fontSize = 12.sp) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Default.Star,
-                                                    contentDescription = null,
-                                                    tint = if (showOnlySavedDirects) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(15.dp)
+                                        val chipDirectChatsCount = displayedList.size.takeIf { effectiveDirectAccountFilter.isNotBlank() && !showOnlySavedDirects }
+                                            ?: if (effectiveDirectAccountFilter.isBlank()) directChats.size else directChats.count {
+                                                it.accountJid.trim().substringBefore("/").equals(effectiveDirectAccountFilter, ignoreCase = true)
+                                            }
+                                        val chipSavedDirectsCount = displayedList.size.takeIf { effectiveDirectAccountFilter.isNotBlank() && showOnlySavedDirects }
+                                            ?: if (effectiveDirectAccountFilter.isBlank()) filteredSavedDirects.size else filteredSavedDirects.count {
+                                                it.accountJid.trim().substringBefore("/").equals(effectiveDirectAccountFilter, ignoreCase = true)
+                                            }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = !showOnlySavedDirects,
+                                                onClick = { showOnlySavedDirects = false },
+                                                label = { Text("${strings.allChats} ($chipDirectChatsCount)", fontSize = 12.sp) }
+                                            )
+                                            FilterChip(
+                                                selected = showOnlySavedDirects,
+                                                onClick = { showOnlySavedDirects = true },
+                                                label = { Text("${strings.favoriteRooms} ($chipSavedDirectsCount)", fontSize = 12.sp) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Default.Star,
+                                                        contentDescription = null,
+                                                        tint = if (showOnlySavedDirects) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        if (distinctSavedAccounts.size > 1) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = strings.accountsButtonLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                AccountDropdownSelector(
+                                                    label = "",
+                                                    accounts = distinctSavedAccounts,
+                                                    selectedAccountJid = effectiveDirectAccountFilter,
+                                                    onSelectAccountJid = { selectedDirectAccountFilter = it },
+                                                    accountConnectionStatuses = accountConnectionStatuses,
+                                                    testTagPrefix = "direct_account_filter",
+                                                    includeAllOption = true,
+                                                    allOptionLabel = strings.allAccountsOption,
+                                                    unreadCountByAccount = directUnreadByAccount,
+                                                    compact = true,
+                                                    modifier = Modifier.weight(1f)
                                                 )
                                             }
-                                        )
+                                        }
                                     }
                                 }
-
-                                val displayedList = if (showOnlySavedDirects) filteredSavedDirects else directChats
 
                                 if (displayedList.isEmpty()) {
                                     Column(
@@ -2624,9 +2753,14 @@ fun MultiRoomMainScreen(
                                         }
                                         Spacer(modifier = Modifier.height(16.dp))
                                         Text(
-                                            text = if (searchQuery.isNotBlank()) strings.noMatchingChats else strings.noDirectChats,
+                                            text = when {
+                                                searchQuery.isNotBlank() -> strings.noMatchingChats
+                                                effectiveDirectAccountFilter.isNotBlank() && baseDirectList.isNotEmpty() -> strings.emptyAccountSectionLabel
+                                                else -> strings.noDirectChats
+                                            },
                                             style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
@@ -2638,6 +2772,8 @@ fun MultiRoomMainScreen(
                                         Spacer(modifier = Modifier.height(20.dp))
                                         Button(
                                             onClick = {
+                                                rosterSubTabRequest = 1
+                                                rosterSubTabToken++
                                                 activeNavIndex = 2
                                                 viewModel.refreshRoster()
                                             },
@@ -2655,35 +2791,15 @@ fun MultiRoomMainScreen(
                                             "${it.accountJid.trim().substringBefore("/").lowercase()}|${it.jid.lowercase()}"
                                         }
                                     }
-                                    val groupedDirects = remember(uniqueDisplayedDirects, savedAccounts, currentAccount.jid) {
-                                        groupItemsByAccountJid(
-                                            items = uniqueDisplayedDirects,
-                                            accountJidSelector = { it.accountJid },
-                                            savedAccounts = savedAccounts,
-                                            fallbackAccountJid = currentAccount.jid,
-                                            includeEmptySavedAccounts = false,
-                                            defaultGroupLabel = strings.activeAccountBadge
-                                        )
-                                    }
+                                    val showAccountBadges = effectiveDirectAccountFilter.isBlank() && distinctSavedAccounts.size > 1
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 84.dp),
-                                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        jidAccordionSections(
-                                            groups = groupedDirects,
-                                            expandedKeys = expandedDirectAccounts,
-                                            onToggleGroup = { key, expanded ->
-                                                expandedDirectAccounts = expandedDirectAccounts + (key to expanded)
-                                            },
-                                            sectionTagPrefix = "direct",
-                                            accountConnectionStatuses = accountConnectionStatuses,
-                                            getAccountAvatar = { jid -> viewModel.getAccountAvatar(jid) },
-                                            avatarRevision = directListAvatarRev,
-                                            unreadCountForGroup = { g -> g.items.sumOf { it.unreadCount } },
-                                            forceExpandMatching = searchQuery.isNotBlank() || showOnlySavedDirects,
-                                            emptySectionText = strings.emptyAccountSectionLabel,
-                                            itemKey = { _, room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
+                                        items(
+                                            items = uniqueDisplayedDirects,
+                                            key = { room -> "${room.accountJid.lowercase()}|${room.jid.lowercase()}" }
                                         ) { room ->
                                             val avatar = remember(room.jid, room.accountJid, directListAvatarRev) {
                                                 viewModel.getRoomAvatar(room.jid, room.accountJid.ifBlank { null })
@@ -2699,7 +2815,7 @@ fun MultiRoomMainScreen(
                                                 },
                                                 roomAvatar = avatar,
                                                 themePrefs = themePrefs,
-                                                showAccountBadge = false
+                                                showAccountBadge = showAccountBadges
                                             )
                                         }
                                     }
@@ -2708,6 +2824,8 @@ fun MultiRoomMainScreen(
 
                             FloatingActionButton(
                                 onClick = {
+                                    rosterSubTabRequest = 1
+                                    rosterSubTabToken++
                                     activeNavIndex = 2
                                     viewModel.refreshRoster()
                                 },
@@ -3256,7 +3374,13 @@ fun MultiRoomMainScreen(
                                                     onReplyClick = { replyMsg -> viewModel.setReplyMessage(replyMsg) },
                                                     onQuoteClick = { quoteMsg -> viewModel.quoteMessage(quoteMsg) },
                                                     onMentionClick = { nick -> viewModel.insertMention(nick) },
-                                                    onTranslateClick = { translateMsg -> viewModel.translateMessage(translateMsg.id) },
+                                                    onTranslateClick = { translateMsg ->
+                                                        viewModel.translateMessage(
+                                                            messageId = translateMsg.id,
+                                                            accountJid = translateMsg.accountJid.ifBlank { activeRoom?.accountJid }
+                                                        )
+                                                    },
+                                                    isTranslating = translatingMessageIds.contains(msg.id),
                                                     onEditClick = { editMsg -> viewModel.startEditingMessage(editMsg) },
                                                     onViewProfile = { profileMsg ->
                                                         val roomSnapshot = activeRoom
@@ -3444,6 +3568,7 @@ fun MultiRoomMainScreen(
                         viewModel = viewModel,
                         onStartDirectChat = { jid, name ->
                             viewModel.startDirectChat(jid, name)
+                            isDirectConversationOpen = true
                             activeNavIndex = 1
                         },
                         themePrefs = themePrefs,
@@ -3452,6 +3577,7 @@ fun MultiRoomMainScreen(
                         subTabRequestToken = rosterSubTabToken,
                         onStartDirectChatWithAccount = { jid, name, acct ->
                             viewModel.startDirectChat(jid, name, acct)
+                            isDirectConversationOpen = true
                             activeNavIndex = 1
                         }
                     )
@@ -3629,7 +3755,61 @@ fun MultiRoomMainScreen(
                                 roomName = discRoom.name,
                                 nickname = targetAcctObj.nickname,
                                 topic = discRoom.description.ifBlank { discRoom.subject },
+                                saveToBookmarks = false,
+                                autoJoin = false,
                                 accountJid = acct
+                            )
+                            activeNavIndex = 0
+                        },
+                        onJoinRoomWithOptions = { dirRoom, acct, saveToBookmarks, autoJoin ->
+                            val resolvedAcct = acct?.takeIf { it.isNotBlank() } ?: activeDiscoverAccount.jid.ifBlank { null }
+                            val cleanAcct = resolvedAcct?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                            val targetAcctObj = savedAccounts.find {
+                                it.jid.trim().substringBefore("/").equals(cleanAcct, ignoreCase = true)
+                            } ?: activeDiscoverAccount
+                            val wasBookmarked = mergedJoinedAndSavedRooms.any {
+                                it.jid.equals(dirRoom.jid, ignoreCase = true) && it.isBookmarked &&
+                                    (cleanAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.trim().substringBefore("/").lowercase() == cleanAcct)
+                            }
+                            viewModel.joinOrCreateRoom(
+                                roomJid = dirRoom.jid,
+                                roomName = dirRoom.name,
+                                nickname = targetAcctObj.nickname,
+                                topic = dirRoom.description,
+                                saveToBookmarks = saveToBookmarks,
+                                autoJoin = autoJoin,
+                                accountJid = resolvedAcct,
+                                onResult = { res ->
+                                    if (res.isSuccess && wasBookmarked && !saveToBookmarks) {
+                                        viewModel.toggleSaveRoom(dirRoom.jid, resolvedAcct)
+                                    }
+                                }
+                            )
+                            activeNavIndex = 0
+                        },
+                        onJoinDiscoveredRoomWithOptions = { discRoom, acct, saveToBookmarks, autoJoin ->
+                            val resolvedAcct = acct?.takeIf { it.isNotBlank() } ?: activeDiscoverAccount.jid.ifBlank { null }
+                            val cleanAcct = resolvedAcct?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+                            val targetAcctObj = savedAccounts.find {
+                                it.jid.trim().substringBefore("/").equals(cleanAcct, ignoreCase = true)
+                            } ?: activeDiscoverAccount
+                            val wasBookmarked = mergedJoinedAndSavedRooms.any {
+                                it.jid.equals(discRoom.jid, ignoreCase = true) && it.isBookmarked &&
+                                    (cleanAcct.isBlank() || it.accountJid.isBlank() || it.accountJid.trim().substringBefore("/").lowercase() == cleanAcct)
+                            }
+                            viewModel.joinOrCreateRoom(
+                                roomJid = discRoom.jid,
+                                roomName = discRoom.name,
+                                nickname = targetAcctObj.nickname,
+                                topic = discRoom.description.ifBlank { discRoom.subject },
+                                saveToBookmarks = saveToBookmarks,
+                                autoJoin = autoJoin,
+                                accountJid = resolvedAcct,
+                                onResult = { res ->
+                                    if (res.isSuccess && wasBookmarked && !saveToBookmarks) {
+                                        viewModel.toggleSaveRoom(discRoom.jid, resolvedAcct)
+                                    }
+                                }
                             )
                             activeNavIndex = 0
                         },

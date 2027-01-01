@@ -42,6 +42,13 @@ import com.ndregil.inchat.ui.theme.DndRed
 import com.ndregil.inchat.ui.theme.OfflineGray
 import com.ndregil.inchat.ui.theme.OnlineGreen
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Badge
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.unit.sp
+
 @Composable
 fun AccountDropdownSelector(
     label: String,
@@ -59,7 +66,11 @@ fun AccountDropdownSelector(
     iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     showSingleAccount: Boolean = false,
     placeholder: String? = null,
-    showDisplayName: Boolean = false
+    showDisplayName: Boolean = false,
+    includeAllOption: Boolean = false,
+    allOptionLabel: String = "",
+    unreadCountByAccount: Map<String, Int> = emptyMap(),
+    compact: Boolean = false
 ) {
     val distinctAccounts = remember(accounts) {
         accounts.distinctBy { it.jid.trim().substringBefore("/").lowercase() }
@@ -68,19 +79,27 @@ fun AccountDropdownSelector(
 
     var expanded by remember { mutableStateOf(false) }
     val showStatusDots = accountConnectionStatuses.isNotEmpty()
+    val totalUnread = remember(unreadCountByAccount) { unreadCountByAccount.values.sum() }
 
-    val selectedAccount = remember(selectedAccountJid, distinctAccounts, placeholder) {
+    val selectedAccount = remember(selectedAccountJid, distinctAccounts, placeholder, includeAllOption) {
         val candidate = selectedAccountJid?.trim()?.substringBefore("/")?.lowercase().orEmpty()
-        if (candidate.isBlank() && placeholder != null) {
+        if (candidate.isBlank() && (includeAllOption || placeholder != null)) {
             null
         } else {
             distinctAccounts.firstOrNull {
                 it.jid.trim().substringBefore("/").equals(candidate, ignoreCase = true)
-            } ?: if (placeholder == null) distinctAccounts.first() else null
+            } ?: if (!includeAllOption && placeholder == null) distinctAccounts.first() else null
         }
     }
     val selectedClean = remember(selectedAccount) {
         selectedAccount?.jid?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+    }
+    val selectedUnread = remember(selectedAccount, selectedClean, unreadCountByAccount, totalUnread, includeAllOption) {
+        if (selectedAccount == null) {
+            if (includeAllOption) totalUnread else 0
+        } else {
+            unreadCountByAccount[selectedClean] ?: 0
+        }
     }
     val selectedStatus = if (selectedAccount != null) accountConnectionStatuses[selectedClean] else null
     val selectedDotColor = when {
@@ -93,7 +112,7 @@ fun AccountDropdownSelector(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)
     ) {
         if (label.isNotBlank()) {
             Text(
@@ -105,60 +124,82 @@ fun AccountDropdownSelector(
         }
 
         Box(modifier = Modifier.fillMaxWidth()) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = containerColor,
-                border = BorderStroke(
-                    width = if (expanded) 1.5.dp else 1.dp,
-                    color = if (expanded) {
-                        labelColor
-                    } else {
-                        borderColor
-                    }
-                ),
+            val triggerShape = RoundedCornerShape(if (compact) 10.dp else 12.dp)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .minimumInteractiveComponentSize()
+                    .clip(triggerShape)
                     .clickable(enabled = enabled) { expanded = true }
-                    .testTag("${testTagPrefix}_trigger")
+                    .testTag("${testTagPrefix}_trigger"),
+                contentAlignment = Alignment.CenterStart
             ) {
-                Row(
+                Surface(
+                    shape = triggerShape,
+                    color = containerColor,
+                    border = BorderStroke(
+                        width = if (expanded) 1.5.dp else 1.dp,
+                        color = if (expanded) labelColor else borderColor
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .then(if (compact) Modifier else Modifier.heightIn(min = 48.dp))
                 ) {
-                    if (showStatusDots && selectedAccount != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(selectedDotColor)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (compact) 10.dp else 12.dp,
+                                vertical = if (compact) 7.dp else 10.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+                    ) {
+                        if (showStatusDots && selectedAccount != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (compact) 8.dp else 9.dp)
+                                    .clip(CircleShape)
+                                    .background(selectedDotColor)
+                            )
+                        }
+                        val triggerLabel = when {
+                            selectedAccount == null && includeAllOption -> allOptionLabel.ifBlank { placeholder.orEmpty() }
+                            selectedAccount == null -> placeholder.orEmpty()
+                            showDisplayName -> selectedAccount.nickname.ifBlank {
+                                selectedAccount.username.ifBlank { selectedClean }
+                            }
+                            else -> selectedClean
+                        }
+                        Text(
+                            text = triggerLabel,
+                            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                            fontSize = if (compact) 12.5.sp else 14.sp,
+                            fontWeight = if (selectedAccount != null || includeAllOption) FontWeight.Medium else FontWeight.Normal,
+                            color = if (selectedAccount != null || includeAllOption) contentColor else contentColor.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (selectedUnread > 0) {
+                            Badge(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ) {
+                                Text(
+                                    text = if (selectedUnread > 99) "99+" else "$selectedUnread",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = label.ifBlank { triggerLabel },
+                            tint = iconTint,
+                            modifier = if (compact) Modifier.size(18.dp) else Modifier
                         )
                     }
-                    val triggerLabel = when {
-                        selectedAccount == null -> placeholder.orEmpty()
-                        showDisplayName -> selectedAccount.nickname.ifBlank {
-                            selectedAccount.username.ifBlank { selectedClean }
-                        }
-                        else -> selectedClean
-                    }
-                    Text(
-                        text = triggerLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selectedAccount != null) FontWeight.Medium else FontWeight.Normal,
-                        color = if (selectedAccount != null) contentColor else contentColor.copy(alpha = 0.7f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = Icons.Default.ArrowDropDown,
-                        contentDescription = label,
-                        tint = iconTint
-                    )
                 }
             }
 
@@ -167,10 +208,61 @@ fun AccountDropdownSelector(
                 onDismissRequest = { expanded = false },
                 modifier = Modifier.testTag("${testTagPrefix}_menu")
             ) {
+                if (includeAllOption) {
+                    val isAllSelected = selectedAccount == null
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = allOptionLabel.ifBlank { placeholder.orEmpty() },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (isAllSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (totalUnread > 0) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ) {
+                                        Text(
+                                            text = if (totalUnread > 99) "99+" else "$totalUnread",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        trailingIcon = if (isAllSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectAccountJid("")
+                        },
+                        modifier = Modifier.testTag("${testTagPrefix}_all")
+                    )
+                    HorizontalDivider()
+                }
+
                 distinctAccounts.forEach { acc ->
                     val cleanJid = acc.jid.trim().substringBefore("/").lowercase()
                     val isSelected = selectedAccount != null && cleanJid.equals(selectedClean, ignoreCase = true)
                     val accStatus = accountConnectionStatuses[cleanJid]
+                    val accUnread = unreadCountByAccount[cleanJid] ?: 0
                     val accDotColor = when {
                         !acc.isActive -> OfflineGray
                         accStatus == ConnectionStatus.CONNECTED -> OnlineGreen
@@ -192,34 +284,53 @@ fun AccountDropdownSelector(
                             null
                         },
                         text = {
-                            if (showDisplayName) {
-                                val displayName = acc.nickname.ifBlank {
-                                    acc.username.ifBlank { cleanJid }
-                                }
-                                Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (showDisplayName) {
+                                    val displayName = acc.nickname.ifBlank {
+                                        acc.username.ifBlank { cleanJid }
+                                    }
+                                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                                        Text(
+                                            text = displayName,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                        if (!displayName.equals(cleanJid, ignoreCase = true)) {
+                                            Text(
+                                                text = cleanJid,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else {
                                     Text(
-                                        text = displayName,
+                                        text = cleanJid,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (!displayName.equals(cleanJid, ignoreCase = true)) {
+                                }
+                                if (accUnread > 0) {
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ) {
                                         Text(
-                                            text = cleanJid,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = if (accUnread > 99) "99+" else "$accUnread",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
-                            } else {
-                                Text(
-                                    text = cleanJid,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                )
                             }
                         },
                         trailingIcon = if (isSelected) {
