@@ -45,6 +45,11 @@ class XmppConnectionService(
     private var isNetworkAvailable: Boolean = false
 
     @Volatile
+    private var lastHasValidatedInternet: Boolean = false
+
+    private val probingAccounts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
     private var isNetworkCallbackRegistered: Boolean = false
 
     private var connectionJob: Job? = null
@@ -72,10 +77,14 @@ class XmppConnectionService(
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
             val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            if (hasInternet && !isNetworkAvailable) {
+            val hasValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val regainedInternet = hasInternet && !isNetworkAvailable
+            val becameValidated = hasInternet && hasValidated && !lastHasValidatedInternet
+            lastHasValidatedInternet = hasInternet && hasValidated
+            if (regainedInternet || becameValidated) {
                 lastActiveNetwork = network
                 isNetworkAvailable = true
-                Log.i(TAG, "Network capabilities gained internet: $network; scheduling debounced probe.")
+                Log.i(TAG, "Network capabilities gained/validated internet: $network (regained=$regainedInternet, validated=$becameValidated); scheduling debounced probe.")
                 scheduleDebouncedNetworkProbe(network, isNew = true)
             }
         }
@@ -89,6 +98,7 @@ class XmppConnectionService(
                 isNetworkAvailable = checkInternetAvailable()
                 if (!isNetworkAvailable) {
                     Log.i(TAG, "All networks lost; pausing reconnect until network returns.")
+                    lastHasValidatedInternet = false
                     networkProbeDebounceJob?.cancel()
                     networkProbeDebounceJob = null
                     connectionJob?.cancel()
@@ -156,9 +166,11 @@ class XmppConnectionService(
             if (activeNetwork != null && caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
                 lastActiveNetwork = activeNetwork
                 isNetworkAvailable = true
+                lastHasValidatedInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 repository.onNetworkAvailable()
             } else {
                 isNetworkAvailable = checkInternetAvailable()
+                lastHasValidatedInternet = false
                 if (!isNetworkAvailable) {
                     repository.onNetworkLost()
                 }
@@ -204,14 +216,6 @@ class XmppConnectionService(
             val key = acct.jid.trim().substringBefore("/").lowercase()
             val status = statuses[key] ?: ConnectionStatus.DISCONNECTED
             if (status == ConnectionStatus.CONNECTED) {
-                val lastActivity = repository.getSessionLastActivityElapsedMs(acct.jid)
-                if (lastActivity > 4 * 60 * 1000L) {
-                    Log.w(TAG, "Zombie connection detected for ${acct.jid} (inactive for ${lastActivity}ms > 4m). Probing connection.")
-                    scope.launch(Dispatchers.IO) {
-                        repository.probeConnection(accountJid = acct.jid)
-                    }
-                    return@any true
-                }
                 return@any false
             }
             val errType = errorTypes[key]
@@ -238,10 +242,14 @@ class XmppConnectionService(
                             val status = statuses[key]
                             if (status == ConnectionStatus.CONNECTED) {
                                 val lastActivity = repository.getSessionLastActivityElapsedMs(acct.jid)
-                                if (lastActivity > 4 * 60 * 1000L) {
+                                if (lastActivity > 4 * 60 * 1000L && probingAccounts.add(key)) {
                                     Log.w(TAG, "Watchdog detected zombie connection for ${acct.jid} (inactive for ${lastActivity}ms > 4m). Probing connection.")
                                     scope.launch(Dispatchers.IO) {
-                                        repository.probeConnection(accountJid = acct.jid)
+                                        try {
+                                            repository.probeConnection(accountJid = acct.jid)
+                                        } finally {
+                                            probingAccounts.remove(key)
+                                        }
                                     }
                                 }
                             }
@@ -404,5 +412,7 @@ class XmppConnectionService(
         networkProbeDebounceJob = null
         isDelayingReconnect = false
         lastActiveNetwork = null
+        lastHasValidatedInternet = false
+        probingAccounts.clear()
     }
 }

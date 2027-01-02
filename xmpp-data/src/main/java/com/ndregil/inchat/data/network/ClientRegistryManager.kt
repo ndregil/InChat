@@ -402,8 +402,9 @@ object ClientRegistryManager {
                 val rows = dao.getAllCapabilities()
                 var loadedCount = 0
                 rows.forEach { entity ->
-                    val cleanJid = entity.jid.trim().lowercase()
-                    if (cleanJid.isBlank() || isBareMucRoomJid(cleanJid)) return@forEach
+                    val rawKey = entity.jid.trim().lowercase()
+                    val jidPart = if (rawKey.contains("||")) rawKey.substringAfter("||") else rawKey
+                    if (jidPart.isBlank() || isBareMucRoomJid(jidPart)) return@forEach
 
                     val hasNodeOrVer = entity.rawNode.isNotBlank() ||
                         (entity.ver.isNotBlank() && entity.ver != PLACEHOLDER_VER)
@@ -411,7 +412,7 @@ object ClientRegistryManager {
 
                     // If entry has ONLY XEP-0092 data (no node/ver) and TTL expired, skip/delete
                     if (!hasNodeOrVer && isVersionExpired) {
-                        try { dao.deleteCapability(cleanJid) } catch (_: Exception) {}
+                        try { dao.deleteCapability(rawKey) } catch (_: Exception) {}
                         return@forEach
                     }
 
@@ -426,7 +427,7 @@ object ClientRegistryManager {
                     // Re-resolve drawable ID from current APK resources instead of trusting persisted R.drawable int across builds
                     val resolvedDef = resolve(
                         name = "",
-                        jid = cleanJid,
+                        jid = jidPart,
                         node = effectiveNode,
                         identityName = sanitizedName,
                         versionName = sanitizedSoftware
@@ -454,7 +455,7 @@ object ClientRegistryManager {
                         source = if (isVersionExpired && savedSource == ClientCapsSource.VERSION) ClientCapsSource.PRESENCE else savedSource
                     )
                     if (caps.hasClientInfo()) {
-                        globalCapsCache[cleanJid] = CachedCapsEntry(caps, entity.updatedTimestamp)
+                        globalCapsCache[rawKey] = CachedCapsEntry(caps, entity.updatedTimestamp)
                         buildNodeVerKey(caps.rawNode.ifBlank { caps.nodeUri }, caps.ver, caps.hash)?.let { key ->
                             verCapsCache.putIfAbsent(key, caps)
                         }
@@ -548,19 +549,27 @@ object ClientRegistryManager {
         return applyVersionTtl(entry)
     }
 
+    private fun scopedCapsKey(jid: String, accountJid: String? = null): String {
+        val cleanJid = jid.trim().lowercase()
+        val cleanAcct = accountJid?.trim()?.substringBefore("/")?.lowercase().orEmpty()
+        return if (cleanAcct.isNotBlank() && cleanJid.isNotBlank()) "$cleanAcct||$cleanJid" else cleanJid
+    }
+
     fun getCachedCaps(
         jid: String,
         ver: String?,
         node: String?,
-        hash: String? = null
+        hash: String? = null,
+        accountJid: String? = null
     ): ClientCaps? {
         val cleanNode = node?.substringBefore("#")?.trim()?.lowercase()?.removeSuffix("/") ?: ""
         val cleanVer = ver?.trim() ?: ""
 
-        // 1. Check JID cache first when node/ver match so fresh JID-specific VERSION metadata isn't shadowed
+        // 1. Check account-scoped (or unscoped when accountJid is blank) JID cache first
         val cleanJid = jid.trim().lowercase()
+        val cacheKey = scopedCapsKey(cleanJid, accountJid)
         if (cleanJid.isNotBlank() && !isBareMucRoomJid(cleanJid)) {
-            val entry = globalCapsCache[cleanJid]
+            val entry = globalCapsCache[cacheKey]
             if (entry != null) {
                 val entryNode = entry.caps.rawNode.substringBefore("#").trim().lowercase().removeSuffix("/")
                 val nodeMatches = cleanNode.isBlank() || entryNode.isBlank() || entryNode == cleanNode
@@ -569,7 +578,7 @@ object ClientRegistryManager {
                     val hasNodeOrVer = entry.caps.rawNode.isNotBlank() || isValidCapsVer(entry.caps.ver)
                     val isExpired = (System.currentTimeMillis() - entry.updatedTimestamp) > VERSION_TTL_MS
                     if (!hasNodeOrVer && isExpired) {
-                        globalCapsCache.remove(cleanJid)
+                        globalCapsCache.remove(cacheKey)
                     } else {
                         return applyVersionTtl(entry)
                     }
@@ -600,10 +609,16 @@ object ClientRegistryManager {
         return if (entry.caps.source == ClientCapsSource.VERSION) entry.caps else null
     }
 
-    fun invalidateJidIfCapsChanged(jid: String, newNode: String, newVer: String) {
+    fun invalidateJidIfCapsChanged(
+        jid: String,
+        newNode: String,
+        newVer: String,
+        accountJid: String? = null
+    ) {
         val cleanJid = jid.trim().lowercase()
         if (cleanJid.isBlank() || isBareMucRoomJid(cleanJid)) return
-        val existing = globalCapsCache[cleanJid] ?: return
+        val cacheKey = scopedCapsKey(cleanJid, accountJid)
+        val existing = globalCapsCache[cacheKey] ?: return
 
         val oldNode = existing.caps.rawNode.substringBefore("#").trim().lowercase().removeSuffix("/")
         val cleanNewNode = newNode.substringBefore("#").trim().lowercase().removeSuffix("/")
@@ -612,15 +627,15 @@ object ClientRegistryManager {
         val nodeChanged = cleanNewNode.isNotBlank() && oldNode.isNotBlank() && cleanNewNode != oldNode
         val verChanged = isValidCapsVer(cleanNewVer) && isValidCapsVer(existing.caps.ver) && cleanNewVer != existing.caps.ver
         if (nodeChanged || verChanged) {
-            globalCapsCache.remove(cleanJid)
+            globalCapsCache.remove(cacheKey)
             val dao = capabilityDao
             val scope = persistenceScope
             if (dao != null && scope != null) {
                 scope.launch(Dispatchers.IO) {
                     try {
-                        dao.deleteCapability(cleanJid)
+                        dao.deleteCapability(cacheKey)
                     } catch (e: Exception) {
-                        Log.w(TAG, "Gagal menghapus caps usang untuk $cleanJid: ${e.message}")
+                        Log.w(TAG, "Gagal menghapus caps usang untuk $cacheKey: ${e.message}")
                     }
                 }
             }
@@ -641,10 +656,11 @@ object ClientRegistryManager {
             prev.features != next.features
     }
 
-    fun putCachedCaps(jid: String, caps: ClientCaps) {
+    fun putCachedCaps(jid: String, caps: ClientCaps, accountJid: String? = null) {
         if (!caps.hasClientInfo()) return
         val now = System.currentTimeMillis()
         val cleanJid = jid.trim().lowercase()
+        val cacheKey = scopedCapsKey(cleanJid, accountJid)
         val isVersion = caps.source == ClientCapsSource.VERSION
         val sanitizedClientName = sanitizeClientField(caps.clientName, 512)
         val resolvedIconRes = caps.iconResId
@@ -660,7 +676,7 @@ object ClientRegistryManager {
         var anyChanged = false
 
         if (cleanJid.isNotBlank() && !isBareMucRoomJid(cleanJid)) {
-            val prevEntry = globalCapsCache[cleanJid]
+            val prevEntry = globalCapsCache[cacheKey]
             val prev = prevEntry?.caps
             val canMergeWithPrev = prev != null &&
                 (prev.rawNode.isBlank() || sanitizedCaps.rawNode.isBlank() || prev.rawNode.equals(sanitizedCaps.rawNode, ignoreCase = true)) &&
@@ -716,7 +732,7 @@ object ClientRegistryManager {
             if (hasMeaningfulCapsChange(prev, merged)) {
                 anyChanged = true
             }
-            globalCapsCache[cleanJid] = CachedCapsEntry(merged, entryTimestamp)
+            globalCapsCache[cacheKey] = CachedCapsEntry(merged, entryTimestamp)
 
             val dao = capabilityDao
             val scope = persistenceScope
@@ -725,7 +741,7 @@ object ClientRegistryManager {
                     try {
                         dao.insertCapability(
                             ClientCapabilityEntity(
-                                jid = cleanJid,
+                                jid = cacheKey,
                                 clientName = merged.clientName,
                                 softwareName = merged.softwareName,
                                 source = merged.source.name,
@@ -741,7 +757,7 @@ object ClientRegistryManager {
                             )
                         )
                     } catch (e: Exception) {
-                        Log.w(TAG, "Gagal menyimpan client_capabilities untuk $cleanJid: ${e.message}")
+                        Log.w(TAG, "Gagal menyimpan client_capabilities untuk $cacheKey: ${e.message}")
                     }
                 }
             }
