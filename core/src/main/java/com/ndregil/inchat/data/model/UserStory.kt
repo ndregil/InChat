@@ -60,5 +60,6 @@ data class ContactStoryGroup(
     val avatar: ByteArray? = null,
     val stories: List<UserStory>,
     val lastUpdated: Long = stories.maxOfOrNull { it.timestamp } ?: 0L,
-    val hasUnseen: Boolean = stories.any { !it.isViewed && !it.isMine }
+    val hasUnseen: Boolean = stories.any { !it.isViewed && !it.isMine },
+    val accountJid: String = ""
 )

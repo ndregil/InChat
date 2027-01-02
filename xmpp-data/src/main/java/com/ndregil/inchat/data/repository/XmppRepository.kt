@@ -415,6 +415,14 @@ class XmppRepository(
         return focusedSession()
     }
 
+    private fun resolveExplicitSessionOrNull(accountJid: String? = null, roomJid: String? = null): XmppAccountSession? {
+        val cleanExplicit = normalizeBareJid(accountJid)
+        if (cleanExplicit.isNotBlank()) {
+            return sessions[cleanExplicit]?.takeIf { !it.isReleased }
+        }
+        return resolveSession(null, roomJid)
+    }
+
     private suspend fun resolveAccountForRoom(roomJid: String, explicitAccountJid: String? = null): String {
         val cleanExplicit = normalizeBareJid(explicitAccountJid)
         if (cleanExplicit.isNotBlank()) return cleanExplicit
@@ -810,20 +818,33 @@ class XmppRepository(
     val pendingSubscriptionRequests: StateFlow<Map<String, Set<String>>> = _pendingSubscriptionRequests.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val isRosterLoading: StateFlow<Boolean> = focusedSessionFlow
-        .flatMapLatest { it.smackRosterManager.isLoading }
+    val isRosterLoading: StateFlow<Boolean> = _sessionsRevision
+        .flatMapLatest {
+            val managers = sessions.values.filter { !it.isReleased }.map { it.smackRosterManager.isLoading }
+            if (managers.isEmpty()) {
+                kotlinx.coroutines.flow.flowOf(false)
+            } else {
+                combine(managers) { states -> states.any { it } }
+            }
+        }
         .stateIn(scope, SharingStarted.Eagerly, false)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val autoApproveSubscription: StateFlow<Boolean> = focusedSessionFlow
-        .flatMapLatest { it.smackRosterManager.autoApproveSubscription }
-        .stateIn(scope, SharingStarted.Eagerly, false)
+    private val autoApprovePrefs by lazy {
+        context.getSharedPreferences("inchat_roster_prefs", android.content.Context.MODE_PRIVATE)
+    }
+
+    private val _autoApproveSubscription = MutableStateFlow(true)
+    val autoApproveSubscription: StateFlow<Boolean> = _autoApproveSubscription.asStateFlow()
 
     fun setAutoApproveSubscription(enabled: Boolean, accountJid: String? = null) {
         val target = normalizeBareJid(accountJid)
         if (target.isNotBlank()) {
             sessions[target]?.smackRosterManager?.setAutoApproveSubscription(enabled)
         } else {
+            _autoApproveSubscription.value = enabled
+            runCatching {
+                autoApprovePrefs.edit().putBoolean("auto_approve_subscription", enabled).apply()
+            }
             sessions.values.forEach { it.smackRosterManager.setAutoApproveSubscription(enabled) }
         }
     }
@@ -1108,6 +1129,7 @@ class XmppRepository(
         if (accountModel != null && accountModel.jid.isNotBlank()) {
             session.accountModel = accountModel
         }
+        session.smackRosterManager.setAutoApproveSubscription(_autoApproveSubscription.value)
         attachSessionIfNeeded(session)
         return session
     }
@@ -1660,6 +1682,9 @@ class XmppRepository(
         initCurrentUserBanObserver()
         ClientRegistryManager.attachCapabilityDao(database.clientCapabilityDao(), scope)
         startCapsRevisionObserver()
+        runCatching {
+            _autoApproveSubscription.value = autoApprovePrefs.getBoolean("auto_approve_subscription", true)
+        }
         loadAutoStatusConfigs()
         startAutoStatusMonitor()
 
@@ -1934,11 +1959,15 @@ class XmppRepository(
     }
 
     fun onNetworkLost() {
-        Log.i("XmppRepository", "Network lost across device; marking active sessions waitingForNetwork and cancelling pending fallback jobs.")
+        Log.i("XmppRepository", "Network lost across device; marking active sessions waitingForNetwork and cancelling pending reconnect/conflict jobs.")
         sessions.values.toList().forEach { session ->
             session.waitingForNetwork = true
             session.fallbackReconnectJob?.cancel()
             session.fallbackReconnectJob = null
+            session.conflictRecoveryJob?.cancel()
+            session.conflictRecoveryJob = null
+            session.conflictRecoveryInProgress = false
+            session.smackConnectionManager.disableAutoReconnection("network_lost")
         }
     }
 
@@ -1946,12 +1975,24 @@ class XmppRepository(
         Log.i("XmppRepository", "Network available; clearing waitingForNetwork flag across sessions.")
         sessions.values.toList().forEach { session ->
             session.waitingForNetwork = false
+            val errType = session.smackConnectionManager.lastErrorType.value
+            if (errType != ConnectionErrorType.AUTH_FAILED &&
+                errType != ConnectionErrorType.TLS_CERTIFICATE &&
+                errType != ConnectionErrorType.TLS_REQUIRED &&
+                errType != ConnectionErrorType.CONFLICT
+            ) {
+                session.smackConnectionManager.enableAutoReconnectionIfAuthenticated()
+            }
         }
     }
 
     private fun scheduleConflictRecoveryIfNeeded(session: XmppAccountSession) {
         val acctKey = session.accountJid
         if (session.isReleased || session.conflictRecoveryInProgress) return
+        if (session.waitingForNetwork || !hasNetworkConnection()) {
+            Log.d("XmppRepository", "[$acctKey] Deferring <conflict/> recovery: network unavailable.")
+            return
+        }
         if (session.consecutiveConflictCount >= MAX_CONSECUTIVE_CONFLICT_RETRIES) {
             Log.w(
                 "XmppRepository",
@@ -1967,6 +2008,10 @@ class XmppRepository(
         session.conflictRecoveryJob?.cancel()
         session.conflictRecoveryJob = scope.launch(Dispatchers.IO) {
             try {
+                if (session.isReleased || session.waitingForNetwork || !hasNetworkConnection()) {
+                    Log.d("XmppRepository", "[$acctKey] Deferring <conflict/> recovery: network unavailable.")
+                    return@launch
+                }
                 val attempt = session.consecutiveConflictCount + 1
                 session.consecutiveConflictCount = attempt
                 session.lastConflictHandledAtMs = System.currentTimeMillis()
@@ -1978,7 +2023,8 @@ class XmppRepository(
                 delay(backoffMs)
                 if (session.isReleased) return@launch
                 if (session.waitingForNetwork || !hasNetworkConnection()) {
-                    Log.d("XmppRepository", "[$acctKey] Deferring <conflict/> recovery: network unavailable.")
+                    session.consecutiveConflictCount = (attempt - 1).coerceAtLeast(0)
+                    Log.d("XmppRepository", "[$acctKey] Deferring <conflict/> recovery after backoff: network unavailable.")
                     return@launch
                 }
                 val currentStatus = session.smackConnectionManager.connectionStatus.value
@@ -2887,6 +2933,9 @@ class XmppRepository(
                     return@withLock
                 }
 
+                if (forceReconnect || setExplicitFocus) {
+                    session.consecutiveConflictCount = 0
+                }
                 val conn = smackResult.getOrNull()
                 refreshAggregateConnectionStates()
                 if (conn != null) {
@@ -3052,6 +3101,22 @@ class XmppRepository(
             val latestDisabled = database.accountDao().getAccountByJidSync(cleanJid)?.isActive == false
             if (!latestDisabled) return@withContext
 
+            if (session != null && session.toggleGeneration.get() == mySeq) {
+                runCatching {
+                    val savedContacts = database.contactDao().getAllContactsListForAccount(cleanJid)
+                        .map { entity ->
+                            entity.toModel().copy(
+                                presence = UserPresence.OFFLINE,
+                                statusMessage = "",
+                                accountJid = cleanJid
+                            )
+                        }
+                    if (session.toggleGeneration.get() == mySeq) {
+                        session.smackRosterManager.setInitialContacts(savedContacts)
+                    }
+                }
+            }
+
             if (_currentAccount.value.jid.equals(cleanJid, ignoreCase = true)) {
                 val nextEnabled = database.accountDao().getEnabledAccountsSync()
                     .firstOrNull { !it.jid.equals(cleanJid, ignoreCase = true) }
@@ -3069,6 +3134,7 @@ class XmppRepository(
             }
             refreshAggregateConnectionStates()
             refreshAggregateRosters()
+            refreshAggregatePendingSubscriptions()
             refreshAggregateOccupants()
             refreshAggregateBlockedJids()
             refreshAggregateCalls()
@@ -3080,12 +3146,24 @@ class XmppRepository(
         if (cleanJid.isBlank()) return@withContext
         val entity = database.accountDao().getAccountByJidSync(cleanJid) ?: return@withContext
         database.accountDao().setAccountEnabled(cleanJid, true, System.currentTimeMillis())
-        sessions[cleanJid]?.smackConnectionManager?.clearLastError()
+        sessions[cleanJid]?.let { session ->
+            session.fallbackReconnectJob?.cancel()
+            session.fallbackReconnectJob = null
+            session.conflictRecoveryJob?.cancel()
+            session.conflictRecoveryJob = null
+            session.conflictRecoveryInProgress = false
+            session.consecutiveConflictCount = 0
+            if (hasNetworkConnection()) {
+                session.waitingForNetwork = false
+            }
+            session.smackConnectionManager.clearLastError()
+        }
         connectAccountInternal(
             account = entity.toModel().copy(isActive = true),
             password = LocalSecretCipher.decrypt(entity.password),
             focusIfUnset = true,
-            setExplicitFocus = false
+            setExplicitFocus = false,
+            forceReconnect = true
         )
     }
 
@@ -3372,15 +3450,7 @@ class XmppRepository(
     fun getAvatarForAccount(accountJid: String?, targetJid: String): ByteArray? {
         val cleanAcct = normalizeBareJid(accountJid)
         if (cleanAcct.isNotBlank()) {
-            val targetSession = sessions[cleanAcct]
-            targetSession?.smackAvatarManager?.getAvatar(targetJid)?.let { return it }
-            // Never trigger a network fetch on another account's session when accountJid was explicit
-            sessions.values.toList().forEach { session ->
-                if (session !== targetSession) {
-                    session.smackAvatarManager.getCachedAvatarOnly(targetJid)?.let { return it }
-                }
-            }
-            return null
+            return sessions[cleanAcct]?.smackAvatarManager?.getAvatar(targetJid)
         }
         val focused = focusedSessionOrNull()?.smackAvatarManager?.getAvatar(targetJid)
         if (focused != null) return focused
@@ -8641,7 +8711,9 @@ class XmppRepository(
     ): Result<com.ndregil.inchat.data.model.ClientCaps> {
         val cleanTarget = targetJid.trim()
         val roomOrTargetBare = cleanTarget.substringBefore("/")
-        val session = resolveSession(accountJid, roomOrTargetBare)
+        val strings = getAppStrings(currentAppLanguage)
+        val session = resolveExplicitSessionOrNull(accountJid, roomOrTargetBare)
+            ?: return Result.failure(IllegalStateException(strings.repoAccountNotConnectedError))
         val primary = session.smackConnectionManager.querySoftwareVersion(cleanTarget, forceRefresh)
 
         val primaryCaps = primary.getOrNull()
@@ -9832,7 +9904,8 @@ class XmppRepository(
         accountJid: String? = null
     ): Result<Unit> {
         val strings = getAppStrings(currentAppLanguage)
-        val session = resolveSession(accountJid, targetJid)
+        val session = resolveExplicitSessionOrNull(accountJid, targetJid)
+            ?: return Result.failure(IllegalStateException(strings.repoAccountNotConnectedError))
         if (!session.smackConnectionManager.isConnected()) {
             return Result.failure(IllegalStateException(strings.repoAccountNotConnectedError))
         }
@@ -9895,14 +9968,16 @@ class XmppRepository(
         val cleanTarget = targetJid.trim().substringBefore("/")
         if (cleanTarget.isBlank()) return@withContext SendMessageOutcome.Failed("JID kontak kosong.", null)
         val acct = resolveAccountForRoom(cleanTarget, accountJid)
-        val session = resolveSession(acct, cleanTarget)
+        val session = resolveExplicitSessionOrNull(acct, cleanTarget)
+            ?: return@withContext SendMessageOutcome.Failed(getAppStrings(currentAppLanguage).repoAccountNotConnectedError, null)
         val myNick = session.accountModel.nickname.ifBlank {
             session.accountModel.username.ifBlank { "User" }
         }
         val contactName = session.smackRosterManager.contacts.value.find {
             it.jid.equals(cleanTarget, ignoreCase = true)
         }?.displayName ?: rosterContacts.value.find {
-            it.jid.equals(cleanTarget, ignoreCase = true)
+            it.jid.equals(cleanTarget, ignoreCase = true) &&
+                (acct.isBlank() || it.accountJid.equals(acct, ignoreCase = true))
         }?.displayName ?: cleanTarget.substringBefore("@")
 
         ensureDirectChatRoom(
@@ -10007,7 +10082,7 @@ class XmppRepository(
 
     suspend fun loadRosterContacts(accountJid: String? = null): List<RosterContact> {
         if (!accountJid.isNullOrBlank()) {
-            val session = resolveSession(accountJid)
+            val session = resolveExplicitSessionOrNull(accountJid) ?: return emptyList()
             val contacts = session.smackRosterManager.loadContacts(forceReload = true)
                 .getOrElse { session.smackRosterManager.contacts.value }
             refreshAggregateRosters()
@@ -10029,7 +10104,8 @@ class XmppRepository(
         group: String? = null,
         accountJid: String? = null
     ): Result<Unit> {
-        val session = resolveSession(accountJid)
+        val session = resolveExplicitSessionOrNull(accountJid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
         val result = session.smackRosterManager.addContact(
             jidString = jid,
             name = name,
@@ -10040,11 +10116,14 @@ class XmppRepository(
     }
 
     suspend fun resendSubscriptionRequest(jid: String, accountJid: String? = null): Result<Unit> {
-        return resolveSession(accountJid, jid).smackRosterManager.sendSubscriptionRequest(jid)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
+        return session.smackRosterManager.sendSubscriptionRequest(jid)
     }
 
     suspend fun removeRosterContact(jid: String, accountJid: String? = null): Result<Unit> {
-        val session = resolveSession(accountJid, jid)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
         val acct = session.accountJid
         val result = session.smackRosterManager.removeContact(jid)
         if (result.isSuccess) {
@@ -10071,39 +10150,49 @@ class XmppRepository(
     }
 
     suspend fun renameRosterContact(jid: String, newName: String, accountJid: String? = null): Result<Unit> {
-        val result = resolveSession(accountJid, jid).smackRosterManager.renameContact(jid, newName)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
+        val result = session.smackRosterManager.renameContact(jid, newName)
         refreshAggregateRosters()
         return result
     }
 
     suspend fun addRosterContactToGroup(jid: String, group: String, accountJid: String? = null): Result<Unit> {
-        val result = resolveSession(accountJid, jid).smackRosterManager.addContactToGroup(jid, group)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
+        val result = session.smackRosterManager.addContactToGroup(jid, group)
         refreshAggregateRosters()
         return result
     }
 
     suspend fun acceptSubscriptionRequest(jid: String, accountJid: String? = null): Result<Unit> {
-        val result = resolveSession(accountJid, jid).smackRosterManager.acceptSubscriptionRequest(jid)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
+        val result = session.smackRosterManager.acceptSubscriptionRequest(jid)
         refreshAggregateRosters()
         refreshAggregatePendingSubscriptions()
         return result
     }
 
     suspend fun blockContact(jid: String, accountJid: String? = null): Result<Unit> {
-        val result = resolveSession(accountJid, jid).blockedContactsManager.blockContact(jid)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
+        val result = session.blockedContactsManager.blockContact(jid)
         refreshAggregateBlockedJids()
         return result
     }
 
     suspend fun unblockContact(jid: String, accountJid: String? = null): Result<Unit> {
-        val result = resolveSession(accountJid, jid).blockedContactsManager.unblockContact(jid)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
+        val result = session.blockedContactsManager.unblockContact(jid)
         refreshAggregateBlockedJids()
         return result
     }
 
     fun isContactBlocked(jid: String, accountJid: String? = null): Boolean {
         return if (!accountJid.isNullOrBlank()) {
-            resolveSession(accountJid).blockedContactsManager.isBlocked(jid)
+            resolveExplicitSessionOrNull(accountJid)?.blockedContactsManager?.isBlocked(jid) == true
         } else {
             resolveSession(null, jid).blockedContactsManager.isBlocked(jid) ||
                 sessions.values.any { it.blockedContactsManager.isBlocked(jid) }
@@ -10160,7 +10249,8 @@ class XmppRepository(
     suspend fun sendStoryViewedNotification(story: com.ndregil.inchat.data.model.UserStory) = withContext(Dispatchers.IO) {
         try {
             if (story.isMine) return@withContext
-            val session = resolveSession(story.accountJid.takeIf { it.isNotBlank() }, story.senderJid)
+            val session = resolveExplicitSessionOrNull(story.accountJid.takeIf { it.isNotBlank() }, story.senderJid)
+                ?: return@withContext
             val conn = session.smackConnectionManager.getRawConnection() ?: return@withContext
             if (!session.smackConnectionManager.isConnected()) return@withContext
 
@@ -10388,7 +10478,8 @@ class XmppRepository(
         accountJid: String? = null
     ): Result<com.ndregil.inchat.data.model.UserStory> = withContext(Dispatchers.IO) {
         try {
-            val session = resolveSession(accountJid)
+            val session = resolveExplicitSessionOrNull(accountJid)
+                ?: return@withContext Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
             val acct = session.accountJid.ifBlank { normalizeBareJid(session.accountModel.jid) }
             val myJid = acct.ifBlank { currentAccount.value.jid }
             val myNick = session.accountModel.nickname.ifBlank { myJid.substringBefore("@") }
@@ -12424,14 +12515,17 @@ class XmppRepository(
     }
 
     suspend fun rejectSubscriptionRequest(jid: String, accountJid: String? = null): Result<Unit> {
-        val res = resolveSession(accountJid, jid).smackRosterManager.rejectSubscriptionRequest(jid)
+        val session = resolveExplicitSessionOrNull(accountJid, jid)
+            ?: return Result.failure(IllegalStateException(getAppStrings(currentAppLanguage).repoAccountNotConnectedError))
+        val res = session.smackRosterManager.rejectSubscriptionRequest(jid)
         refreshAggregateRosters()
         refreshAggregatePendingSubscriptions()
         return res
     }
 
     fun getContactPresence(jid: String, accountJid: String? = null): UserPresence {
-        return resolveSession(accountJid, jid).smackRosterManager.getContactPresence(jid)
+        return resolveExplicitSessionOrNull(accountJid, jid)?.smackRosterManager?.getContactPresence(jid)
+            ?: UserPresence.OFFLINE
     }
 
     fun refreshRoomOccupants(roomJid: String, accountJid: String? = null) {

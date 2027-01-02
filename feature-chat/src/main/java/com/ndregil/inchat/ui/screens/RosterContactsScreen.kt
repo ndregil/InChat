@@ -474,9 +474,11 @@ fun RosterContactsScreen(
                                 stories.filter {
                                     val clean = it.senderJid.trim().substringBefore("/").lowercase()
                                     !it.isMine && !ownJids.contains(clean) && !it.isViewed
-                                }.map { it.senderJid.trim().substringBefore("/").lowercase() }
-                                    .distinct()
-                                    .size
+                                }.map {
+                                    val acctKey = it.accountJid.trim().substringBefore("/").lowercase()
+                                    val bareSender = it.senderJid.trim().substringBefore("/").lowercase()
+                                    "$acctKey|$bareSender"
+                                }.distinct().size
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(strings.storiesTab)
@@ -539,7 +541,7 @@ fun RosterContactsScreen(
                         myJid = currentAccount.jid,
                         ownJids = ownJids,
                         onPublishStory = { text, mediaUri, bgColor ->
-                            viewModel.publishStory(text, mediaUri, bgColor)
+                            viewModel.publishStory(text, mediaUri, bgColor, currentAccount.jid.ifBlank { null })
                         },
                         onDeleteStory = { storyId ->
                             viewModel.deleteStory(storyId)
@@ -548,6 +550,7 @@ fun RosterContactsScreen(
                             viewModel.markStoryViewed(storyId)
                         },
                         onStartDirectChat = onStartDirectChat,
+                        onStartDirectChatWithAccount = onStartDirectChatWithAccount,
                         onOpenTextComposer = { viewModel.openTextStoryComposer(currentAccount.jid.ifBlank { null }) },
                         onOpenMediaComposer = { uri -> viewModel.openMediaStoryComposer(uri, currentAccount.jid.ifBlank { null }) },
                         isPublishing = isPublishingStory,
@@ -686,7 +689,7 @@ fun RosterContactsScreen(
                                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                             modifier = Modifier
                                                                 .height(48.dp)
-                                                                .testTag("btn_reject_sub_$requesterJid")
+                                                                .testTag("btn_reject_sub_${if (acctJid.isNotBlank()) "${acctJid}_" else ""}$requesterJid")
                                                         ) {
                                                             Text(strings.rejectRequestBtn, fontSize = 12.sp)
                                                         }
@@ -704,7 +707,7 @@ fun RosterContactsScreen(
                                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                                             modifier = Modifier
                                                                 .height(48.dp)
-                                                                .testTag("btn_accept_sub_$requesterJid")
+                                                                .testTag("btn_accept_sub_${if (acctJid.isNotBlank()) "${acctJid}_" else ""}$requesterJid")
                                                         ) {
                                                             Text(strings.acceptRequestBtn, fontSize = 12.sp)
                                                         }
@@ -927,8 +930,14 @@ fun RosterContactsScreen(
                                                 if (onStartDirectChatWithAccount != null) {
                                                     onStartDirectChatWithAccount(contact.jid, contact.displayName, contactAcct)
                                                 } else if (onStartDirectChat != null) {
-                                                    viewModel.focusAccount(contactAcct ?: currentAccount.jid)
-                                                    onStartDirectChat(contact.jid, contact.displayName)
+                                                    val targetAcct = contactAcct ?: currentAccount.jid
+                                                    if (targetAcct.isNotBlank() && !targetAcct.equals(currentAccount.jid, ignoreCase = true)) {
+                                                        viewModel.focusAccount(targetAcct) {
+                                                            onStartDirectChat(contact.jid, contact.displayName)
+                                                        }
+                                                    } else {
+                                                        onStartDirectChat(contact.jid, contact.displayName)
+                                                    }
                                                 } else {
                                                     viewModel.startDirectChat(contact.jid, contact.displayName, contactAcct)
                                                 }
@@ -1202,7 +1211,7 @@ fun RosterContactListItem(
                 cornerRadius = 20.dp
             )
             .clickable { onChatClick() }
-            .testTag("contact_item_${contact.jid}"),
+            .testTag("contact_item_${if (contact.accountJid.isNotBlank()) "${contact.accountJid}_" else ""}${contact.jid}"),
         shape = RoundedCornerShape(20.dp),
         color = Color.Transparent
     ) {
@@ -1460,7 +1469,7 @@ fun RosterContactListItem(
                         onClick = onChatClick,
                         modifier = Modifier
                             .size(48.dp)
-                            .testTag("chat_contact_${contact.jid}")
+                            .testTag("chat_contact_${if (contact.accountJid.isNotBlank()) "${contact.accountJid}_" else ""}${contact.jid}")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
@@ -1475,7 +1484,7 @@ fun RosterContactListItem(
                             onClick = { menuExpanded = true },
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("contact_options_${contact.jid}")
+                                .testTag("contact_options_${if (contact.accountJid.isNotBlank()) "${contact.accountJid}_" else ""}${contact.jid}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
@@ -1596,7 +1605,7 @@ fun RosterContactListItem(
                                         menuExpanded = false
                                         onToggleBlockClick()
                                     },
-                                    modifier = Modifier.testTag("menu_toggle_block_${contact.jid}")
+                                    modifier = Modifier.testTag("menu_toggle_block_${if (contact.accountJid.isNotBlank()) "${contact.accountJid}_" else ""}${contact.jid}")
                                 )
                             }
                             DropdownMenuItem(

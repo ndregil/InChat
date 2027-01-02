@@ -156,6 +156,7 @@ fun StoriesTabContent(
     onDeleteStory: (storyId: String) -> Unit,
     onMarkViewed: (storyId: String) -> Unit,
     onStartDirectChat: ((jid: String, name: String) -> Unit)? = null,
+    onStartDirectChatWithAccount: ((jid: String, name: String, accountJid: String?) -> Unit)? = null,
     onOpenTextComposer: (() -> Unit)? = null,
     onOpenMediaComposer: ((Uri) -> Unit)? = null,
     isPublishing: Boolean = false,
@@ -170,7 +171,7 @@ fun StoriesTabContent(
     var pendingCameraVideoPath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraAction by rememberSaveable { mutableStateOf("PHOTO") }
     var showMediaSourceMenu by remember { mutableStateOf(false) }
-    var viewingGroupTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var viewingGroupTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
 
     val selectedMediaUri = remember(selectedMediaUriString) {
         selectedMediaUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -319,38 +320,51 @@ fun StoriesTabContent(
             .size
     }
 
-    // Group contacts stories by senderJid
+    // Group contacts stories by (accountJid, bareSenderJid)
     val contactStoryGroups = remember(stories, contacts, effectiveOwnJids) {
         val nonMyStories = stories.filter {
             val cleanSender = it.senderJid.trim().substringBefore("/").lowercase()
             !it.isMine && !effectiveOwnJids.contains(cleanSender)
         }
-        val grouped = nonMyStories.groupBy { it.senderJid }
-        grouped.map { (jid, storyList) ->
-            val contact = contacts.find { it.jid.equals(jid, ignoreCase = true) }
-            val name = contact?.displayName ?: storyList.firstOrNull()?.senderName ?: jid.substringBefore("@")
-            val avatar = contact?.avatar
+        val grouped = nonMyStories.groupBy { story ->
+            val acctKey = story.accountJid.trim().substringBefore("/").lowercase()
+            val bareSender = story.senderJid.trim().substringBefore("/").lowercase()
+            acctKey to bareSender
+        }
+        grouped.map { (key, storyList) ->
+            val (acctKey, bareSender) = key
+            val contact = contacts.find {
+                (acctKey.isBlank() || it.accountJid.trim().substringBefore("/").equals(acctKey, ignoreCase = true)) &&
+                    it.jid.trim().substringBefore("/").equals(bareSender, ignoreCase = true)
+            }
+            val name = contact?.displayName ?: storyList.lastOrNull()?.senderName ?: bareSender.substringBefore("@")
+            val avatar = contact?.avatar ?: storyList.lastOrNull()?.senderAvatar
             ContactStoryGroup(
-                jid = jid,
+                jid = bareSender,
                 name = name,
                 avatar = avatar,
-                stories = storyList.sortedBy { it.timestamp }
+                stories = storyList.sortedBy { it.timestamp },
+                accountJid = acctKey
             )
         }.sortedByDescending { it.lastUpdated }
     }
 
     val activeViewingGroup = remember(viewingGroupTarget, myStories, contactStoryGroups, myAvatar, myJid, strings.myStatus) {
         val target = viewingGroupTarget ?: return@remember null
-        if (target.second) {
+        if (target.third) {
             if (myStories.isEmpty()) null
             else ContactStoryGroup(
                 jid = myJid,
                 name = strings.myStatus,
                 avatar = myAvatar,
-                stories = myStories
+                stories = myStories,
+                accountJid = myJid.trim().substringBefore("/").lowercase()
             )
         } else {
-            contactStoryGroups.find { it.jid.equals(target.first, ignoreCase = true) }
+            contactStoryGroups.find {
+                it.accountJid.equals(target.first, ignoreCase = true) &&
+                    it.jid.trim().substringBefore("/").equals(target.second, ignoreCase = true)
+            }
         }
     }
 
@@ -395,7 +409,7 @@ fun StoriesTabContent(
                                 .size(56.dp)
                                 .clickable {
                                     if (myStories.isNotEmpty()) {
-                                        viewingGroupTarget = myJid to true
+                                        viewingGroupTarget = Triple(myJid.trim().substringBefore("/").lowercase(), myJid, true)
                                     } else {
                                         openTextEditor()
                                     }
@@ -460,7 +474,7 @@ fun StoriesTabContent(
                                 .weight(1f)
                                 .clickable {
                                     if (myStories.isNotEmpty()) {
-                                        viewingGroupTarget = myJid to true
+                                        viewingGroupTarget = Triple(myJid.trim().substringBefore("/").lowercase(), myJid, true)
                                     } else {
                                         openTextEditor()
                                     }
@@ -537,10 +551,14 @@ fun StoriesTabContent(
                     )
                 }
 
-                items(recentUpdates.distinctBy { it.jid }, key = { it.jid }) { group ->
+                items(
+                    items = recentUpdates.distinctBy { "${it.accountJid.lowercase()}|${it.jid.lowercase()}" },
+                    key = { "${it.accountJid.lowercase()}|${it.jid.lowercase()}" }
+                ) { group ->
                     ContactStoryRowItem(
                         group = group,
-                        onClick = { viewingGroupTarget = group.jid to false }
+                        showAccountBadge = effectiveOwnJids.size > 1 && group.accountJid.isNotBlank(),
+                        onClick = { viewingGroupTarget = Triple(group.accountJid, group.jid, false) }
                     )
                 }
             }
@@ -557,10 +575,14 @@ fun StoriesTabContent(
                     )
                 }
 
-                items(viewedUpdates.distinctBy { it.jid }, key = { it.jid }) { group ->
+                items(
+                    items = viewedUpdates.distinctBy { "${it.accountJid.lowercase()}|${it.jid.lowercase()}" },
+                    key = { "${it.accountJid.lowercase()}|${it.jid.lowercase()}" }
+                ) { group ->
                     ContactStoryRowItem(
                         group = group,
-                        onClick = { viewingGroupTarget = group.jid to false }
+                        showAccountBadge = effectiveOwnJids.size > 1 && group.accountJid.isNotBlank(),
+                        onClick = { viewingGroupTarget = Triple(group.accountJid, group.jid, false) }
                     )
                 }
             }
@@ -786,8 +808,15 @@ fun StoriesTabContent(
             onMarkViewed = onMarkViewed,
             onDeleteStory = onDeleteStory,
             onReplyClick = { jid, name ->
+                val replyAcct = activeViewingGroup.accountJid
+                    .ifBlank { activeViewingGroup.stories.lastOrNull()?.accountJid.orEmpty() }
+                    .ifBlank { null }
                 viewingGroupTarget = null
-                onStartDirectChat?.invoke(jid, name)
+                if (onStartDirectChatWithAccount != null) {
+                    onStartDirectChatWithAccount(jid, name, replyAcct)
+                } else {
+                    onStartDirectChat?.invoke(jid, name)
+                }
             }
         )
     }
@@ -796,6 +825,7 @@ fun StoriesTabContent(
 @Composable
 fun ContactStoryRowItem(
     group: ContactStoryGroup,
+    showAccountBadge: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -857,6 +887,15 @@ fun ContactStoryRowItem(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (showAccountBadge && group.accountJid.isNotBlank()) {
+                Text(
+                    text = group.accountJid,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

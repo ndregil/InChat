@@ -35,7 +35,8 @@ import org.jxmpp.jid.impl.JidCreate
 class RosterManager(
     private val connectionManager: XmppConnectionManager,
     private val avatarManager: XmppAvatarManager,
-    private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
+    private val accountJid: String = ""
 ) {
     companion object {
         private const val TAG = "RosterManager"
@@ -213,7 +214,8 @@ class RosterManager(
                                 jid = contact.jid,
                                 ver = pending.clientCaps?.ver?.takeIf { it.isNotBlank() },
                                 node = pending.clientCaps?.rawNode?.takeIf { it.isNotBlank() },
-                                hash = pending.clientCaps?.hash?.takeIf { it.isNotBlank() }
+                                hash = pending.clientCaps?.hash?.takeIf { it.isNotBlank() },
+                                accountJid = accountJid
                             )?.takeIf { it.hasClientInfo() }
                             cached ?: if (pending.clientCaps != null &&
                                 pending.clientCaps.rawNode.isNotBlank() &&
@@ -290,7 +292,7 @@ class RosterManager(
             // XEP-0115: Entity Capabilities (extracted from stanza)
             val rawExtracted = ClientRegistryManager.extractCapsTripleFromPresence(presence)
             if (rawExtracted != null) {
-                ClientRegistryManager.invalidateJidIfCapsChanged(fullJid, rawExtracted.first, rawExtracted.second)
+                ClientRegistryManager.invalidateJidIfCapsChanged(fullJid, rawExtracted.first, rawExtracted.second, accountJid = accountJid)
             }
 
             val extractedCaps = ClientRegistryManager.extractCapsTripleFromPresence(capsPresence)
@@ -299,8 +301,8 @@ class RosterManager(
             val hashStr = extractedCaps?.third ?: "sha-1"
 
             if (extractedCaps != null && (capsPresence.isAvailable || !aggregatedPresence.isAvailable)) {
-                ClientRegistryManager.invalidateJidIfCapsChanged(capsFullJid, nodeStr, verStr)
-                ClientRegistryManager.invalidateJidIfCapsChanged(fromJid, nodeStr, verStr)
+                ClientRegistryManager.invalidateJidIfCapsChanged(capsFullJid, nodeStr, verStr, accountJid = accountJid)
+                ClientRegistryManager.invalidateJidIfCapsChanged(fromJid, nodeStr, verStr, accountJid = accountJid)
             }
 
             // XEP-0172: User Nickname
@@ -360,12 +362,14 @@ class RosterManager(
                     jid = capsFullJid,
                     ver = effectiveVer.takeIf { it.isNotBlank() },
                     node = effectiveNode.takeIf { it.isNotBlank() },
-                    hash = effectiveHash
+                    hash = effectiveHash,
+                    accountJid = accountJid
                 ) ?: ClientRegistryManager.getCachedCaps(
                     jid = fromJid,
                     ver = effectiveVer.takeIf { it.isNotBlank() },
                     node = effectiveNode.takeIf { it.isNotBlank() },
-                    hash = effectiveHash
+                    hash = effectiveHash,
+                    accountJid = accountJid
                 )
                 if (cached != null && cached.hasClientInfo()) {
                     contactCaps = cached
@@ -390,9 +394,9 @@ class RosterManager(
                         existingCaps = existingHint
                     )
                     if (resolved != null && resolved.hasClientInfo()) {
-                        ClientRegistryManager.putCachedCaps(primaryTarget, resolved)
+                        ClientRegistryManager.putCachedCaps(primaryTarget, resolved, accountJid = accountJid)
                         if (!primaryTarget.contains("/")) {
-                            ClientRegistryManager.putCachedCaps(fromJid, resolved)
+                            ClientRegistryManager.putCachedCaps(fromJid, resolved, accountJid = accountJid)
                         }
                         if (!isReleased && activeFullJidByBare[bareKey].equals(primaryTarget, ignoreCase = true)) {
                             pendingPresences[bareKey]?.let { curPending ->
@@ -410,9 +414,9 @@ class RosterManager(
                 }
             }
             if (contactCaps.hasClientInfo()) {
-                ClientRegistryManager.putCachedCaps(capsFullJid, contactCaps)
+                ClientRegistryManager.putCachedCaps(capsFullJid, contactCaps, accountJid = accountJid)
                 if (!capsFullJid.contains("/") && (capsPresence.isAvailable || !aggregatedPresence.isAvailable)) {
-                    ClientRegistryManager.putCachedCaps(fromJid, contactCaps)
+                    ClientRegistryManager.putCachedCaps(fromJid, contactCaps, accountJid = accountJid)
                 }
             }
 
@@ -1145,8 +1149,8 @@ class RosterManager(
             val fullFrom = presence.from?.toString() ?: jidString
 
             if (extractedCaps != null) {
-                ClientRegistryManager.invalidateJidIfCapsChanged(fullFrom, nodeStr, verStr)
-                ClientRegistryManager.invalidateJidIfCapsChanged(jidString, nodeStr, verStr)
+                ClientRegistryManager.invalidateJidIfCapsChanged(fullFrom, nodeStr, verStr, accountJid = accountJid)
+                ClientRegistryManager.invalidateJidIfCapsChanged(jidString, nodeStr, verStr, accountJid = accountJid)
             }
 
             // XEP-0172 User Nickname
@@ -1203,12 +1207,14 @@ class RosterManager(
                     jid = fullFrom,
                     ver = effectiveVer.takeIf { it.isNotBlank() },
                     node = effectiveNode.takeIf { it.isNotBlank() },
-                    hash = effectiveHash
+                    hash = effectiveHash,
+                    accountJid = accountJid
                 ) ?: ClientRegistryManager.getCachedCaps(
                     jid = jidString,
                     ver = effectiveVer.takeIf { it.isNotBlank() },
                     node = effectiveNode.takeIf { it.isNotBlank() },
-                    hash = effectiveHash
+                    hash = effectiveHash,
+                    accountJid = accountJid
                 )
                 if (cached != null && cached.hasClientInfo()) {
                     contactCaps = cached
@@ -1231,9 +1237,9 @@ class RosterManager(
                         existingCaps = existingHint
                     )
                     if (resolved != null && resolved.hasClientInfo()) {
-                        ClientRegistryManager.putCachedCaps(fullFrom, resolved)
+                        ClientRegistryManager.putCachedCaps(fullFrom, resolved, accountJid = accountJid)
                         if (!fullFrom.contains("/")) {
-                            ClientRegistryManager.putCachedCaps(jidString, resolved)
+                            ClientRegistryManager.putCachedCaps(jidString, resolved, accountJid = accountJid)
                         }
                         if (!isReleased && activeFullJidByBare[bareKey].equals(fullFrom, ignoreCase = true)) {
                             _contacts.update { list ->
@@ -1250,10 +1256,10 @@ class RosterManager(
             if (contactCaps.hasClientInfo()) {
                 val fromKey = presence.from?.toString()
                 if (!fromKey.isNullOrBlank()) {
-                    ClientRegistryManager.putCachedCaps(fromKey, contactCaps)
+                    ClientRegistryManager.putCachedCaps(fromKey, contactCaps, accountJid = accountJid)
                 }
                 if (fromKey.isNullOrBlank() || !fromKey.contains("/")) {
-                    ClientRegistryManager.putCachedCaps(jidString, contactCaps)
+                    ClientRegistryManager.putCachedCaps(jidString, contactCaps, accountJid = accountJid)
                 }
             }
 
@@ -1331,8 +1337,8 @@ class RosterManager(
                 val nodeArg = current.rawNode.takeIf { it.isNotBlank() }
                 val hashArg = current.hash.takeIf { it.isNotBlank() }
                 val cached = (if (activeFullJid != null) {
-                    ClientRegistryManager.getCachedCaps(activeFullJid, verArg, nodeArg, hashArg)
-                } else null) ?: ClientRegistryManager.getCachedCaps(contact.jid, verArg, nodeArg, hashArg)
+                    ClientRegistryManager.getCachedCaps(activeFullJid, verArg, nodeArg, hashArg, accountJid = accountJid)
+                } else null) ?: ClientRegistryManager.getCachedCaps(contact.jid, verArg, nodeArg, hashArg, accountJid = accountJid)
 
                 if (cached != null && cached.hasClientInfo() &&
                     (!current.hasClientInfo() ||

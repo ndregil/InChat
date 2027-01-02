@@ -924,15 +924,21 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         val found = rooms.find { room ->
             room.jid.equals(jid, ignoreCase = true) &&
                 (selectedAcct.isNullOrBlank() || room.accountJid.equals(selectedAcct, ignoreCase = true))
-        } ?: rooms.find { it.jid.equals(jid, ignoreCase = true) }
+        } ?: if (selectedAcct.isNullOrBlank()) {
+            rooms.find { it.jid.equals(jid, ignoreCase = true) }
+        } else {
+            null
+        }
 
         val effectiveAcct = normalizeAccountKey(selectedAcct ?: found?.accountJid ?: currentAccount.value.jid)
         val bareJid = jid.trim().substringBefore("/")
         val contactMatch = contacts.find { contact ->
             contact.jid.trim().substringBefore("/").equals(bareJid, ignoreCase = true) &&
                 (effectiveAcct.isBlank() || contact.accountJid.equals(effectiveAcct, ignoreCase = true))
-        } ?: contacts.find {
-            it.jid.trim().substringBefore("/").equals(bareJid, ignoreCase = true)
+        } ?: if (effectiveAcct.isBlank()) {
+            contacts.find { it.jid.trim().substringBefore("/").equals(bareJid, ignoreCase = true) }
+        } else {
+            null
         }
         val contactDisplayName = contactMatch?.displayName?.takeIf { it.isNotBlank() }
 
@@ -2648,8 +2654,12 @@ class XmppViewModel(application: Application) : AndroidViewModel(application) {
         val contactName = (rosterContacts.value.find {
             it.jid.trim().substringBefore("/").equals(cleanJid, ignoreCase = true) &&
                 (acct.isBlank() || it.accountJid.equals(acct, ignoreCase = true))
-        } ?: rosterContacts.value.find {
-            it.jid.trim().substringBefore("/").equals(cleanJid, ignoreCase = true)
+        } ?: if (acct.isBlank()) {
+            rosterContacts.value.find {
+                it.jid.trim().substringBefore("/").equals(cleanJid, ignoreCase = true)
+            }
+        } else {
+            null
         })?.displayName?.takeIf { it.isNotBlank() }
         val name = displayName.trim().ifBlank { contactName ?: cleanJid.substringBefore("@") }
         val accModel = savedAccounts.value.find { it.jid.equals(acct, ignoreCase = true) } ?: currentAccount.value

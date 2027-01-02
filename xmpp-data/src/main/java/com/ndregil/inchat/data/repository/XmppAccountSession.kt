@@ -43,7 +43,7 @@ class XmppAccountSession(
     val smackAvatarManager = XmppAvatarManager(smackConnectionManager, database.avatarDao(), scope)
     val smackMucManager = MultiUserChatManager(smackConnectionManager, smackAvatarManager, scope)
     val smackDiscoManager = ServiceDiscoveryManager(smackConnectionManager)
-    val smackRosterManager = RosterManager(smackConnectionManager, smackAvatarManager, scope)
+    val smackRosterManager = RosterManager(smackConnectionManager, smackAvatarManager, scope, accountJid)
     val smackCallManager = JingleCallManager(context, smackConnectionManager, scope).apply {
         accountJid = this@XmppAccountSession.accountJid
     }
