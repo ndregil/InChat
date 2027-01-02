@@ -2798,7 +2798,10 @@ class XmppRepository(
         setExplicitFocus: Boolean = false,
         forceReconnect: Boolean = false
     ) {
-        val cleanDomain = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeDomain(account.domain)
+        val rawDomain = account.domain.ifBlank {
+            account.jid.substringAfter("@", "").substringBefore("/")
+        }
+        val cleanDomain = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeDomain(rawDomain)
         val cleanHost = com.ndregil.inchat.data.network.XmppConnectionManager.sanitizeHost(account.host, cleanDomain)
         val rawJid = account.jid.ifBlank {
             if (account.username.isNotBlank() && cleanDomain.isNotBlank()) "${account.username}@$cleanDomain" else ""
