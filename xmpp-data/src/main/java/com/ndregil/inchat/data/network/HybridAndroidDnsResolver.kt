@@ -149,8 +149,6 @@ object HybridAndroidDnsResolver : DNSResolver(false) {
         val ordered = ArrayList<InetAddress>(addresses.size + 1)
         if (exact.isNotEmpty()) {
             ordered.addAll(exact)
-        } else {
-            ordered.add(preferred)
         }
         ordered.addAll(sameFamily)
         ordered.addAll(others)
@@ -179,17 +177,34 @@ object HybridAndroidDnsResolver : DNSResolver(false) {
         val rawRecords = try {
             withTimeoutOrNull(timeoutMs) {
                 val result = ResolverApi.INSTANCE.resolve(queryName, SRV::class.java)
-                if (result.wasSuccessful()) {
+                val primary = if (result.wasSuccessful()) {
                     result.answersOrEmptySet.toList()
                 } else {
                     emptyList()
+                }
+                if (primary.isNotEmpty()) {
+                    primary
+                } else {
+                    runCatching {
+                        MiniDnsResolver.getInstance().lookupSrvRecords(
+                            DnsName.from(queryName),
+                            mutableListOf(),
+                            ConnectionConfiguration.DnssecMode.disabled
+                        )?.toList().orEmpty()
+                    }.getOrDefault(emptyList())
                 }
             } ?: emptyList()
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (e: Exception) {
             Log.w(TAG, "SRV lookup $queryName gagal: ${e.message}")
-            emptyList()
+            runCatching {
+                MiniDnsResolver.getInstance().lookupSrvRecords(
+                    DnsName.from(queryName),
+                    mutableListOf(),
+                    ConnectionConfiguration.DnssecMode.disabled
+                )?.toList().orEmpty()
+            }.getOrDefault(emptyList())
         }
         if (rawRecords.isNotEmpty()) {
             srvCache[key] = CachedSrv(rawRecords, System.currentTimeMillis())

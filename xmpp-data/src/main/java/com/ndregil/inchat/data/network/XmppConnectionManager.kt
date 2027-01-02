@@ -107,9 +107,25 @@ data class XmppCredentials(
         }
 
         fun sanitizeHost(rawHost: String, @Suppress("UNUSED_PARAMETER") cleanDomain: String = ""): String {
-            val clean = rawHost.trim().lowercase(Locale.ROOT)
-            if (clean.isBlank() || clean == "auto") return ""
-            return clean.removePrefix("https://").removePrefix("http://").substringBefore("/").trim()
+            var clean = rawHost.trim().lowercase(Locale.ROOT)
+            if (clean.isBlank() || clean == "auto" || clean == "null") return ""
+            clean = clean
+                .removePrefix("xmpps://")
+                .removePrefix("xmpp://")
+                .removePrefix("xmpps:")
+                .removePrefix("xmpp:")
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore("/")
+                .trim()
+            if (clean.count { it == ':' } == 1) {
+                val hostPart = clean.substringBefore(":").trim()
+                val portPart = clean.substringAfter(":").trim()
+                if (hostPart.isNotBlank() && portPart.all { it.isDigit() }) {
+                    clean = hostPart
+                }
+            }
+            return clean.trimEnd('.').trim()
         }
 
         fun sanitizeJid(rawJid: String): String {
@@ -248,24 +264,7 @@ class XmppConnectionManager(
             defaultPort: Int = 5223,
             timeoutMs: Long = DIRECT_TLS_SRV_TIMEOUT_MS,
             lookupSrv: suspend (String) -> List<SrvCandidate> = { queryName ->
-                val result = org.minidns.hla.ResolverApi.INSTANCE.resolve(
-                    queryName,
-                    org.minidns.record.SRV::class.java
-                )
-                if (result.wasSuccessful()) {
-                    result.answersOrEmptySet
-                        .filter { it.isServiceAvailable }
-                        .map { srv ->
-                            SrvCandidate(
-                                targetHost = srv.target?.ace ?: "",
-                                port = srv.port,
-                                priority = srv.priority,
-                                weight = srv.weight
-                            )
-                        }
-                } else {
-                    emptyList()
-                }
+                HybridAndroidDnsResolver.resolveSrvCandidates(queryName, timeoutMs)
             }
         ): List<Pair<String, Int>> = withContext(Dispatchers.IO) {
             val queryName = "_xmpps-client._tcp.$cleanDomain"
@@ -1601,11 +1600,13 @@ class XmppConnectionManager(
                     "PERINGATAN KEAMANAN: Pengguna menonaktifkan TLS (useTls=false) secara eksplisit untuk domain $cleanDomain. Koneksi tidak terenkripsi."
                 )
             }
-            val securityMode = when {
-                isDirectTls -> ConnectionConfiguration.SecurityMode.disabled
-                creds.useTls -> ConnectionConfiguration.SecurityMode.required
-                else -> ConnectionConfiguration.SecurityMode.disabled
-            }
+
+            data class ConnectionCandidate(
+                val host: String,
+                val port: Int,
+                val directTls: Boolean,
+                val allowSmackSrvLookup: Boolean = false
+            )
 
             val dnsStageStartNanos = System.nanoTime()
             val resolvedStartTlsSrv = !isDirectTls && cleanHost.isBlank() && !isIpLiteral(cleanDomain)
@@ -1647,7 +1648,35 @@ class XmppConnectionManager(
                 rawCandidates
             }
 
-            fun buildConfiguredConnection(targetHost: String, targetPort: Int): XMPPTCPConnection {
+            val startTlsOnlyBareFallback = resolvedStartTlsSrv &&
+                directTlsCandidates.size == 1 &&
+                directTlsCandidates.first().first.equals(cleanDomain, ignoreCase = true) &&
+                directTlsCandidates.first().second == creds.port
+
+            val candidateQueue = ArrayDeque<ConnectionCandidate>()
+            if (startTlsOnlyBareFallback) {
+                // Leave host unset first so Smack executes its own DNS SRV lookup via HybridAndroidDnsResolver
+                candidateQueue.add(ConnectionCandidate(cleanDomain, creds.port, directTls = false, allowSmackSrvLookup = true))
+                candidateQueue.add(ConnectionCandidate(cleanDomain, creds.port, directTls = false, allowSmackSrvLookup = false))
+            } else {
+                directTlsCandidates.forEach { (h, p) ->
+                    candidateQueue.add(
+                        ConnectionCandidate(
+                            host = h,
+                            port = p,
+                            directTls = isDirectTls,
+                            allowSmackSrvLookup = false
+                        )
+                    )
+                }
+            }
+
+            fun buildConfiguredConnection(
+                targetHost: String,
+                targetPort: Int,
+                useDirectTls: Boolean,
+                allowSmackSrvLookup: Boolean
+            ): XMPPTCPConnection {
                 val connForFactory = java.util.concurrent.atomic.AtomicReference<XMPPTCPConnection?>(null)
                 val onSock: (java.net.Socket) -> Unit = { sock ->
                     trackedSocket = sock
@@ -1659,10 +1688,15 @@ class XmppConnectionManager(
                         activeConnectionSocket = sock
                     }
                 }
-                val socketFactory: javax.net.SocketFactory = if (isDirectTls) {
+                val socketFactory: javax.net.SocketFactory = if (useDirectTls) {
                     createDirectTlsSocketFactory(cleanDomain, targetPort, onSock)
                 } else {
                     createKeepAliveSocketFactory(onSock)
+                }
+                val attemptSecurityMode = when {
+                    useDirectTls -> ConnectionConfiguration.SecurityMode.disabled
+                    creds.useTls -> ConnectionConfiguration.SecurityMode.required
+                    else -> ConnectionConfiguration.SecurityMode.disabled
                 }
 
                 val configBuilder = XMPPTCPConnectionConfiguration.builder()
@@ -1671,11 +1705,11 @@ class XmppConnectionManager(
                     .setResource(Resourcepart.from(resource))
                     .setConnectTimeout(DEFAULT_TCP_CONNECT_TIMEOUT_MS)
                     .setSocketFactory(socketFactory)
-                    .setSecurityMode(securityMode)
+                    .setSecurityMode(attemptSecurityMode)
                     .setSendPresence(false)
                     .setCompressionEnabled(false)
 
-                if (creds.useTls && !isDirectTls) {
+                if (creds.useTls && !useDirectTls) {
                     val tlsProtocols = resolveSupportedTlsProtocols()
                     if (tlsProtocols.isNotEmpty()) {
                         configBuilder.setEnabledSSLProtocols(tlsProtocols)
@@ -1684,12 +1718,14 @@ class XmppConnectionManager(
 
                 // Leave hostAddress unset so Smack resolves fresh DNS records via HybridAndroidDnsResolver
                 // (native OS A/AAAA + preferred Happy Eyeballs IP ordering) across network changes.
-                if (isDirectTls || resolvedStartTlsSrv) {
-                    if (targetHost.isNotBlank()) {
+                if (!allowSmackSrvLookup) {
+                    if (useDirectTls || resolvedStartTlsSrv) {
+                        if (targetHost.isNotBlank()) {
+                            configBuilder.setHost(targetHost)
+                        }
+                    } else if (targetHost.isNotBlank() && (!targetHost.equals(cleanDomain, ignoreCase = true) || targetPort != 5222)) {
                         configBuilder.setHost(targetHost)
                     }
-                } else if (targetHost.isNotBlank() && (!targetHost.equals(cleanDomain, ignoreCase = true) || targetPort != 5222)) {
-                    configBuilder.setHost(targetHost)
                 }
 
                 configBuilder.setUsernameAndPassword(username, creds.password)
@@ -1761,9 +1797,18 @@ class XmppConnectionManager(
 
             var establishedConnection: XMPPTCPConnection? = null
             var lastConnectErr: Exception? = null
-            for ((idx, candidate) in directTlsCandidates.withIndex()) {
-                val (targetHost, targetPort) = candidate
-                val attemptConn = buildConfiguredConnection(targetHost, targetPort)
+            var addedLegacyHostSrvFallback = false
+            var addedStartTlsFallback = false
+            val attemptedCandidates = HashSet<String>()
+            while (candidateQueue.isNotEmpty()) {
+                val candidate = candidateQueue.removeFirst()
+                val targetHost = candidate.host
+                val targetPort = candidate.port
+                val attemptDirectTls = candidate.directTls
+                val attemptAllowSmackSrv = candidate.allowSmackSrvLookup
+                val candidateKey = "${targetHost.lowercase(Locale.ROOT)}:$targetPort:$attemptDirectTls:$attemptAllowSmackSrv"
+                if (!attemptedCandidates.add(candidateKey)) continue
+                val attemptConn = buildConfiguredConnection(targetHost, targetPort, attemptDirectTls, attemptAllowSmackSrv)
                 localConnection = attemptConn
 
             // Setup ReconnectionManager (enabled ONLY after login succeeds)
@@ -1884,23 +1929,61 @@ class XmppConnectionManager(
                 try {
                     attemptConn.connect()
                     establishedConnection = attemptConn
-                    Log.i(TAG, "[$targetBareJid] [TIMING] CONNECT (DNS/TCP/TLS/stream, host=${targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort, directTls=$isDirectTls) selesai dalam ${elapsedMsSince(connectStageStartNanos)}ms")
+                    Log.i(TAG, "[$targetBareJid] [TIMING] CONNECT (DNS/TCP/TLS/stream, host=${if (attemptAllowSmackSrv) "SMACK-SRV($cleanDomain)" else targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort, directTls=$attemptDirectTls) selesai dalam ${elapsedMsSince(connectStageStartNanos)}ms")
                     break
                 } catch (ce: Exception) {
                     lastConnectErr = ce
-                    Log.w(TAG, "[$targetBareJid] [TIMING] CONNECT gagal (host=${targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort, directTls=$isDirectTls) setelah ${elapsedMsSince(connectStageStartNanos)}ms: ${ce.message}")
+                    Log.w(TAG, "[$targetBareJid] [TIMING] CONNECT gagal (host=${if (attemptAllowSmackSrv) "SMACK-SRV($cleanDomain)" else targetHost.ifBlank { "SRV($cleanDomain)" }}:$targetPort, directTls=$attemptDirectTls) setelah ${elapsedMsSince(connectStageStartNanos)}ms: ${ce.message}")
                     val wasCancelled = ce is kotlinx.coroutines.CancellationException || myGen != connectGeneration.get()
-                    val canFailover = (isDirectTls || resolvedStartTlsSrv) &&
-                        !wasCancelled &&
-                        idx < directTlsCandidates.lastIndex &&
-                        !isTlsCertificateException(ce) &&
-                        findCauseInChain(ce, SmackException.SecurityRequiredByServerException::class.java) == null &&
-                        findCauseInChain(ce, SmackException.SecurityRequiredByClientException::class.java) == null
+                    val isSecurityFatal = isTlsCertificateException(ce) ||
+                        findCauseInChain(ce, SmackException.SecurityRequiredByServerException::class.java) != null ||
+                        findCauseInChain(ce, SmackException.SecurityRequiredByClientException::class.java) != null
+                    val isDnsError = classifyConnectionError(ce, cleanDomain).errorType == ConnectionErrorType.DNS
+
+                    if (!wasCancelled && !isSecurityFatal && isDnsError && !isIpLiteral(cleanDomain)) {
+                        if (cleanHost.isNotBlank() && !addedLegacyHostSrvFallback) {
+                            addedLegacyHostSrvFallback = true
+                            Log.w(
+                                TAG,
+                                "[$targetBareJid] Saved host '$cleanHost:${creds.port}' failed DNS; falling back to DNS SRV for domain '$cleanDomain'."
+                            )
+                            val fallbackPort = if (isDirectTls) 5223 else 5222
+                            val srvCandidates = if (isDirectTls) {
+                                resolveDirectTlsCandidates(cleanDomain, fallbackPort)
+                            } else {
+                                resolveStartTlsCandidates(cleanDomain, fallbackPort)
+                            }
+                            if (!isDirectTls && srvCandidates.size == 1 && srvCandidates.first().first.equals(cleanDomain, ignoreCase = true)) {
+                                candidateQueue.addLast(ConnectionCandidate(cleanDomain, fallbackPort, directTls = false, allowSmackSrvLookup = true))
+                            }
+                            srvCandidates.forEach { (h, p) ->
+                                candidateQueue.addLast(ConnectionCandidate(h, p, directTls = isDirectTls, allowSmackSrvLookup = false))
+                            }
+                        }
+                        if (candidateQueue.isEmpty() && attemptDirectTls && creds.useTls && !addedStartTlsFallback) {
+                            addedStartTlsFallback = true
+                            Log.w(
+                                TAG,
+                                "[$targetBareJid] Direct TLS DNS/SRV failed for '$cleanDomain'; falling back to STARTTLS (port 5222, TLS required)."
+                            )
+                            val startTlsCandidates = resolveStartTlsCandidates(cleanDomain, 5222)
+                            if (startTlsCandidates.size == 1 && startTlsCandidates.first().first.equals(cleanDomain, ignoreCase = true)) {
+                                candidateQueue.addLast(ConnectionCandidate(cleanDomain, 5222, directTls = false, allowSmackSrvLookup = true))
+                            }
+                            startTlsCandidates.forEach { (h, p) ->
+                                candidateQueue.addLast(ConnectionCandidate(h, p, directTls = false, allowSmackSrvLookup = false))
+                            }
+                        }
+                    }
+
+                    val canFailover = !wasCancelled &&
+                        !isSecurityFatal &&
+                        candidateQueue.isNotEmpty()
                     if (targetHost.isNotBlank()) {
                         HybridAndroidDnsResolver.clearPreferredAddress(targetHost)
                     }
                     if (canFailover) {
-                        Log.w(TAG, "SRV candidate $targetHost:$targetPort gagal (${ce.message}); mencoba kandidat berikutnya.")
+                        Log.w(TAG, "Candidate ${if (attemptAllowSmackSrv) "SMACK-SRV($cleanDomain)" else targetHost}:$targetPort gagal (${ce.message}); mencoba kandidat berikutnya.")
                         shutdownCancelledConnection(attemptConn)
                         connectingConnection = null
                         connectingSocket = null
